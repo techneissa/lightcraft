@@ -416,7 +416,7 @@ impl Drop for Flag<'_> {
     }
 }
 
-/// Active worker channel for OS memory-pressure release (one slot, overwritten on restart so tests never accumulate).
+/// Active worker channel for critical OS memory-pressure release (one slot, overwritten on restart so tests never accumulate).
 fn register_pressure_channel(tx: &mpsc::Sender<Job>, shared: &Arc<Shared>) {
     static ACTIVE: Mutex<Option<(mpsc::Sender<Job>, std::sync::Weak<Shared>)>> = Mutex::new(None);
     static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();

@@ -271,8 +271,8 @@ pub fn slots(clicks: &[Click]) -> Result<(Vec<f32>, Vec<i32>), Error> {
 
 impl Parts {
     /// The parts in the Core ML folder of `model_dir`, on `units`. Only the small click decoder loads now (compiled
-    /// first when needed, a broken folder is an error here); the heavy one-shot encode parts (`encoder`, `clickfeat`,
-    /// `textfeat`) load on demand and are released right after running, and the prompt heads load on demand.
+    /// first when needed, a broken folder is an error here); the others load when first needed and stay until SAM 3
+    /// unloads ([`Parts::release_all`]), so the next photo's analysis does not load them again.
     pub fn load(model_dir: &Path, units: ComputeUnits) -> Result<Self, Error> {
         if !lightcraft_coreml::available() {
             return Err(Error::Unavailable);
@@ -413,20 +413,14 @@ impl Parts {
         Ok(out.into_iter())
     }
 
-    /// The backbone `[1, 1024, 72, 72]` of preprocessed pixels `[1, 3, 1008, 1008]` (−1..1). Releases `encoder`
-    /// afterwards: it runs once per photo and holds ~426 MB of GPU/IOSurface buffers while kept (issue #402).
+    /// The backbone `[1, 1024, 72, 72]` of preprocessed pixels `[1, 3, 1008, 1008]` (−1..1).
     pub fn encode(&self, pixels: &[f32]) -> Result<Vec<f32>, Error> {
-        let out = self.run(Part::Encoder, &[Data::F(pixels)]);
-        self.release_part(Part::Encoder);
-        take(&mut out?)
+        take(&mut self.run(Part::Encoder, &[Data::F(pixels)])?)
     }
 
-    /// The click decoder's features of a backbone. Releases `clickfeat` afterwards: it runs once per photo and holds
-    /// ~420 MB of GPU/IOSurface buffers while kept (issue #402).
+    /// The click decoder's features of a backbone.
     pub fn click_features(&self, backbone: &[f32]) -> Result<ClickFeatures, Error> {
-        let out = self.run(Part::ClickFeat, &[Data::F(backbone)]);
-        self.release_part(Part::ClickFeat);
-        let mut out = out?;
+        let mut out = self.run(Part::ClickFeat, &[Data::F(backbone)])?;
         Ok(ClickFeatures { image: take(&mut out)?, s0: take(&mut out)?, s1: take(&mut out)? })
     }
 
@@ -440,12 +434,9 @@ impl Parts {
         Ok(Heads { masks, iou, object_score })
     }
 
-    /// The prompt features of a backbone. Releases `textfeat` afterwards: it runs once per photo and holds ~547 MB of
-    /// GPU/IOSurface buffers while kept (issue #402).
+    /// The prompt features of a backbone.
     pub fn text_features(&self, backbone: &[f32]) -> Result<TextFeatures, Error> {
-        let out = self.run(Part::TextFeat, &[Data::F(backbone)]);
-        self.release_part(Part::TextFeat);
-        let mut out = out?;
+        let mut out = self.run(Part::TextFeat, &[Data::F(backbone)])?;
         Ok(TextFeatures { l0: take(&mut out)?, l1: take(&mut out)?, l2: take(&mut out)? })
     }
 
@@ -480,10 +471,10 @@ impl Parts {
         Ok(Masks { masks: take(&mut out)?, semantic: take(&mut out)? })
     }
 
-    /// The parts warmed up in the background: only the small click decoder (kept for 9 ms clicks). The one-shot encode
-    /// parts (`encoder`, `clickfeat`, `textfeat`) are released after each photo, and the prompt heads (`textdet`,
-    /// `textmask`) load on demand for Describe/Sky so an Object click session never pulls ~1.6 GB of prompt models into
-    /// memory (issues #402, #436).
+    /// The parts warmed up in the background: only the small click decoder (the user's next step after a photo is
+    /// ready). The encoder and the click features run when a photo is analysed; the prompt parts load when Describe,
+    /// Sky or Subject first needs them, so Object clicks never pull about 1.6 GB of prompt parts into memory (issues
+    /// #402, #436).
     fn warm_order(&self) -> [Part; 1] {
         [Part::ClickDec]
     }
@@ -660,10 +651,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Issue #402/#436: background warm-up only plans the small click decoder (never pulling ~1.6 GB of unused prompt
-    /// parts into memory), and `release_all` stops any warm-up immediately.
+    /// Issue #436: once SAM 3 lets its parts go, a warm-up still under way stops and loads nothing again.
     #[test]
-    fn release_all_stops_warm_up_and_warm_order_skips_prompt_parts() {
+    fn release_all_stops_warm_up() {
         let parts = Parts {
             dir: PathBuf::new(),
             units: DEFAULT_UNITS,
@@ -672,32 +662,31 @@ mod tests {
             released: AtomicBool::new(false),
             slots: std::array::from_fn(|_| Slot { state: Mutex::new(SlotState::default()) }),
         };
-        assert_eq!(parts.warm_order(), [Part::ClickDec]);
         assert!(!parts.warmed());
         parts.release_all();
         assert!(parts.warmed(), "released parts report done so no warm-up continues");
         assert_eq!(parts.warm_next(), Ok(false));
     }
 
-    /// Issue #402/#436: one-shot encode parts (`encoder`, `clickfeat`) are released right after running, leaving only
-    /// the small `clickdec` in memory for 9 ms interactive clicks, and `release_all` drops `clickdec` too.
+    /// Issue #402: the encoder and click features stay loaded after a photo's analysis (the next photo does not load
+    /// them again) until SAM 3 lets its parts go, which drops every one.
     #[test]
-    fn encode_parts_release_after_run_and_release_all_drops_click_decoder() {
+    fn parts_stay_loaded_until_release_all() {
         let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ArtCraft/models/sam3"));
         let compiled = |d: &PathBuf| folder(d).is_some_and(|f| used(&f).iter().all(|p| paths(&f, *p).1.is_dir()));
         let Some(dir) = dir.filter(|d| lightcraft_coreml::available() && installed(d) && compiled(d)) else {
+            lightcraft_testkit::skip!(Model, "SAM 3's compiled Core ML parts not installed in the shared models folder");
             return;
         };
         let parts = Parts::load(&dir, DEFAULT_UNITS).unwrap();
-        assert!(parts.part_loaded(Part::ClickDec));
-        assert!(!parts.part_loaded(Part::Encoder));
-        assert!(!parts.part_loaded(Part::ClickFeat));
         let backbone = parts.encode(&vec![0.0; 3 * INPUT * INPUT]).unwrap();
-        assert!(!parts.part_loaded(Part::Encoder), "encoder released right after encoding");
         let _ = parts.click_features(&backbone).unwrap();
-        assert!(!parts.part_loaded(Part::ClickFeat), "clickfeat released right after click features");
-        assert!(parts.part_loaded(Part::ClickDec), "small click decoder stays warm for clicks");
+        for part in [Part::Encoder, Part::ClickFeat, Part::ClickDec] {
+            assert!(parts.part_loaded(part), "{part:?} kept after the analysis");
+        }
         parts.release_all();
-        assert!(!parts.part_loaded(Part::ClickDec), "release_all clears clickdec immediately");
+        for part in [Part::Encoder, Part::ClickFeat, Part::ClickDec] {
+            assert!(!parts.part_loaded(part), "{part:?} let go with SAM 3");
+        }
     }
 }

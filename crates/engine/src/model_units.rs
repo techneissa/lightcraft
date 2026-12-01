@@ -13,7 +13,10 @@
 //!   to candle); another counts only when its output matches the reference's within the model's tolerance
 //!   ([`probes`]).
 //! - **Used:** a load tries the measured options fastest first, then the model's unit of old, then candle on the GPU,
-//!   then candle on the CPU ([`order`]); one that does not load hands over to the next. Until a model is measured it
+//!   then candle on the CPU ([`order`]); one that does not load hands over to the next. With Automatic in Settings,
+//!   Core ML on the CPU alone comes first when it is at most [`LOW_MEMORY_SLOWER`] times slower than the fastest: it
+//!   holds no GPU memory (BiRefNet: about 0.1 GB kept against 3.4 GB on the GPU, issue #402). Only BiRefNet and
+//!   BiRefNet Matting measure it (on Apple Silicon, where it is their unit of old). Until a model is measured it
 //!   loads as before, so nothing is slower on first use.
 //! - **Kept** in `<models>/model-units.json`, beside the model folders. Settings ▸ Performance ▸ AI Models shows each
 //!   model's unit and time, and measures again on request (`models.measure`).
@@ -46,6 +49,9 @@ pub const LOAD_CAP: Duration = Duration::from_secs(90);
 pub const LARGE_PACKAGE: u64 = 150 << 20;
 /// How long the app must have been idle (parsing ahead at full pace) before a large model's Neural Engine options load.
 pub const IDLE_FOR: Duration = Duration::from_secs(60);
+/// With Automatic, Core ML on the CPU alone is used unless it measured more than this many times slower than the
+/// fastest option (BiRefNet on a test Mac: about 1.2 s against 0.7 s on the GPU, `fork/coreml.md`).
+pub const LOW_MEMORY_SLOWER: f64 = 2.0;
 
 /// Where a model can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,16 +61,19 @@ pub enum Unit {
     CoreMlNeuralEngine,
     CandleGpu,
     CandleCpu,
+    /// Core ML on the CPU alone: slower, but no GPU memory.
+    CoreMlCpu,
 }
 
 impl Unit {
-    pub const ALL: [Unit; 5] = [Unit::CoreMlGpu, Unit::CoreMlAll, Unit::CoreMlNeuralEngine, Unit::CandleGpu, Unit::CandleCpu];
+    pub const ALL: [Unit; 6] = [Unit::CoreMlGpu, Unit::CoreMlAll, Unit::CoreMlNeuralEngine, Unit::CandleGpu, Unit::CandleCpu, Unit::CoreMlCpu];
 
     pub fn coreml(units: ComputeUnits) -> Self {
         match units {
             ComputeUnits::All => Unit::CoreMlAll,
             ComputeUnits::CpuAndNeuralEngine => Unit::CoreMlNeuralEngine,
-            ComputeUnits::CpuAndGpu | ComputeUnits::CpuOnly => Unit::CoreMlGpu,
+            ComputeUnits::CpuAndGpu => Unit::CoreMlGpu,
+            ComputeUnits::CpuOnly => Unit::CoreMlCpu,
         }
     }
 
@@ -79,6 +88,7 @@ impl Unit {
             Unit::CoreMlGpu => Some(ComputeUnits::CpuAndGpu),
             Unit::CoreMlAll => Some(ComputeUnits::All),
             Unit::CoreMlNeuralEngine => Some(ComputeUnits::CpuAndNeuralEngine),
+            Unit::CoreMlCpu => Some(ComputeUnits::CpuOnly),
             Unit::CandleGpu | Unit::CandleCpu => None,
         }
     }
@@ -89,6 +99,7 @@ impl Unit {
             Unit::CoreMlGpu => "coreml-gpu",
             Unit::CoreMlAll => "coreml-all",
             Unit::CoreMlNeuralEngine => "coreml-neural-engine",
+            Unit::CoreMlCpu => "coreml-cpu",
             Unit::CandleGpu => "candle-gpu",
             Unit::CandleCpu => "candle-cpu",
         }
@@ -104,6 +115,7 @@ impl Unit {
             Unit::CoreMlGpu => "GPU (Core ML)",
             Unit::CoreMlAll => "All Units (Core ML)",
             Unit::CoreMlNeuralEngine => "Neural Engine (Core ML)",
+            Unit::CoreMlCpu => "CPU (Core ML)",
             Unit::CandleGpu => "GPU (Candle)",
             Unit::CandleCpu => "CPU (Candle)",
         }
@@ -158,21 +170,36 @@ pub struct Record {
     pub complete: bool,
 }
 
-/// The fastest option that matched the reference, and its time.
-pub fn chosen(options: &[Timing]) -> Option<(Unit, f64)> {
-    options.iter().filter(|t| t.outcome == Outcome::Ok).filter_map(|t| Some((t.unit()?, t.run_ms?))).min_by(|a, b| a.1.total_cmp(&b.1))
+/// The options that matched the reference, fastest first; with `low_memory` (Automatic in Settings), Core ML on the
+/// CPU alone first when it is at most [`LOW_MEMORY_SLOWER`] times slower than the fastest.
+fn ranked(options: &[Timing], low_memory: bool) -> Vec<(Unit, f64)> {
+    let mut ok: Vec<(Unit, f64)> = options.iter().filter(|t| t.outcome == Outcome::Ok).filter_map(|t| Some((t.unit()?, t.run_ms?))).collect();
+    ok.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let fastest = ok.first().map(|f| f.1);
+    if low_memory
+        && let Some(fastest) = fastest
+        && let Some(at) = ok.iter().position(|&(u, ms)| u == Unit::CoreMlCpu && ms <= fastest * LOW_MEMORY_SLOWER)
+    {
+        let cpu = ok.remove(at);
+        ok.insert(0, cpu);
+    }
+    ok
+}
+
+/// The option a load takes first among those that matched the reference, and its time: the fastest, or with
+/// `low_memory` (Automatic in Settings) Core ML on the CPU alone when it is close enough ([`LOW_MEMORY_SLOWER`]).
+pub fn chosen(options: &[Timing], low_memory: bool) -> Option<(Unit, f64)> {
+    ranked(options, low_memory).first().copied()
 }
 
 /// The options a load tries, in turn: when `record` was measured for `key` (wholly or in part), its options that
-/// matched the reference, fastest first; then `default` (the model's unit of old, how it loaded before any
+/// matched the reference, fastest first (with `low_memory`, Core ML on the CPU alone first when close enough,
+/// [`chosen`]); then `default` (the model's unit of old, how it loaded before any
 /// measurement); then candle on the GPU, then candle on the CPU, always last. A Core ML option that hit the load cap is
 /// never tried, `default` included; one that failed or missed the reference comes only as `default`.
-pub fn order(record: Option<&Record>, key: &str, default: Unit) -> Vec<Unit> {
+pub fn order(record: Option<&Record>, key: &str, default: Unit, low_memory: bool) -> Vec<Unit> {
     let record = record.filter(|r| r.key == key);
-    let mut ok: Vec<(Unit, f64)> = record
-        .map(|r| r.options.iter().filter(|t| t.outcome == Outcome::Ok).filter_map(|t| Some((t.unit()?, t.run_ms?))).collect())
-        .unwrap_or_default();
-    ok.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let ok = record.map(|r| ranked(&r.options, low_memory)).unwrap_or_default();
     let capped = |u: Unit| record.is_some_and(|r| r.options.iter().any(|t| t.outcome == Outcome::LoadCap && t.unit() == Some(u)));
     let mut out: Vec<Unit> = ok.into_iter().map(|(u, _)| u).filter(|&u| u != Unit::CandleCpu).collect();
     for u in [default, Unit::CandleGpu, Unit::CandleCpu] {
@@ -343,8 +370,8 @@ impl ModelUnits {
     }
 
     /// The options a load of `model` tries ([`order`]).
-    pub fn order(&self, model: &str, key: &str, default: Unit) -> Vec<Unit> {
-        order(lock(&self.records).get(model), key, default)
+    pub fn order(&self, model: &str, key: &str, default: Unit, low_memory: bool) -> Vec<Unit> {
+        order(lock(&self.records).get(model), key, default, low_memory)
     }
 
     /// Whether `model` is under measurement or waits for its turn (not when only its Neural Engine options wait for

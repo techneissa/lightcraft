@@ -361,7 +361,8 @@ pub fn register_pressure(name: &'static str, release: impl Fn() -> bool + Send +
     global().register_pressure(name, release);
 }
 
-/// Release every idle AI model and cache immediately (OS memory pressure).
+/// Release every idle AI model and cache immediately (critical OS memory pressure only: a warning gives back only the
+/// GPU pool and the allocator's free pages, so normal use never reloads a model).
 pub fn release_all() -> Vec<&'static str> {
     global().release_all()
 }
@@ -374,7 +375,8 @@ impl crate::Session {
     }
 
     /// The view in front has rested with nothing on screen drawn from a full-size original (issue #436): let go of the
-    /// originals, neighbour previews, grid thumbnails and excess rendered previews; the active photo's preview stays.
+    /// originals and the rendered previews in memory past a small share (their disk copies stay); the decoded previews
+    /// and thumbnails stay, the neighbours' included, so the next step does not decode while the user waits.
     pub fn release_at_rest(&mut self) {
         self.media.release_at_rest();
     }

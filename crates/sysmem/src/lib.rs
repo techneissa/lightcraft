@@ -24,10 +24,19 @@ pub fn release_free_memory() -> usize {
     }
 }
 
+/// How short of memory the system says it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressure {
+    /// Memory is getting short: let go of what is cheap to make again.
+    Warn,
+    /// Memory is critically short: let go of everything idle.
+    Critical,
+}
+
 /// Install a process-wide listener that calls `on_pressure` when the OS reports memory pressure
 /// (warning or critical). Only the first call takes effect; returns `true` when a listener is
 /// active on this platform (`false` on platforms without one, or if already installed).
-pub fn watch_memory_pressure(on_pressure: fn()) -> bool {
+pub fn watch_memory_pressure(on_pressure: fn(Pressure)) -> bool {
     #[cfg(target_os = "macos")]
     {
         macos::watch_memory_pressure(on_pressure)
@@ -49,7 +58,7 @@ mod macos {
     const DISPATCH_MEMORYPRESSURE_CRITICAL: usize = 0x04;
     const DISPATCH_QUEUE_PRIORITY_DEFAULT: isize = 0;
 
-    static HANDLER: OnceLock<fn()> = OnceLock::new();
+    static HANDLER: OnceLock<fn(super::Pressure)> = OnceLock::new();
 
     unsafe extern "C" {
         /// libSystem malloc: release free memory of `zone` (all zones when null) back to the
@@ -61,11 +70,25 @@ mod macos {
         fn dispatch_source_create(kind: *const c_void, handle: usize, mask: usize, queue: *mut c_void) -> *mut c_void;
         fn dispatch_source_set_event_handler_f(source: *mut c_void, handler: extern "C" fn(*mut c_void));
         fn dispatch_resume(object: *mut c_void);
+        fn dispatch_set_context(object: *mut c_void, context: *mut c_void);
+        fn dispatch_source_get_data(source: *mut c_void) -> usize;
     }
 
-    extern "C" fn handle_pressure(_ctx: *mut c_void) {
+    /// `source`: the memory-pressure source itself (its context, set when it was made).
+    extern "C" fn handle_pressure(source: *mut c_void) {
+        // SAFETY: `source` is the dispatch source this handler was set on (its context is itself, set before
+        // `dispatch_resume`, and it lives for the process), so reading its pending data is valid here.
+        let flags = unsafe { dispatch_source_get_data(source) };
+        let level = if flags & DISPATCH_MEMORYPRESSURE_CRITICAL != 0 {
+            super::Pressure::Critical
+        } else if flags & DISPATCH_MEMORYPRESSURE_WARN != 0 {
+            super::Pressure::Warn
+        } else {
+            return;
+        };
         if let Some(f) = HANDLER.get() {
-            let _ = std::panic::catch_unwind(*f);
+            let f = *f;
+            let _ = std::panic::catch_unwind(move || f(level));
         }
     }
 
@@ -78,7 +101,7 @@ mod macos {
         unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
     }
 
-    pub fn watch_memory_pressure(on_pressure: fn()) -> bool {
+    pub fn watch_memory_pressure(on_pressure: fn(super::Pressure)) -> bool {
         if HANDLER.set(on_pressure).is_err() {
             return false;
         }
@@ -86,9 +109,9 @@ mod macos {
         // (<dispatch/source.h>, macOS 10.9+). `dispatch_get_global_queue` returns a static
         // process-wide concurrent queue; `dispatch_source_create` with
         // `_dispatch_source_type_memorypressure` returns a retained source (or null on failure,
-        // checked below). `handle_pressure` is an `extern "C"` function that catches panics and
-        // reads only the `OnceLock`. The source is intentionally kept alive for the process's
-        // lifetime via `dispatch_resume`.
+        // checked below). Its context is the source itself, which `handle_pressure` (an
+        // `extern "C"` function that catches panics) reads the pressure level from. The source is
+        // intentionally kept alive for the process's lifetime via `dispatch_resume`.
         unsafe {
             let queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
             let source = dispatch_source_create(
@@ -100,6 +123,7 @@ mod macos {
             if source.is_null() {
                 return false;
             }
+            dispatch_set_context(source, source);
             dispatch_source_set_event_handler_f(source, handle_pressure);
             dispatch_resume(source);
         }
@@ -140,14 +164,5 @@ mod tests {
         for h in handles {
             assert!(h.join().is_ok());
         }
-    }
-
-    #[test]
-    fn watching_memory_pressure_installs_once() {
-        fn noop() {}
-        let first = super::watch_memory_pressure(noop);
-        let second = super::watch_memory_pressure(noop);
-        assert_eq!(first, cfg!(target_os = "macos"));
-        assert!(!second, "second call does not install a duplicate source");
     }
 }

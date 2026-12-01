@@ -151,16 +151,13 @@ impl MediaCache {
         self.full.clear();
     }
 
-    /// The loupe has rested at Fit (issue #436): drop full-resolution originals, neighbour preview sources (keeping
-    /// only the on-screen photo's preview), off-screen thumbnail sources, and excess in-memory rendered previews above
-    /// [`REST_RENDERED_BYTES`], then ask the allocator to return freed pages once quiet.
+    /// The loupe has rested at Fit (issue #436): drop the full-size originals and keep at most [`REST_RENDERED_BYTES`]
+    /// of rendered previews in memory (the rest stay on disk). The decoded previews and thumbnails stay: the read-ahead
+    /// prepared the neighbours' and does not prepare them again, so dropping them would make the next step decode
+    /// while the user waits.
     pub fn release_at_rest(&mut self) {
         let before = self.held();
         self.full.clear();
-        if let Some(active) = self.on_screen {
-            self.previews.retain(|e| e.0 == active);
-            self.thumbs = Lru::new(THUMB_SOURCE_BYTES.min(self.budget));
-        }
         while self.rendered.mem_usage().1 > REST_RENDERED_BYTES {
             if self.rendered.evict_oldest().is_none() {
                 break;

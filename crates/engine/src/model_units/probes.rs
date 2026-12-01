@@ -100,7 +100,10 @@ impl Spec {
 
     fn shape(&self) -> String {
         let dims: Vec<String> = self.sample.shape.iter().map(usize::to_string).collect();
-        format!("{}{}", dims.join("x"), self.sample.function.as_deref().map(|f| format!(":{f}")).unwrap_or_default())
+        // (a measurement against the CPU-alone reference is filed apart from one made before it was an option, which
+        // never measured it: issue #402)
+        let reference = if self.default == ComputeUnits::CpuOnly { "@cpu" } else { "" };
+        format!("{}{}{reference}", dims.join("x"), self.sample.function.as_deref().map(|f| format!(":{f}")).unwrap_or_default())
     }
 
     /// What a measurement of these files on this Mac is filed under.
@@ -166,7 +169,8 @@ pub fn birefnet(dir: &Path, matting: bool) -> Spec {
     Spec {
         model,
         sample: lightcraft_birefnet::coreml::sample(dir, variant),
-        default: ComputeUnits::CpuAndGpu,
+        // (on Apple Silicon Core ML on the CPU alone, issue #402: the reference, so it is measured too)
+        default: lightcraft_birefnet::coreml::DEFAULT_UNITS,
         tolerance: Tolerance::SigmoidMean(0.005),
         candle: Some((dir.to_path_buf(), if matting { matte } else { general })),
     }

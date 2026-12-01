@@ -45,16 +45,10 @@ fn model<'a>(
         let variant = lightcraft_birefnet::Variant::General;
         let m = match placement {
             Placement::Gpu => {
-                // On Apple Silicon, Core ML CpuOnly (BNNS/AMX) runs in ~1.2 s using ~102 MB kept
-                // instead of ~3.4 GB of GPU memory on CpuAndGpu, within the 0.005 matte tolerance (#402).
-                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-                let units = (runtime, lightcraft_birefnet::coreml::preferred_units());
-                #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-                let units = {
-                    let plan = crate::model_units::probes::plan(crate::model_units::probes::birefnet(dir, false), runtime);
-                    (plan.runtime(runtime), plan.coreml)
-                };
-                BiRefNet::load_in_order(dir, variant, units.0, units.1, lightcraft_birefnet::best_device())?
+                // (the units measured on this Mac, issue #267; Automatic prefers the CPU alone, which holds no GPU
+                // memory, issue #402)
+                let plan = crate::model_units::probes::plan(crate::model_units::probes::birefnet(dir, false), runtime);
+                BiRefNet::load_in_order(dir, variant, plan.runtime(runtime), plan.coreml, lightcraft_birefnet::best_device())?
             }
             Placement::Cpu => BiRefNet::load_cpu(dir, variant)?,
         };

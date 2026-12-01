@@ -34,18 +34,18 @@ pub(super) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
             download_row(app, ui, t, model);
         }
         if cfg!(target_os = "macos") && installed && value != Runtime::Candle {
-            units_row(app, ui, t, model);
+            units_row(app, ui, t, model, value);
         }
     }
 }
 
-/// The unit measured fastest for `model` on this Mac and its time, or that it is being measured, and Measure Again
-/// (issue #267).
-fn units_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, model: &str) {
+/// The unit `model` runs on with `runtime` (from its measurement on this Mac) and its time, or that it is being
+/// measured, and Measure Again (issue #267).
+fn units_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, model: &str, runtime: Runtime) {
     let units = lightcraft_engine::model_units::shared();
     let measuring = units.measuring(model);
     let record = units.record(model);
-    let chosen = record.as_ref().and_then(|r| lightcraft_engine::model_units::chosen(&r.options));
+    let chosen = record.as_ref().and_then(|r| lightcraft_engine::model_units::chosen(&r.options, runtime == Runtime::Automatic));
     ui.horizontal(|ui| {
         ui.add_space(LABEL_W);
         let mut text = match (measuring, chosen) {

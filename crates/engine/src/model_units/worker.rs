@@ -169,7 +169,9 @@ pub fn plan(spec: Spec, runtime: Runtime) -> Plan {
     }
     let key = spec.key();
     let units = shared();
-    let plan = Plan::from_order(&units.order(spec.model, &key, Unit::coreml(spec.default)), spec.default);
+    // (Automatic prefers Core ML on the CPU alone when it is close enough to the fastest; Core ML takes the fastest)
+    let low_memory = runtime == Runtime::Automatic;
+    let plan = Plan::from_order(&units.order(spec.model, &key, Unit::coreml(spec.default), low_memory), spec.default);
     if !units.measured(spec.model, &key) {
         request(spec, key);
     }

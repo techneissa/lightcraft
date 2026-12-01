@@ -8,13 +8,16 @@ pub fn install() {
     lightcraft_sysmem::watch_memory_pressure(on_memory_pressure);
 }
 
-fn on_memory_pressure() {
-    let freed = lightcraft_engine::idle::release_all();
+/// Warn: give back the GPU's recycled buffers and the allocator's free pages, which cost nothing to make again.
+/// Critical: also let go of every AI model and cache not in use; the next mask loads its models again.
+fn on_memory_pressure(level: lightcraft_sysmem::Pressure) {
+    let freed = match level {
+        lightcraft_sysmem::Pressure::Critical => lightcraft_engine::idle::release_all(),
+        lightcraft_sysmem::Pressure::Warn => Vec::new(),
+    };
     lightcraft_engine::gpu::trim_pool(0);
     release();
-    if !freed.is_empty() {
-        log::info!("memory pressure: released {}", freed.join(", "));
-    }
+    log::info!("memory pressure ({level:?}): GPU pool and free pages given back; models released: {}", freed.join(", "));
 }
 
 fn release() {
