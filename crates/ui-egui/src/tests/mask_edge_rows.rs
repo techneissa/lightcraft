@@ -51,6 +51,13 @@ fn two_ai_submasks() -> Headless {
     h
 }
 
+/// Opens submask `k`'s settings under its row (one is open at a time, issue #501).
+fn open(h: &mut Headless, k: usize) {
+    let r = h.request("ui.clickWidget", json!({"id": format!("partFold:{k}")}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+}
+
 fn drag(h: &mut Headless, id: &str, dx: f64) {
     let r = h.request("ui.dragWidget", json!({"id": id, "dx": dx}), T);
     assert_eq!(r["ok"], true, "{id}: {r}");
@@ -64,6 +71,7 @@ fn an_edge_slider_changes_only_its_own_submask() {
     let mut h = two_ai_submasks();
     assert_eq!(edges(&h), [0.0, 0.0]);
     // (the bare name is the first row's, as before there were rows)
+    open(&mut h, 0);
     drag(&mut h, "slider:edge", 60.0);
     let after_bare = edges(&h);
     assert!(after_bare[0] > 0.0, "the bare slider:edge moves the first submask: {after_bare:?}");
@@ -73,6 +81,7 @@ fn an_edge_slider_changes_only_its_own_submask() {
     let after_first = edges(&h);
     assert!(after_first[0] > 0.0 && after_first[0] < after_bare[0], "the first slider moves its submask: {after_first:?}");
     assert_eq!(after_first[1], 0.0, "and only that one: {after_first:?}");
+    open(&mut h, 1);
     drag(&mut h, "slider:edge:1", -60.0);
     let after_second = edges(&h);
     assert_eq!(after_second[0], after_first[0], "the second slider leaves the first alone: {after_second:?}");
@@ -100,19 +109,9 @@ fn a_refine_slider_changes_only_its_own_submask() {
             .collect()
     };
     assert_eq!(refines(&h), [50.0, 50.0]);
+    open(&mut h, 0);
     drag(&mut h, "slider:refine:0", 40.0);
     let after = refines(&h);
     assert!(after[0] > 50.0, "the first slider moves its submask: {after:?}");
     assert_eq!(after[1], 50.0, "and only that one: {after:?}");
-}
-
-/// An Edge row and a Refine row of one mask keep one value column width, as the rows did before each had a scope.
-#[test]
-fn the_rows_share_one_value_column_width() {
-    let mut h = two_ai_submasks();
-    let range = MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.0]], refine: 50.0 };
-    exec(&mut h, "mask.update", json!({"component": 1, "shape": range}));
-    h.settle(SETTLE);
-    let width = |id: &str| h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| r.width()).unwrap_or_else(|| panic!("no widget {id}"));
-    assert_eq!(width("sliderValue:edge:0"), width("sliderValue:refine:1"));
 }

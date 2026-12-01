@@ -1,16 +1,17 @@
 //! The parts of a mask in the Masking panel (fork feature, issue #26): one Add · Subtract · Intersect control and a
-//! button for each kind of part, a row for each part that selects it, and the helpers that tell the Brush which part it
-//! paints into and what a stroke does to the mask.
+//! button for each kind of part, a row for each part that selects it, with the part's own settings opening under it
+//! (issue #501), and the helpers that tell the Brush which part it paints into and what a stroke does to the mask.
 
-use egui::{Rect, Sense, vec2};
-use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape};
+use egui::{Rect, Sense, Stroke, pos2, vec2};
+use lightcraft_catalog::PhotoId;
+use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, SegMask};
 use serde_json::{Value, json};
 
-use super::masking::{kind_label, range_controls, start_describe, start_object};
+use super::masking::{brush_settings, kind_label, range_controls, start_describe, start_object};
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
-use crate::widgets::{announce_selected, icon_button, register, segmented_tips};
+use crate::widgets::{announce_disclosure, announce_selected, icon_button, register, segmented_tips};
 
 /// The name `mask.addComponent` and `mask.component` know a mode by.
 pub fn op_name(op: MaskOp) -> &'static str {
@@ -58,9 +59,10 @@ pub fn painting_into(app: &LightcraftApp, d: &lightcraft_develop::DevelopSetting
     (k, k.is_some_and(|k| turned_around(m, k)))
 }
 
-/// Whether the brush's bar (Add · Erase, Auto Mask, size…) is shown: while painting, or while a brush part is selected.
-pub fn brush_bar_shown(app: &LightcraftApp, m: &Mask) -> bool {
-    app.ui.tool == "brush" || app.session.active_part().and_then(|k| m.components.get(k)).is_some_and(is_brush)
+/// Whether the brush's bar (Add · Erase, Auto Mask, size…) goes below the parts: while painting on a mask that has no
+/// brush part yet (the first stroke makes one). Otherwise it is a brush part's own settings, under its row.
+pub fn loose_brush_bar(app: &LightcraftApp, m: &Mask) -> bool {
+    app.ui.tool == "brush" && !m.components.iter().any(is_brush)
 }
 
 /// The `tool.brush` command: paint on the selected mask (into its selected brush part), or `new: true` for a mask of
@@ -98,6 +100,7 @@ pub fn start_brush(app: &mut LightcraftApp, p: &Value) -> Result<(), String> {
             return Err(format!("tool.brush: part {k} of mask {mid} is not a brush part"));
         }
         app.run("mask.select", json!({"id": mid, "component": k}))?;
+        app.ui.mask_ui.open.part = Some(k);
         // picking a part starts on Add
         app.ui.brush_erase = false;
     } else if let Some((id, m)) = app.session.active().zip(app.session.active_mask) {
@@ -106,6 +109,9 @@ pub fn start_brush(app: &mut LightcraftApp, p: &Value) -> Result<(), String> {
             app.session.develop_of(id).and_then(|d| d.masks.iter().find(|x| x.id == m).and_then(|x| brush_part(x, app.session.active_part())));
         if let Some(k) = target.filter(|k| app.session.active_part() != Some(*k)) {
             app.run("mask.select", json!({"id": m, "component": k}))?;
+        }
+        if let Some(k) = target {
+            app.ui.mask_ui.open.part = Some(k);
         }
     }
     if let Some(erase) = p.get("erase").and_then(Value::as_bool) {
@@ -276,6 +282,8 @@ fn tool_of(shape: &MaskShape) -> &'static str {
 /// Pick part `k` of mask `mask`: it is selected and its tool comes back (a brush part's on Add).
 fn pick_part(app: &mut LightcraftApp, mask: u32, k: usize, shape: &MaskShape) {
     let _ = app.run("mask.select", json!({"id": mask, "component": k}));
+    // (also when it was the picked one already, folded by its arrow)
+    app.ui.mask_ui.open.part = Some(k);
     // the mode control shows the selected part's mode
     let mode =
         app.session.active().and_then(|id| app.session.develop_of(id)).and_then(|d| d.masks.iter().find(|m| m.id == mask).map(|m| part_mode(m, k)));
@@ -298,17 +306,130 @@ fn pick_part(app: &mut LightcraftApp, mask: u32, k: usize, shape: &MaskShape) {
 const MODE_W: f32 = 36.0;
 const BUTTON_W: f32 = 22.0;
 const ROW_H: f32 = 28.0;
+/// At the left of a part's row: the disclosure arrow, the sign badge, the kind's icon, then the name.
+const ARROW_W: f32 = 14.0;
+const BADGE: f32 = 14.0;
+const ICON_LEFT: f32 = 32.0;
+const NAME_LEFT: f32 = 52.0;
+/// Where the open part's settings start, and the accent line at their left.
+const NEST_LEFT: i8 = 22;
+const LINE_LEFT: f32 = 18.0;
+const LINE_W: f32 = 2.0;
+
+/// The part whose settings are open under its row (one at a time). It follows the picked part; the row's arrow (or
+/// Left / Right) folds and unfolds without changing the pick.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OpenPart {
+    pub part: Option<usize>,
+    /// What `part` was last settled against.
+    seen: Option<Seen>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Seen {
+    photo: Option<PhotoId>,
+    mask: u32,
+    count: usize,
+    picked: Option<usize>,
+}
+
+/// The open part of mask `m`, after a new pick (by a click, a key, a command or a part added) opened its part. With no
+/// part picked on a mask just shown: the part the brush paints into while painting, else a lone part, else none.
+fn open_part(app: &mut LightcraftApp, m: &Mask) -> Option<usize> {
+    let now = Seen { photo: app.session.active(), mask: m.id, count: m.components.len(), picked: app.session.active_part() };
+    let open = app.ui.mask_ui.open;
+    if open.seen == Some(now) {
+        return open.part;
+    }
+    let same_list = open.seen.is_some_and(|s| (s.photo, s.mask, s.count) == (now.photo, now.mask, now.count));
+    let part = match now.picked {
+        Some(k) => Some(k),
+        // (Esc left the part: what is open stays open)
+        None if same_list => open.part,
+        None if app.ui.tool == "brush" => brush_part(m, None),
+        None => (now.count == 1).then_some(0),
+    };
+    app.ui.mask_ui.open = OpenPart { part, seen: Some(now) };
+    part
+}
+
+/// Whether a part has settings of its own to open: what the brush bar, `range_controls` and its lines draw.
+fn has_settings(app: &LightcraftApp, shape: &MaskShape) -> bool {
+    if shape.is_waiting() || shape.seg() == Some(&SegMask::nothing()) {
+        return true;
+    }
+    match shape {
+        // only the line saying the mask is rough, in a build that has SAM 3
+        MaskShape::Subject { seg: None, .. } | MaskShape::Sky { seg: None, .. } | MaskShape::Background { seg: None, .. } => {
+            lightcraft_engine::segment::Segmenter::AVAILABLE && app.session.is_rough_ai_mask(shape)
+        }
+        MaskShape::Brush { .. }
+        | MaskShape::LuminanceRange { .. }
+        | MaskShape::ColorRange { .. }
+        | MaskShape::Object { .. }
+        | MaskShape::Prompt { .. }
+        | MaskShape::Subject { .. }
+        | MaskShape::Sky { .. }
+        | MaskShape::Background { .. } => true,
+        MaskShape::People { seg, .. } => seg.is_some(),
+        _ => false,
+    }
+}
+
+pub(crate) fn row_id(mask: u32, k: usize) -> egui::Id {
+    egui::Id::unique(("maskPartRow", mask, k))
+}
+
+/// On a focused part row: Right opens it, Left folds it, Up / Down move to the neighbouring row (no wrapping).
+fn row_keys(app: &mut LightcraftApp, ctx: &egui::Context, m: &Mask, i: usize, foldable: bool) {
+    use egui::{Key, Modifiers};
+    let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
+    ctx.memory_mut(|mem| mem.set_focus_lock_filter(row_id(m.id, i), filter));
+    let [up, down, left, right] =
+        ctx.input_mut(|input| [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight].map(|k| input.consume_key(Modifiers::NONE, k)));
+    if right && foldable {
+        app.ui.mask_ui.open.part = Some(i);
+        ctx.request_repaint();
+    }
+    if left && app.ui.mask_ui.open.part == Some(i) {
+        app.ui.mask_ui.open.part = None;
+        ctx.request_repaint();
+    }
+    let next = if up {
+        i.checked_sub(1)
+    } else if down {
+        Some(i + 1).filter(|k| *k < m.components.len())
+    } else {
+        None
+    };
+    if let Some(k) = next {
+        ctx.memory_mut(|mem| mem.request_focus(row_id(m.id, k)));
+        ctx.request_repaint();
+    }
+}
+
+/// The sign of what a part does to the mask: + Add, − Subtract, ∩ Intersect, each in its colour.
+fn sign_badge(p: &egui::Painter, t: &Tokens, rect: Rect, op: MaskOp) {
+    let col = match op {
+        MaskOp::Add => t.mask_add,
+        MaskOp::Subtract => t.mask_subtract,
+        MaskOp::Intersect => t.mask_intersect,
+    };
+    p.rect(rect, 3.0, col.gamma_multiply(0.22), Stroke::new(1.0, col), egui::StrokeKind::Inside);
+    paint_mode(p, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), op, t.text);
+}
 
 /// The parts of mask `m`, a row each: the whole row is a button (hover highlight, the selected part lit like a selected
-/// mask), a click selects the part and brings its tool back, double-click renames. At the right of each row: the part's
-/// mode (a dropdown showing its icon), Invert and Delete.
+/// mask), a click selects the part and brings its tool back, double-click renames. At the left of a row with settings,
+/// the arrow that opens them under it; at the right the part's mode (a dropdown showing its icon), Invert and Delete.
 pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     let t = Tokens::get(ui.ctx());
     let selected = app.session.active_part();
     let chosen = super::mask_menus::selected_parts(app, m.id, m.components.len());
+    let open = open_part(app, m);
     ui.spacing_mut().item_spacing.y = 2.0;
     // one text size for every row: the largest (down to a little smaller) at which all the names fit
-    let room_of = |i: usize| (ui.available_width() - 28.0 - (BUTTON_W * 2.0 + if i > 0 { MODE_W } else { 0.0 } + 8.0)).max(0.0);
+    let room_of = |i: usize| (ui.available_width() - NAME_LEFT - (BUTTON_W * 2.0 + if i > 0 { MODE_W } else { 0.0 } + 8.0)).max(0.0);
     let names: Vec<String> = (0..m.components.len()).map(|i| lightcraft_engine::cmd::mask_names::submask_name(m, i)).collect();
     let rows: Vec<(&str, f32)> = names.iter().enumerate().map(|(i, n)| (n.as_str(), room_of(i))).collect();
     let size = super::mask_name::common_size(ui.painter(), &rows, &t.font(13.0), super::mask_name::LIST_FLOOR);
@@ -318,9 +439,18 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
         if rename_row(app, ui, m, i, c) {
             continue;
         }
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+        // (an id of its own: the open settings above must not move the keyboard focus to another row)
+        let resp = ui.interact(r, row_id(m.id, i), Sense::click());
         let sel = selected == Some(i) || chosen.contains(&i);
-        announce_selected(&resp, label.clone(), sel);
+        let foldable = has_settings(app, &c.shape);
+        let is_open = foldable && open == Some(i);
+        if foldable {
+            announce_disclosure(&resp, true, is_open, &label);
+            ui.ctx().accesskit_node_builder(resp.id, |node| node.set_selected(sel));
+        } else {
+            announce_selected(&resp, label.clone(), sel);
+        }
         register(ui, format!("component:{i}"), r);
         // the pointer on a part's row shows the whole mask's overlay, to see where it is (the overlay rule:
         // `panels::detail::overlay_mask`)
@@ -342,11 +472,17 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
                 t.inset
             },
         );
-        paint(ui.painter(), Rect::from_min_size(r.min + vec2(6.0, (ROW_H - 16.0) / 2.0), vec2(16.0, 16.0)), icon, t.text_label);
+        if resp.has_focus() {
+            ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+            row_keys(app, ui.ctx(), m, i, foldable);
+        }
+        sign_badge(ui.painter(), &t, Rect::from_min_size(r.min + vec2(ARROW_W + 2.0, (ROW_H - BADGE) / 2.0), vec2(BADGE, BADGE)), part_mode(m, i));
+        paint(ui.painter(), Rect::from_min_size(r.min + vec2(ICON_LEFT, (ROW_H - 16.0) / 2.0), vec2(16.0, 16.0)), icon, t.text_label);
         let room = BUTTON_W * 2.0 + if i > 0 { MODE_W } else { 0.0 } + 8.0;
-        let g = crate::widgets::one_line(ui.painter(), &label, egui::FontId { size, ..t.font(13.0) }, t.text, (r.width() - 28.0 - room).max(0.0));
+        let g =
+            crate::widgets::one_line(ui.painter(), &label, egui::FontId { size, ..t.font(13.0) }, t.text, (r.width() - NAME_LEFT - room).max(0.0));
         let elided = g.elided;
-        ui.painter().galley(egui::pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, t.text);
+        ui.painter().galley(pos2(r.left() + NAME_LEFT, r.center().y - g.size().y / 2.0), g, t.text);
         // (an AI part says which model made it)
         let resp = match (elided, super::selection_model::part_tip(&c.shape)) {
             (true, Some(tip)) => resp.on_hover_text(format!("{label}\n{tip}")),
@@ -354,7 +490,22 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             (false, Some(tip)) => resp.on_hover_text(tip),
             (false, None) => resp,
         };
-        let used = part_buttons(app, ui, m, i, c, r, hot);
+        let mut used = false;
+        if foldable {
+            let ar = Rect::from_min_size(r.min, vec2(ARROW_W + 1.0, ROW_H));
+            register(ui, format!("partFold:{i}"), ar);
+            let arrow = ui.interact(ar, row_id(m.id, i).with("fold"), Sense::click());
+            announce_disclosure(&arrow, true, is_open, crate::i18n::tr_format!("{name} settings", name = label));
+            let chevron = Rect::from_center_size(ar.center(), vec2(12.0, 12.0));
+            let glyph = if is_open { Icon::ChevronDown } else { Icon::ChevronRight };
+            paint(ui.painter(), chevron, glyph, if arrow.hovered() || arrow.has_focus() { t.text } else { t.text_dim });
+            if arrow.clicked() {
+                app.ui.mask_ui.open.part = (!is_open).then_some(i);
+                ui.ctx().request_repaint();
+                used = true;
+            }
+        }
+        used |= part_buttons(app, ui, m, i, c, r, hot);
         if resp.clicked() && !used {
             let mods = ui.input(|input| input.modifiers);
             click_part(app, m, i, mods);
@@ -368,7 +519,9 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             let targets = if chosen.contains(&i) { chosen } else { vec![i] };
             super::mask_menus::part_menu(app, ui, m, &targets);
         });
-        crate::widgets::in_repeated_row(ui, i, |ui| range_controls(app, ui, i, &c.shape));
+        if is_open {
+            settings(app, ui, m, i, c, r.left());
+        }
     }
     // a click on the empty space under the list goes back to one submask, as Esc does
     let (rest, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 10.0), Sense::click());
@@ -376,6 +529,33 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     if resp.clicked() {
         collapse_selection(app);
     }
+}
+
+/// The open part's own settings, indented under its row with an accent line at their left. Using a control that takes a
+/// tool (Add, Erase, Pick) also picks the part, so the tool works on it.
+fn settings(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, c: &MaskComponent, left: f32) {
+    let t = Tokens::get(ui.ctx());
+    let tool = app.ui.tool.clone();
+    let nest = egui::Frame::NONE.inner_margin(egui::Margin { left: NEST_LEFT, right: 0, top: 2, bottom: 4 }).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        if is_brush(c) {
+            let chose = ui.push_id(("part-brush", i), |ui| brush_settings(app, ui, true)).inner;
+            if chose && app.session.active_part() != Some(i) {
+                let erase = app.ui.brush_erase;
+                pick_part(app, m.id, i, &c.shape);
+                app.ui.brush_erase = erase;
+            }
+        } else {
+            crate::widgets::in_repeated_row(ui, i, |ui| range_controls(app, ui, i, &c.shape));
+            if app.ui.tool != tool && !app.ui.tool.is_empty() && app.session.active_part() != Some(i) {
+                let _ = app.run("mask.select", json!({"id": m.id, "component": i}));
+            }
+        }
+    });
+    let r = nest.response.rect;
+    register(ui, format!("partSettings:{i}"), r);
+    let line = Rect::from_min_max(pos2(left + LINE_LEFT, r.top()), pos2(left + LINE_LEFT + LINE_W, r.bottom()));
+    ui.painter().rect_filled(line, 0.0, t.accent);
 }
 
 /// The Invert button of the selected mask's row `r` in the Masks list, left of the eye (`button:maskInvert`).

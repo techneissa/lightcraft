@@ -239,11 +239,16 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     egui::Frame::NONE.inner_margin(egui::Margin { left: 14, right: 12, top: 8, bottom: 8 }).show(ui, |ui| {
         super::mask_parts::part_rows(app, ui, &m);
     });
-    if super::mask_parts::brush_bar_shown(app, &m) {
+    if super::mask_parts::loose_brush_bar(app, &m) {
         divider(ui);
-        brush_settings(app, ui);
+        brush_settings(app, ui, false);
     }
     divider(ui);
+    // (fork, issue #501: what follows changes the whole mask; a part's own settings are under its row)
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 4 }).show(ui, |ui| {
+        let r = ui.label(egui::RichText::new(crate::i18n::tr("Adjust the Whole Mask")).font(t.semibold(13.0)));
+        register(ui, "heading:wholeMask", r.rect);
+    });
     super::mask_effects::effect_row(app, ui, &m);
     // (Lens Blur has its own block below)
     for s in LOCAL.iter().filter(|s| s.id != "lens_blur") {
@@ -823,20 +828,25 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str) {
     }
 }
 
-fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+/// The brush's bar, `nested` under its part's row. Whether Add or Erase was chosen.
+pub(super) fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui, nested: bool) -> bool {
     let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 0 }).show(ui, |ui| {
+    let mut chose = false;
+    let (left, right) = if nested { (8, 0) } else { (24, 22) };
+    egui::Frame::NONE.inner_margin(egui::Margin { left, right, top: 6, bottom: 0 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(crate::i18n::tr("Brush")).font(t.semibold(13.0)));
             // named by what they do to the mask, in a Subtract part too; a click also puts the brush back on
             if text_button(ui, "brushAdd", crate::i18n::tr("Add"), !app.ui.brush_erase).on_hover_text(crate::i18n::tr("Paint to Add")).clicked() {
                 app.ui.brush_erase = false;
                 app.ui.tool = "brush".into();
+                chose = true;
             }
             if text_button(ui, "brushErase", crate::i18n::tr("Erase"), app.ui.brush_erase).on_hover_text(crate::i18n::tr("Erase From Mask")).clicked()
             {
                 app.ui.brush_erase = true;
                 app.ui.tool = "brush".into();
+                chose = true;
             }
         });
         let mut auto = app.ui.brush_auto_mask;
@@ -871,6 +881,7 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+    chose
 }
 
 /// Deletes mask `id` of the active photo (`None`: the active mask). A deleted mask's id is free for the next new

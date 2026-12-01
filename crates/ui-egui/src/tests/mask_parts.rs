@@ -325,3 +325,73 @@ fn a_mask_slider_hides_the_overlay_and_keeps_the_mask_enabled() {
     assert_eq!(r["ok"], true, "{r}");
     assert!(h.app.ui.mask_overlay, "O can restore the overlay");
 }
+
+/// A mask with a Luminance Range part and a Color Range part over it: both have settings of their own.
+fn two_ranges() -> Headless {
+    let mut h = masking();
+    // (tall enough for both rows and the open part's settings without scrolling)
+    let r = h.request("ui.resize", json!({"width": 1200, "height": 1200}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    exec(&mut h, "mask.add", json!({"kind": "luminanceRange"}));
+    exec(&mut h, "mask.addComponent", json!({"op": "add", "kind": "colorRange"}));
+    h.settle(SETTLE);
+    h
+}
+
+fn widget(h: &Headless, id: &str) -> Option<egui::Rect> {
+    h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| *r)
+}
+
+/// Issue #501: a part's settings open under its own row, one part at a time, above the whole mask's sliders.
+#[test]
+fn picking_a_part_opens_its_settings_under_its_row_and_folds_the_others() {
+    let mut h = two_ranges();
+    let at = |h: &Headless, id: &str| widget(h, id).unwrap_or_else(|| panic!("no widget {id}"));
+    click_row(&mut h, 0);
+    h.step();
+    let ramp = at(&h, "lumRange:0");
+    assert!(ramp.top() >= at(&h, "component:0").bottom() && ramp.bottom() <= at(&h, "component:1").top(), "under the first row: {ramp:?}");
+    assert!(widget(&h, "slider:refine:1").is_none(), "the second part is folded");
+    click_row(&mut h, 1);
+    h.step();
+    assert!(widget(&h, "lumRange:0").is_none(), "the first part folded");
+    let (row, refine) = (at(&h, "component:1"), at(&h, "slider:refine:1"));
+    assert!(refine.top() >= row.bottom() && refine.left() > row.left(), "indented under the second row: {refine:?} {row:?}");
+    assert!(at(&h, "heading:wholeMask").top() > refine.bottom(), "the whole mask's sliders come after the parts");
+}
+
+/// Issue #501: the arrow, and Right / Left on a row, fold and unfold without changing the pick; Up / Down move rows.
+#[test]
+fn the_arrow_and_the_arrow_keys_fold_a_part_without_picking_it() {
+    let mut h = two_ranges();
+    click_row(&mut h, 1);
+    h.step();
+    click(&mut h, "partFold:0");
+    h.step();
+    assert!(widget(&h, "lumRange:0").is_some() && widget(&h, "slider:refine:1").is_none());
+    click(&mut h, "partFold:0");
+    h.step();
+    assert!(widget(&h, "lumRange:0").is_none());
+    assert_eq!(h.app.session.active_part(), Some(1), "the arrow does not pick");
+    // picking the picked part again opens it again
+    click_row(&mut h, 1);
+    h.step();
+    assert!(widget(&h, "slider:refine:1").is_some());
+    let mask = mask(&h).id;
+    h.view.ctx.memory_mut(|m| m.request_focus(crate::panels::mask_parts::row_id(mask, 1)));
+    h.step();
+    let key = |h: &mut Headless, key: &str| {
+        let r = h.request("ui.key", json!({"key": key}), T);
+        assert_eq!(r["ok"], true, "{key}: {r}");
+        h.step();
+    };
+    key(&mut h, "left");
+    assert!(widget(&h, "slider:refine:1").is_none(), "Left folds");
+    key(&mut h, "up");
+    key(&mut h, "right");
+    assert!(widget(&h, "lumRange:0").is_some(), "Up moved to the first row, Right opened it");
+    key(&mut h, "down");
+    key(&mut h, "right");
+    assert!(widget(&h, "slider:refine:1").is_some(), "Down moved back");
+    assert_eq!(h.app.session.active_part(), Some(1), "the keys do not pick");
+}

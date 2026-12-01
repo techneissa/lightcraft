@@ -2605,6 +2605,9 @@ fn reflection_instructions_use_the_native_browser_service() {
 #[test]
 fn effect_dropdown_applies_saves_and_shows_the_matching_effect() {
     let mut h = detail("panel.masking");
+    // (the whole mask's heading is above the Effect row: a taller window keeps it on screen)
+    let r = h.request("ui.resize", json!({"width": 1200, "height": 1000}), T);
+    assert_eq!(r["ok"], true, "{r}");
     exec(&mut h, "mask.add", json!({"kind": "radial"}));
     exec(&mut h, "mask.adjust", json!({"values": {"exposure": 0.7, "shadows": 25, "amount": 80}}));
     h.step();

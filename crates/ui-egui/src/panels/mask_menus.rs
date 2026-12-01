@@ -24,6 +24,8 @@ pub struct MaskUi {
     pub active: usize,
     pub count: usize,
     pub confirm_delete_all: bool,
+    /// The submask whose settings are open under its row (issue #501).
+    pub open: super::mask_parts::OpenPart,
 }
 
 /// The kinds of submask in the Add to Mask menus, grouped like the panel's buttons: id, label.
@@ -70,6 +72,7 @@ pub fn remember(app: &mut LightcraftApp, mask: u32, parts: Vec<usize>) {
         active: app.session.active_part().unwrap_or(usize::MAX),
         count,
         confirm_delete_all: app.ui.mask_ui.confirm_delete_all,
+        open: app.ui.mask_ui.open,
     };
 }
 
