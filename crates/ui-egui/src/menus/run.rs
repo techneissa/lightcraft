@@ -18,7 +18,8 @@ fn panel(app: &mut LightcraftApp, ctx: &egui::Context, p: RightPanel, name: &str
             app.ui.view = ViewMode::Detail;
         }
     }
-    if !tool_restored && p != RightPanel::Masking && app.ui.tool != "wbPicker" {
+    // (a tool tab hidden by its own key leaves no on-canvas tool armed, Masking's brush included)
+    if !tool_restored && (!on || p != RightPanel::Masking) && app.ui.tool != "wbPicker" {
         app.ui.tool.clear();
     }
     app.ui.note_right();

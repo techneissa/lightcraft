@@ -603,13 +603,23 @@ impl UiState {
         if back.is_tool() { RightPanel::Edit } else { back }
     }
 
-    /// A panel toggle (`panel.info`, `panel.masking`…) for `p`: when `p` is on show (`exposed`: not hidden behind
-    /// another dock tab) it goes and the right column shows exactly what it showed before the toggle opened it, or
+    /// A panel toggle (`panel.info`, `panel.masking`…) for `p`: when `p` is a tool tab (Edit, Crop, Remove, Masking,
+    /// Red Eye, Portrait) on show it hides the tool panel. Any other panel on show (`exposed`: not hidden behind
+    /// another dock tab) goes and the right column shows exactly what it showed before the toggle opened it, or
     /// stays closed when it was (note 21); otherwise `p` comes up and what was there is remembered. Returns whether
     /// `p` is now on.
     pub fn toggle_panel(&mut self, p: RightPanel, exposed: bool) -> bool {
         self.note_right();
-        if self.right == p && exposed {
+        if self.right == p && exposed && p.is_edit_tool() {
+            // a tool tab's key (E, C, H, M, T…) on its own open tab hides the tool panel; it never goes back to the
+            // tab before it (techneissa, 2026-12-02). Its toggle record goes with it.
+            if self.toggle_return.last().is_some_and(|&(opened, ..)| opened == p) {
+                self.toggle_return.pop();
+            }
+            self.right = RightPanel::None;
+            self.note_right();
+            false
+        } else if self.right == p && exposed {
             self.right = match self.untoggle() {
                 Some(back) => back,
                 None if p.is_tool() => self.leave_tool(),
