@@ -614,6 +614,53 @@ fn warm_if_idle(state: &mut State, shared: &Shared) {
     }
 }
 
+/// How long the models stay after the last request: `idle`, or `BACKGROUND_IDLE` while the window is in the
+/// background (fork issue #436).
+fn idle_for(idle: Duration) -> Duration {
+    if crate::idle::is_background() { idle.min(crate::idle::BACKGROUND_IDLE) } else { idle }
+}
+
+/// Wait for the next request while none is queued. The models go [`idle_for`] after the last request (`last`),
+/// whatever panel is open (fork issues #452, #436); meanwhile Core ML's warm-up goes on. A request that comes goes
+/// into `queue`; `false` when the session dropped its end of the channel.
+fn wait(
+    rx: &mpsc::Receiver<Job>,
+    state: &mut State,
+    shared: &Shared,
+    idle: Duration,
+    last: &mut web_time::Instant,
+    queue: &mut VecDeque<Job>,
+) -> bool {
+    let wait_idle = idle_for(idle);
+    let due = keep::unload_at(*last, wait_idle, keep::loaded(state));
+    let left = due.map_or(wait_idle, |d| d.saturating_duration_since(web_time::Instant::now()));
+    let warming = state.warm.as_ref().is_some_and(|(s, _)| !s.done());
+    // (with nothing loaded and nothing warming there is no deadline: it sleeps until a request comes;
+    // while loaded, wake at most every 5 s so a transition to background applies `BACKGROUND_IDLE` promptly)
+    let got = if state.loaded() || warming {
+        let cap = if warming { WARM_RETRY } else { Duration::from_secs(5) };
+        rx.recv_timeout(left.min(cap))
+    } else {
+        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+    };
+    match got {
+        Ok(j) => {
+            queue.push_back(j);
+            true
+        }
+        Err(RecvTimeoutError::Timeout) => {
+            if keep::unload_at(*last, idle_for(idle), keep::loaded(state)).is_none_or(|d| web_time::Instant::now() < d) {
+                warm_if_idle(state, shared);
+                return true;
+            }
+            *last = web_time::Instant::now();
+            keep::let_go(state, shared, crate::segment::MaskModels { sam3: true, birefnet: true, matting: false });
+            true
+        }
+        Err(RecvTimeoutError::Disconnected) => false,
+    }
+}
+
 /// The worker's loop. `placement`: where candle may run the models; a job that fails on its GPU (Metal on macOS) is
 /// retried on the CPU, which then keeps them for the rest of the session ([`Shared::gpu_failed`]).
 fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement: Placement) {
@@ -622,33 +669,9 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
     let mut last = web_time::Instant::now();
     loop {
         if queue.is_empty() {
-            // (the models go `idle` after the last request, or `BACKGROUND_IDLE` while the window is in the
-            // background, whatever panel is open: fork issues #452, #436)
-            let wait_idle = if crate::idle::is_background() { idle.min(crate::idle::BACKGROUND_IDLE) } else { idle };
-            let due = keep::unload_at(last, wait_idle, keep::loaded(&state));
-            let left = due.map_or(wait_idle, |d| d.saturating_duration_since(web_time::Instant::now()));
-            let warming = state.warm.as_ref().is_some_and(|(s, _)| !s.done());
-            // (with nothing loaded and nothing warming there is no deadline: it sleeps until a request comes;
-            // while loaded, wake at most every 5 s so a transition to background applies `BACKGROUND_IDLE` promptly)
-            let got = if state.loaded() || warming {
-                let cap = if warming { WARM_RETRY } else { Duration::from_secs(5) };
-                rx.recv_timeout(left.min(cap))
-            } else {
-                rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            };
-            match got {
-                Ok(j) => queue.push_back(j),
-                Err(RecvTimeoutError::Timeout) => {
-                    let wait_idle = if crate::idle::is_background() { idle.min(crate::idle::BACKGROUND_IDLE) } else { idle };
-                    if keep::unload_at(last, wait_idle, keep::loaded(&state)).is_none_or(|d| web_time::Instant::now() < d) {
-                        warm_if_idle(&mut state, shared);
-                        continue;
-                    }
-                    last = web_time::Instant::now();
-                    keep::let_go(&mut state, shared, crate::segment::MaskModels { sam3: true, birefnet: true, matting: false });
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
+            // (still empty after the wait: the loop waits again)
+            if !wait(rx, &mut state, shared, idle, &mut last, &mut queue) {
+                return;
             }
         }
         while let Ok(j) = rx.try_recv() {
