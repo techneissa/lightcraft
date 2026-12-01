@@ -147,6 +147,28 @@ fn automatic_takes_the_cpu_alone_unless_it_is_much_slower() {
     assert_eq!(chosen(&slow, true).map(|c| c.0), Some(Unit::CoreMlGpu));
 }
 
+/// #402: a measurement made before the CPU alone became the reference goes on from there: only the new reference
+/// loads, not the options already measured (the Neural Engine ones went over the load cap and took minutes).
+#[test]
+fn a_new_reference_is_measured_alone() {
+    let cap = LOAD_CAP.as_millis() as u64;
+    let old = run(vec![fake(Unit::CoreMlGpu, 10, 700, &REF), fake(Unit::CoreMlAll, cap + 1, 1, &REF), fake(Unit::CandleGpu, 10, 6_000, &REF)]);
+    let clock = Arc::new(FakeClock::default());
+    let probe = FakeProbe::new(
+        &clock,
+        vec![
+            fake(Unit::CoreMlCpu, 10, 1_200, &REF),
+            fake(Unit::CoreMlGpu, 10, 700, &REF),
+            fake(Unit::CoreMlAll, cap + 1, 1, &REF),
+            fake(Unit::CandleGpu, 10, 6_000, &REF),
+        ],
+    );
+    let (end, saved, complete) = measure_with(&probe, &clock, &rules(), old);
+    assert_eq!((end, complete), (End::Complete, true));
+    assert_eq!(probe.loaded(), [Unit::CoreMlCpu]);
+    assert_eq!(chosen(&saved, true).map(|c| c.0), Some(Unit::CoreMlCpu));
+}
+
 #[test]
 fn a_failing_chosen_option_hands_over_to_the_next() {
     let t = run(vec![fake(Unit::CoreMlGpu, 10, 650, &REF), fake(Unit::CoreMlNeuralEngine, 10, 300, &REF)]);

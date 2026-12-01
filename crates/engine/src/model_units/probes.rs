@@ -100,10 +100,7 @@ impl Spec {
 
     fn shape(&self) -> String {
         let dims: Vec<String> = self.sample.shape.iter().map(usize::to_string).collect();
-        // (a measurement against the CPU-alone reference is filed apart from one made before it was an option, which
-        // never measured it: issue #402)
-        let reference = if self.default == ComputeUnits::CpuOnly { "@cpu" } else { "" };
-        format!("{}{}{reference}", dims.join("x"), self.sample.function.as_deref().map(|f| format!(":{f}")).unwrap_or_default())
+        format!("{}{}", dims.join("x"), self.sample.function.as_deref().map(|f| format!(":{f}")).unwrap_or_default())
     }
 
     /// What a measurement of these files on this Mac is filed under.

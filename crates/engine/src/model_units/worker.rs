@@ -172,7 +172,11 @@ pub fn plan(spec: Spec, runtime: Runtime) -> Plan {
     // (Automatic prefers Core ML on the CPU alone when it is close enough to the fastest; Core ML takes the fastest)
     let low_memory = runtime == Runtime::Automatic;
     let plan = Plan::from_order(&units.order(spec.model, &key, Unit::coreml(spec.default), low_memory), spec.default);
-    if !units.measured(spec.model, &key) {
+    // (a measurement made before its reference was an option, BiRefNet's before the CPU alone, issue #402, goes on
+    // from where it was: only what is missing is measured, not the Neural Engine loads again)
+    let reference = Unit::coreml(spec.default);
+    let has_reference = units.done(spec.model, &key).iter().any(|t| t.unit() == Some(reference));
+    if !units.measured(spec.model, &key) || !has_reference {
         request(spec, key);
     }
     // (Core ML only, as Settings asked: no candle first)
