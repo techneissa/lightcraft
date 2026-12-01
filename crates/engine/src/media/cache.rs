@@ -486,8 +486,15 @@ impl MediaCache {
     /// A cached decoded source may stand in for photo `p` developed with camera profile `wanted`.
     /// A source decoded from a smart preview only stands in while the original is offline: its
     /// camera profile is also none, so a profile match would keep the proxy after the drive returns.
+    /// One read from it by choice (fork, Use Smart Previews instead of Originals for editing: `edit_proxy`) stands in
+    /// for a photo without a camera profile too; `smart_source_vetoed` drops it when the setting or the colour no
+    /// longer allows it.
     fn cached_source_stands_in(&self, a: &DecodedSource, p: &Photo, wanted: Option<&(String, Arc<DcpProfile>)>) -> bool {
-        if a.from_proxy { self.original_offline(p) } else { a.camera_profile.as_deref() == wanted.map(|(id, _)| id.as_str()) }
+        if a.from_proxy {
+            self.original_offline(p) || (a.edit_proxy && wanted.is_none())
+        } else {
+            a.camera_profile.as_deref() == wanted.map(|(id, _)| id.as_str())
+        }
     }
 
     /// How to load photo `p`'s original at most `max_edge` pixels long, with the photo's Remove Hot
