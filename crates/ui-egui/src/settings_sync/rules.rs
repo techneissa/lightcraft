@@ -54,6 +54,8 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("secondWindow", "the second window's place"),
     ("layoutImage", "a file on this Mac"),
     ("renamingComponent", "a name being typed"),
+    ("maskFloatAt", "a place on one screen"),
+    ("maskFloatFolded", "what is open now"),
     ("sync", "this Mac's sync folder and state"),
 ];
 
@@ -72,6 +74,7 @@ pub const SYNCED: &[&str] = &[
     "maskPins",
     "toolOverlay",
     "maskOverlayAll",
+    "maskListDetached",
     "cropOverlayOrient",
     "cropOverlay",
     "cropDefaultAspect",

@@ -132,6 +132,8 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.maskOverlay", "Mask Overlay", Some("O"), "View"),
     // Ctrl+Shift+O / Cmd+Shift+O: every mask's region at once, not just the selected one
     ("view.maskOverlayAll", "All Mask Overlays", Some("Cmd+Shift+O"), "View"),
+    // fork, issue #489: the Masks list floats over the photo (`on`: true / false; none toggles)
+    ("masks.detach", "Float Masks List", None, ""),
     // Shift+O in the Masking panel (elsewhere it cycles the crop overlay)
     ("view.maskOverlayMode", "Cycle Mask Overlay Mode", None, "View"),
     ("view.maskOverlayColor", "Cycle Mask Overlay Color", None, "View"),

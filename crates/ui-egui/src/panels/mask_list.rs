@@ -38,10 +38,10 @@ pub(crate) struct MaskList {
     pub(crate) thumbs: MaskThumbs,
     seen: Option<Seen>,
     /// The rows drawn last.
-    rows: Vec<egui::Id>,
+    pub(super) rows: Vec<egui::Id>,
 }
 
-fn row_id(mask: u32) -> egui::Id {
+pub(super) fn row_id(mask: u32) -> egui::Id {
     egui::Id::unique(("maskRow", mask))
 }
 
@@ -59,6 +59,11 @@ pub(crate) fn pinned(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId)
     super::selection_model::show(app, ui);
     let reveal = follow_selection(app, ui.ctx(), photo, &d);
     app.mask_list.rows.clear();
+    // (fork, issue #489: the list floats over the photo; the panel keeps a line to bring it back)
+    if app.ui.mask_list_detached {
+        super::mask_float::in_panel(app, ui);
+        return;
+    }
     if d.masks.is_empty() {
         return;
     }
@@ -114,6 +119,8 @@ fn title_row(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             if icon_button(ui, "maskOverlayAll", Icon::Stack, vec2(24.0, 24.0), all, true, &all_tip).clicked() {
                 app.ui.mask_overlay_all = !all;
             }
+            // (fork, issue #489)
+            super::mask_float::detach_button(app, ui);
         });
     });
 }
@@ -211,7 +218,7 @@ fn row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &[Mask
 }
 
 /// Up / Down on a focused row pick the neighbouring mask and take the keyboard there (no wrapping, as in any list).
-fn arrows(app: &mut LightcraftApp, ctx: &egui::Context, masks: &[Mask], index: usize, rid: egui::Id) {
+pub(super) fn arrows(app: &mut LightcraftApp, ctx: &egui::Context, masks: &[Mask], index: usize, rid: egui::Id) {
     ctx.memory_mut(|m| m.set_focus_lock_filter(rid, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
     let (up, down) =
         ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)));

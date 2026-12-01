@@ -28,6 +28,7 @@ pub mod left;
 pub mod library_problem;
 pub mod map;
 pub mod mask_effects;
+pub(crate) mod mask_float;
 pub(crate) mod mask_list;
 pub mod mask_menus;
 pub mod mask_name;

@@ -80,6 +80,10 @@ pub struct Tokens {
     pub reject: Color32,
     /// Cautionary notices (e.g. a raw shown from its embedded preview): a muted amber.
     pub caution: Color32,
+    /// The sign badges of a mask's parts (fork issue #489): + Add, − Subtract, ∩ Intersect.
+    pub mask_add: Color32,
+    pub mask_subtract: Color32,
+    pub mask_intersect: Color32,
     pub mask_overlay: Color32,
     /// The grid between the cells of the eyedropper magnifier (a light hairline over a dark one).
     pub magnifier_grid: Color32,
@@ -167,6 +171,9 @@ impl Default for Tokens {
             pick: Color32::from_rgb(0xf0, 0xf0, 0xf0),
             reject: Color32::from_rgb(0xe0, 0x4a, 0x4a),
             caution: Color32::from_rgb(0xe3, 0xa8, 0x3c),
+            mask_add: Color32::from_rgb(0x4c, 0xc2, 0x6a),
+            mask_subtract: Color32::from_rgb(0xe8, 0x5a, 0x5a),
+            mask_intersect: Color32::from_rgb(0xe3, 0xb3, 0x3c),
             mask_overlay: Color32::from_rgba_unmultiplied(0xe0, 0x20, 0x30, 110),
             magnifier_grid: Color32::from_rgba_unmultiplied(0xff, 0xff, 0xff, 150),
             top_bar_h: 42.0,
@@ -238,6 +245,9 @@ impl Tokens {
                 pick: rgb(0x2a2a2a),
                 reject: rgb(0xc83434),
                 caution: rgb(0xb0761a),
+                mask_add: rgb(0x1f7a3a),
+                mask_subtract: rgb(0xb42f2f),
+                mask_intersect: rgb(0x8a6410),
                 ..base
             },
             ThemeKind::Paper => Tokens {
@@ -272,6 +282,9 @@ impl Tokens {
                 pick: rgb(0x2a2a2a),
                 reject: rgb(0xc83434),
                 caution: rgb(0xb0761a),
+                mask_add: rgb(0x1f7a3a),
+                mask_subtract: rgb(0xb42f2f),
+                mask_intersect: rgb(0x8a6410),
                 ..base
             },
         }

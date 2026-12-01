@@ -143,26 +143,7 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 ui.painter().galley(at, g, t.text_dim);
                 let resp = if elided { resp.on_hover_text(label) } else { resp };
                 if resp.clicked() {
-                    match *kind {
-                        "colorRange" => {
-                            // an empty colour range; clicking the photo samples it
-                            let _ = app.run("mask.add", json!({"kind": "colorRange"}));
-                            app.ui.tool = "colorRange".into();
-                            app.toast(ui.ctx(), crate::i18n::tr("Click a colour in the photo, or drag a box over a range · ⇧ adds more"));
-                        }
-                        "object" => start_object(app, ui.ctx(), "new"),
-                        "prompt" => start_describe(app, "new"),
-                        "brush" => {
-                            let _ = app.run("tool.brush", json!({"new": true}));
-                        }
-                        "linear" | "radial" => {
-                            app.ui.tool = kind.to_string();
-                            let _ = app.run("mask.add", json!({"kind": kind}));
-                        }
-                        k => {
-                            let _ = app.run("mask.add", json!({"kind": k}));
-                        }
-                    }
+                    new_mask(app, ui.ctx(), kind);
                 }
                 if i % cols == cols - 1 {
                     ui.end_row();
@@ -335,6 +316,30 @@ const LENS_BLUR: &[ControlSpec] = &[
     spec("lens_blur_boost", "Boost", 0.0, 100.0, 1.0, 0, Track::Plain),
     spec("lens_blur_transition", "Transition", 0.0, 100.0, 1.0, 0, Track::Plain),
 ];
+
+/// A new mask of `kind` (a Create New Mask tile, or the floating Masks list's menu), its tool started.
+pub(super) fn new_mask(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str) {
+    match kind {
+        "colorRange" => {
+            // an empty colour range; clicking the photo samples it
+            let _ = app.run("mask.add", json!({"kind": "colorRange"}));
+            app.ui.tool = "colorRange".into();
+            app.toast(ctx, crate::i18n::tr("Click a colour in the photo, or drag a box over a range · ⇧ adds more"));
+        }
+        "object" => start_object(app, ctx, "new"),
+        "prompt" => start_describe(app, "new"),
+        "brush" => {
+            let _ = app.run("tool.brush", json!({"new": true}));
+        }
+        "linear" | "radial" => {
+            app.ui.tool = kind.to_string();
+            let _ = app.run("mask.add", json!({"kind": kind}));
+        }
+        k => {
+            let _ = app.run("mask.add", json!({"kind": k}));
+        }
+    }
+}
 
 /// Translate fixed action labels, but never mutate or translate user-entered mask names.
 pub(super) fn menu_label(source: &str) -> &str {
