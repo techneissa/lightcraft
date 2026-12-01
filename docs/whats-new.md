@@ -1,5 +1,11 @@
 # What's new in LightCraft
 
+## 2026-12-02
+
+### Scrolling pans again with a brush
+- With the Remove or Masking brush, a plain scroll pans the photo and a pinch or ⌘+scroll zooms it, as with no brush.
+  ⌥+scroll sizes the brush (up: larger) and ⌥⇧+scroll feathers it; ⌃⌥-drag and `[` `]` are unchanged.
+
 ## 2026-12-01
 
 ### Smaller Create New Mask

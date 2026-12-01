@@ -1,4 +1,4 @@
-//! The mouse wheel sizes and feathers the brush in use (`brush_wheel`). (The ⌃⌥-drag resize is the fork's
+//! ⌥+wheel sizes and ⌥⇧+wheel feathers the brush in use (`brush_wheel`). (The ⌃⌥-drag resize is the fork's
 //! `brush_resize::resize_drag`, which the Masking brush and the Remove tool call themselves.)
 
 use super::retouch::{SPOT_BODIES, SpotBodies, grab_radius, spot_under};
@@ -12,12 +12,13 @@ fn brush_in_use(app: &LightcraftApp, right: RightPanel) -> bool {
     right == RightPanel::Remove || (right == RightPanel::Masking && app.ui.tool == "brush")
 }
 
-/// The mouse wheel over the photo resizes the brush in use for the next stroke (up: larger, ×1.1 a
-/// notch) and Shift+wheel feathers it (+5 a notch). Over a Remove spot it resizes and feathers that
-/// spot instead (selecting it), so a stroke just painted can still be adjusted; elsewhere it lets go
-/// of the selected spot, whose settings the brush otherwise follows.
-/// As in Lightroom, a smooth-scrolling mouse and a two-finger trackpad swipe do the same (a line's
-/// worth of points a notch) instead of zooming or panning; pinch and ⌘-wheel still zoom.
+/// ⌥+wheel over the photo resizes the brush in use for the next stroke (up: larger, ×1.1 a notch) and
+/// ⌥⇧+wheel feathers it (+5 a notch). Over a Remove spot it resizes and feathers that spot instead
+/// (selecting it), so a stroke just painted can still be adjusted; elsewhere it lets go of the selected
+/// spot, whose settings the brush otherwise follows.
+/// A smooth-scrolling mouse and a two-finger trackpad swipe do the same (a line's worth of points a
+/// notch). Every other scroll, with no modifier, with ⇧ or with ⌘, pans and zooms the photo as it does
+/// with no brush (it is not ours: ⌘ is the loupe's zoom modifier, ⌥ the one it leaves free).
 pub(super) fn brush_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, right: RightPanel) {
     let id = egui::Id::unique("brush-wheel");
     let now = ui.input(|i| i.time);
@@ -55,9 +56,9 @@ pub(super) fn brush_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
         egui::Event::MouseWheel { unit, delta, modifiers, .. } if delta.is_finite() => {
             // macOS reports most mice in points (Magic Mouse, smooth-scrolling wheels), a notched wheel in lines
             let notches = if *unit == egui::MouseWheelUnit::Point { *delta / line } else { *delta };
-            if *modifiers == egui::Modifiers::NONE {
+            if *modifiers == egui::Modifiers::ALT {
                 Some((notches.y, 0.0))
-            } else if *modifiers == egui::Modifiers::SHIFT {
+            } else if *modifiers == (egui::Modifiers::ALT | egui::Modifiers::SHIFT) {
                 // some platforms turn Shift+wheel into a sideways scroll
                 Some((0.0, notches.y + notches.x))
             } else {

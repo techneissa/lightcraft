@@ -102,24 +102,24 @@ fn wheel(h: &mut Headless, dy: f32, modifiers: egui::Modifiers) {
 }
 
 #[test]
-fn the_wheel_over_the_photo_sizes_and_feathers_the_brush_instead_of_zooming() {
+fn option_wheel_over_the_photo_sizes_and_feathers_the_brush_instead_of_zooming() {
     let mut h = remove_tool();
     let c = h.app.image_rect.expect("photo drawn").center();
     h.request("ui.move", json!({"x": c.x, "y": c.y}), T);
     h.step();
     let (zoom, size, feather) = (h.app.ui.zoom, h.app.ui.remove_size, h.app.ui.remove_feather);
-    wheel(&mut h, 2.0, egui::Modifiers::NONE);
+    wheel(&mut h, 2.0, egui::Modifiers::ALT);
     for _ in 0..30 {
         h.step();
     }
     assert!((h.app.ui.remove_size / size - 1.21).abs() < 0.01, "two notches up: ×1.1², got {} from {size}", h.app.ui.remove_size);
-    assert_eq!(h.app.ui.zoom, zoom, "the wheel doesn't zoom while the Remove tool is open");
-    wheel(&mut h, -1.0, egui::Modifiers::SHIFT);
-    assert_eq!(h.app.ui.remove_feather, feather - 5.0, "Shift+wheel feathers");
+    assert_eq!(h.app.ui.zoom, zoom, "⌥+wheel doesn't zoom while the Remove tool is open");
+    wheel(&mut h, -1.0, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
+    assert_eq!(h.app.ui.remove_feather, feather - 5.0, "⌥⇧+wheel feathers");
 }
 
 #[test]
-fn a_smooth_scrolling_mouse_sizes_the_brush_too() {
+fn option_scroll_of_a_smooth_scrolling_mouse_sizes_the_brush_too() {
     // macOS reports a Magic Mouse, a smooth-scrolling wheel and a trackpad in points, not lines
     let mut h = remove_tool();
     let c = h.app.image_rect.expect("photo drawn").center();
@@ -127,7 +127,7 @@ fn a_smooth_scrolling_mouse_sizes_the_brush_too() {
     h.step();
     let (zoom, pan, size, feather) = (h.app.ui.zoom, h.app.ui.pan, h.app.ui.remove_size, h.app.ui.remove_feather);
     let line = h.view.ctx.options(|o| o.input_options.line_scroll_speed);
-    for (y, modifiers) in [(line, egui::Modifiers::NONE), (line, egui::Modifiers::NONE), (-line, egui::Modifiers::SHIFT)] {
+    for (y, modifiers) in [(line, egui::Modifiers::ALT), (line, egui::Modifiers::ALT), (-line, egui::Modifiers::ALT | egui::Modifiers::SHIFT)] {
         h.events.push(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, y),
@@ -141,12 +141,51 @@ fn a_smooth_scrolling_mouse_sizes_the_brush_too() {
         h.step();
     }
     assert!((h.app.ui.remove_size / size - 1.21).abs() < 0.01, "two lines' worth of points: ×1.1², got {} from {size}", h.app.ui.remove_size);
-    assert_eq!(h.app.ui.remove_feather, feather - 5.0, "Shift+scroll feathers");
+    assert_eq!(h.app.ui.remove_feather, feather - 5.0, "⌥⇧+scroll feathers");
     assert_eq!((h.app.ui.zoom, h.app.ui.pan), (zoom, pan), "nor does it zoom or pan");
 }
 
+/// A scroll with the Remove tool open does what it does with no brush: a plain two-finger scroll pans the
+/// zoomed photo and leaves the brush alone, ⌘+scroll zooms it. Only ⌥+scroll sizes the brush, and then
+/// the view stays put.
 #[test]
-fn the_wheel_sizes_the_spot_under_the_pointer_and_elsewhere_the_next_stroke() {
+fn plain_scroll_pans_and_only_option_scroll_sizes_the_brush() {
+    let mut h = remove_tool();
+    let r = h.request("engine.execute", json!({"command": "view.zoom100"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    for _ in 0..4 {
+        h.step();
+    }
+    let c = h.app.image_rect.expect("photo drawn").center();
+    h.request("ui.move", json!({"x": c.x, "y": c.y}), T);
+    h.step();
+    let scroll = |h: &mut Headless, modifiers: egui::Modifiers| {
+        h.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -120.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers,
+        });
+        for _ in 0..20 {
+            h.step();
+        }
+    };
+    let (zoom, pan, size) = (h.app.ui.zoom, h.app.ui.pan, h.app.ui.remove_size);
+    scroll(&mut h, egui::Modifiers::NONE);
+    assert_ne!(h.app.ui.pan, pan, "a plain scroll pans the photo");
+    assert_eq!(h.app.ui.remove_size, size, "and leaves the brush size alone");
+    scroll(&mut h, egui::Modifiers::COMMAND);
+    assert_ne!(h.app.ui.zoom, zoom, "⌘+scroll zooms the photo");
+    assert_eq!(h.app.ui.remove_size, size, "and leaves the brush size alone");
+    let (zoom, pan) = (h.app.ui.zoom, h.app.ui.pan);
+    scroll(&mut h, egui::Modifiers::ALT);
+    assert!(h.app.ui.remove_size < size, "⌥+scroll down makes the brush smaller, got {} from {size}", h.app.ui.remove_size);
+    assert_eq!((h.app.ui.zoom, h.app.ui.pan), (zoom, pan), "and the view stays put");
+}
+
+#[test]
+fn option_wheel_sizes_the_spot_under_the_pointer_and_elsewhere_the_next_stroke() {
     let mut h = remove_tool();
     let r = h.request(
         "engine.execute",
@@ -157,7 +196,7 @@ fn the_wheel_sizes_the_spot_under_the_pointer_and_elsewhere_the_next_stroke() {
     // away from the spot just added (still selected): the brush changes, the spot doesn't
     pointer(&mut h, "move", 0.7, 0.5);
     let brush = h.app.ui.remove_size;
-    wheel(&mut h, 1.0, egui::Modifiers::NONE);
+    wheel(&mut h, 1.0, egui::Modifiers::ALT);
     assert!((h.app.ui.remove_size / brush - 1.1).abs() < 0.01, "the next stroke's brush grows");
     assert_eq!(spots(&mut h)[0].size, 0.04, "the selected spot keeps its size");
     assert_eq!(h.app.session.active_spot, None, "and is let go, so the brush no longer shows its settings");
@@ -165,11 +204,11 @@ fn the_wheel_sizes_the_spot_under_the_pointer_and_elsewhere_the_next_stroke() {
     assert!((h.app.ui.remove_size / brush - 1.1).abs() < 0.01, "the brush keeps its new size");
     // over the spot: that spot changes (and is selected again)
     pointer(&mut h, "move", 0.3, 0.5);
-    wheel(&mut h, 1.0, egui::Modifiers::NONE);
-    wheel(&mut h, -1.0, egui::Modifiers::SHIFT);
+    wheel(&mut h, 1.0, egui::Modifiers::ALT);
+    wheel(&mut h, -1.0, egui::Modifiers::ALT | egui::Modifiers::SHIFT);
     let s = spots(&mut h);
     assert!((s[0].size / 0.04 - 1.1).abs() < 0.01, "the spot under the pointer grows, got {}", s[0].size);
-    assert_eq!(s[0].feather, 35.0, "and Shift+wheel feathers it");
+    assert_eq!(s[0].feather, 35.0, "and ⌥⇧+wheel feathers it");
     assert_eq!(h.app.session.active_spot, Some(0));
 }
 
@@ -185,7 +224,7 @@ fn notches_on_consecutive_frames_all_count_and_undo_as_one_step() {
     pointer(&mut h, "move", 0.3, 0.5);
     // a spun wheel: a notch on each of four frames
     for _ in 0..4 {
-        wheel(&mut h, 1.0, egui::Modifiers::NONE);
+        wheel(&mut h, 1.0, egui::Modifiers::ALT);
     }
     let grown = spots(&mut h)[0].size;
     assert!((grown / 0.04 - 1.1f64.powi(4)).abs() < 0.01, "four notches: ×1.1⁴, got {grown}");
@@ -207,7 +246,7 @@ fn leaving_the_loupe_ends_a_wheel_gesture() {
     );
     assert_eq!(r["ok"], true, "{r}");
     pointer(&mut h, "move", 0.3, 0.5);
-    wheel(&mut h, 1.0, egui::Modifiers::NONE);
+    wheel(&mut h, 1.0, egui::Modifiers::ALT);
     assert!(h.app.session.interaction.is_some(), "the wheel gesture is open");
     // straight to the grid, where the loupe (and its wheel handling) no longer draws
     let r = h.request("ui.set", json!({"view": "photoGrid"}), T);
@@ -235,7 +274,7 @@ fn the_wheel_sizes_the_spot_the_pointer_has_just_moved_onto() {
     let img = h.app.image_rect.expect("photo drawn");
     let to = egui::pos2(img.min.x + 0.7 * img.width(), img.min.y + 0.5 * img.height());
     h.events.push(egui::Event::PointerMoved(to));
-    wheel(&mut h, 1.0, egui::Modifiers::NONE);
+    wheel(&mut h, 1.0, egui::Modifiers::ALT);
     let s = spots(&mut h);
     assert_eq!(s[0].size, 0.04, "the spot the pointer left keeps its size");
     assert!((s[1].size / 0.04 - 1.1).abs() < 0.01, "the spot under the pointer grows, got {}", s[1].size);
@@ -253,7 +292,7 @@ fn a_spot_the_wheel_has_grown_is_grabbed_out_to_its_new_edge() {
     pointer(&mut h, "move", 0.5, 0.5);
     // grow it to twice its size, then, in the next frame, move to where only the grown spot reaches and turn on
     for _ in 0..8 {
-        wheel(&mut h, 1.0, egui::Modifiers::NONE);
+        wheel(&mut h, 1.0, egui::Modifiers::ALT);
     }
     let grown = spots(&mut h)[0].size;
     assert!(grown > 0.04, "{grown}");
@@ -263,7 +302,7 @@ fn a_spot_the_wheel_has_grown_is_grabbed_out_to_its_new_edge() {
     let between = (grown / 1.1 + grown) as f32 / 2.0 * long + 3.0;
     let to = egui::pos2(img.center().x + between, img.center().y);
     h.events.push(egui::Event::PointerMoved(to));
-    wheel(&mut h, 1.0, egui::Modifiers::NONE);
+    wheel(&mut h, 1.0, egui::Modifiers::ALT);
     assert!((spots(&mut h)[0].size / grown - 1.1).abs() < 0.01, "the grown spot is still under the pointer: {}", spots(&mut h)[0].size);
     assert_eq!(h.app.session.active_spot, Some(0), "and stays selected (the brush isn't resized instead)");
 }
