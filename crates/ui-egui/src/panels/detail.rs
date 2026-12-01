@@ -72,6 +72,8 @@ use lens_blur::{lens_blur_brush_overlay, lens_blur_shape_overlay};
 mod relight;
 // fork (issue #481): the Recolor entry's oval area
 mod color_swap_area;
+// fork (issue #526): off-photo fade for radial and linear gradient guides
+mod guide_fade;
 mod keep_color_area;
 /// Fork (issue #294): what ⌥ shows while a Relight control is dragged.
 mod relight_alt;

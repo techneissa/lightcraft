@@ -259,3 +259,82 @@ fn tool_overlay_is_saved_and_old_settings_open_in_auto() {
     }
     assert_eq!(ToolOverlay::parse("nope"), None);
 }
+
+fn has_radial_guide(h: &Headless) -> bool {
+    h.view.painted_shapes().iter().any(|s| matches!(s, egui::epaint::Shape::Path(p) if p.closed && p.points.len() == 64))
+}
+
+fn has_linear_guide(h: &Headless) -> bool {
+    h.view.painted_shapes().iter().any(|s| {
+        matches!(s, egui::epaint::Shape::Path(p) if !p.closed && p.points.len() >= 2 && p.points[0].distance(p.points[p.points.len() - 1]) > 1000.0)
+    })
+}
+
+/// Issue #526: Radial and Linear gradient guides (Masking, Recolor area, Keep Color area) hide when the pointer
+/// is off the photo and show while the pointer is over the photo or a handle has keyboard focus.
+#[test]
+fn gradient_guides_hide_off_photo_and_show_on_hover_or_focus() {
+    // 1. Masking: Radial and Linear gradient masks
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.2, "ry": 0.15}));
+    hover(&mut h, false);
+    assert!(!has_radial_guide(&h), "radial mask guide is not painted with pointer off the photo");
+    hover(&mut h, true);
+    assert!(has_radial_guide(&h), "radial mask guide is painted with pointer on the photo");
+    // moving off the photo fades the guide out
+    hover(&mut h, false);
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(!has_radial_guide(&h), "radial mask guide hides again after leaving the photo");
+    // keyboard focus on a handle shows the guide even with the pointer off the photo
+    h.view.ctx.memory_mut(|m| m.request_focus(crate::canvas_keys::id("mask:1:0:1")));
+    h.step();
+    assert!(has_radial_guide(&h), "radial mask guide shows while a handle has keyboard focus");
+    h.view.ctx.memory_mut(|m| m.surrender_focus(crate::canvas_keys::id("mask:1:0:1")));
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(!has_radial_guide(&h), "radial mask guide hides once keyboard focus leaves");
+
+    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
+    hover(&mut h, false);
+    assert!(!has_linear_guide(&h), "linear mask guide is not painted with pointer off the photo");
+    hover(&mut h, true);
+    assert!(has_linear_guide(&h), "linear mask guide is painted with pointer on the photo");
+
+    // 2. Recolor's Radial area guide
+    let mut h = detail("panel.edit");
+    exec(&mut h, "colorSwap.add", json!({}));
+    exec(&mut h, "colorSwap.set", json!({"index": 0, "area": {}}));
+    exec(&mut h, "section.colorSwap", json!({"solo": true}));
+    hover(&mut h, false);
+    assert!(!has_radial_guide(&h), "Recolor radial guide is not painted off the photo");
+    hover(&mut h, true);
+    assert!(has_radial_guide(&h), "Recolor radial guide is painted on the photo");
+    hover(&mut h, false);
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(!has_radial_guide(&h), "Recolor radial guide hides after leaving the photo");
+    h.view.ctx.memory_mut(|m| m.request_focus(crate::canvas_keys::id("colorSwapArea:0:1")));
+    h.step();
+    assert!(has_radial_guide(&h), "Recolor radial guide shows with keyboard focus");
+
+    // 3. Keep Color's Radial area guide
+    let mut h = detail("panel.edit");
+    exec(&mut h, "keepColor.set", json!({"area": {}}));
+    exec(&mut h, "section.keepColor", json!({"solo": true}));
+    hover(&mut h, false);
+    assert!(!has_radial_guide(&h), "Keep Color radial guide is not painted off the photo");
+    hover(&mut h, true);
+    assert!(has_radial_guide(&h), "Keep Color radial guide is painted on the photo");
+    hover(&mut h, false);
+    for _ in 0..15 {
+        h.step();
+    }
+    assert!(!has_radial_guide(&h), "Keep Color radial guide hides after leaving the photo");
+    h.view.ctx.memory_mut(|m| m.request_focus(crate::canvas_keys::id("keepColorArea:1")));
+    h.step();
+    assert!(has_radial_guide(&h), "Keep Color radial guide shows with keyboard focus");
+}

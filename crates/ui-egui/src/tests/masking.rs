@@ -717,6 +717,8 @@ fn all_masks_overlay_paints_the_outline_of_an_unselected_mask() {
     exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.7, 0.5], "rx": 0.12, "ry": 0.12}));
     assert_eq!(h.app.session.active_mask, Some(2));
     exec(&mut h, "view.maskPins", json!({"show": false}));
+    // Issue #526: gradient guides paint only while the pointer is over the photo.
+    pointer(&mut h, json!([{"kind": "move", "x": 0.1, "y": 0.9}]));
 
     // Sample the whole canvas: the outline is white (alpha 170) over the photo, so the overlay adds
     // near-white pixels along the unselected mask's ellipse edge.
