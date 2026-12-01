@@ -257,3 +257,16 @@ fn the_mask_column_is_narrower_than_the_longest_mask_label() {
         assert!(text.pos.x + text.galley.size().x <= rect.right() + 0.5, "{label} overflows its column {rect:?}");
     }
 }
+
+/// Issue #403: Decontaminate, one word wider than the mask column, is drawn whole (on its own line, above its track),
+/// never cut with an ellipsis.
+#[test]
+fn a_one_word_label_too_long_for_the_mask_column_is_drawn_whole() {
+    for width in [crate::state::RIGHT_WIDTH.default, crate::state::RIGHT_WIDTH.min] {
+        let d = &mask_panel(width, &["linear"])[0];
+        let (text, label) = label_in(d, "sliderLabel:decontaminate", "Decontaminate").expect("Decontaminate drawn whole");
+        assert!(!text.galley.elided, "cut at {width}");
+        assert!(text.pos.x + text.galley.size().x <= label.right() + 0.5, "overflows its line {label:?} at {width}");
+        assert!(text.pos.y + text.galley.size().y <= d.rect("slider:decontaminate").center().y, "runs into its track at {width}");
+    }
+}

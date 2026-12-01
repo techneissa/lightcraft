@@ -423,11 +423,14 @@ fn label_width(w: f32, wanted: f32) -> f32 {
     (wanted + 2.0).clamp(52.0, (w * 0.41).max(52.0))
 }
 
+/// The room left and right of a slider row's columns.
+const SLIDER_PAD: f32 = 10.0;
+
 /// The row's three columns: the label (left-aligned in a fixed column, or right-aligned against the track), the track,
 /// the value (right-aligned). `base_h` is the height of a normal row; a taller one keeps the track's offset from its middle.
 fn slider_columns(row: Rect, base_h: f32, wanted_label_w: f32, wanted_value_w: f32) -> (Rect, Rect, Rect) {
     let w = row.width();
-    let pad = 10.0;
+    let pad = SLIDER_PAD;
     let value_w = (wanted_value_w + 2.0).clamp(24.0, (w * 0.3).max(24.0));
     let label_w = label_width(w, wanted_label_w);
     let gap = 7.0;
@@ -632,12 +635,10 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
     let value_font = egui::FontId::new(VALUE_FONT, egui::FontFamily::Proportional);
     let value_w = widest_value_width(ui, spec, &value_font);
     let value_w = shared_column_width(ui, "slider-value-w", value_w);
-    // in a fixed column a label too long for it shrinks, then wraps onto two lines, and the row grows for them
+    // in a fixed column a label too long for it shrinks, then wraps, then takes a line of its own: never cut
     let text_c = if enabled { t.text_label } else { t.text_disabled };
-    let fitted = fixed_label_w.map(|_| label_column::fit(ui, &label_str, &label_font, label_width(w, label_w), text_c));
-    let row_h = fitted.as_ref().map_or(t.slider_row_h, |(g, _)| label_column::row_height(g, t.slider_row_h));
-    let (row, _) = ui.allocate_exact_size(vec2(w, row_h), Sense::hover());
-    let (label_rect, track_rect, value_rect) = slider_columns(row, t.slider_row_h, label_w, value_w);
+    let fitted = fixed_label_w.map(|_| label_column::place(ui, &label_str, &label_font, label_width(w, label_w), w - 2.0 * SLIDER_PAD, text_c));
+    let (row, label_rect, track_rect, value_rect) = label_column::row(ui, fitted.as_ref(), t.slider_row_h, label_w, value_w);
     let id = ui.scope_id().with(spec.id);
     let g = SliderLayout { spec, value, enabled, id, track_rect, value_rect };
     let resp = ui.interact(track_rect.expand2(vec2(8.0, 2.0)), id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
@@ -713,10 +714,10 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
         label_font.size = (label_font.size - 0.5).max(9.5);
     }
     let shown_label = fit_text(ui, &label_str, &label_font, label_rect.width());
-    let mut truncated = shown_label != label_str;
+    // (a fixed column's label is drawn whole)
+    let truncated = fixed_label_w.is_none() && shown_label != label_str;
     let p = ui.painter();
-    if let Some((galley, cut)) = fitted {
-        truncated = cut;
+    if let Some(label_column::Placed { galley, .. }) = fitted {
         let at = pos2(label_rect.left(), label_rect.center().y - galley.size().y / 2.0);
         p.galley(at, galley, text_c);
     } else {

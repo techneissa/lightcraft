@@ -476,9 +476,9 @@ pub struct Renderer {
     /// screenshot reads it back ([`Self::cpu_textures`]) instead of finding no pixels (a white
     /// photo, review of PR #1065).
     native_frames: HashMap<Slot, lightcraft_engine::media::ScreenFrame>,
-    /// Counts the GPU-resident renders the loupe ([`Slot::Main`]) has shown; with the loupe's pixels read back from the
-    /// one it counted ([`Self::main_pixels`]).
-    main_native: (u64, Option<(u64, Arc<egui::ColorImage>)>),
+    /// Pixels read back from the GPU-resident render a view shows, for the eyedropper ([`Self::view_pixels`]); dropped
+    /// when the view shows another one.
+    read_back: HashMap<Slot, Arc<egui::ColorImage>>,
     /// Which render each slot's texture shows, and the texture (issue #111): a later render that changed only some
     /// rectangles of that one uploads just those.
     shown_frames: HashMap<Slot, (u64, egui::TextureId)>,
@@ -607,7 +607,7 @@ impl Renderer {
             screen: None,
             natives: HashMap::new(),
             native_frames: HashMap::new(),
-            main_native: (0, None),
+            read_back: HashMap::new(),
             shown_frames: HashMap::new(),
         }
     }
@@ -890,6 +890,7 @@ impl Renderer {
     /// kept for headless screenshots.
     fn free_native(&mut self, slot: Slot) {
         self.native_frames.remove(&slot);
+        self.read_back.remove(&slot);
         if let Some(id) = self.natives.remove(&slot)
             && let Some(screen) = self.screen.as_mut()
         {
@@ -1335,6 +1336,7 @@ impl Renderer {
         }
         self.natives.clear();
         self.native_frames.clear();
+        self.read_back.clear();
         // a view drawn from a freed texture would show nothing: it is rendered again, as pixels
         self.textures.retain(|_, t| t.native.is_none());
     }
@@ -1711,13 +1713,11 @@ impl Renderer {
         self.natives.insert(slot, id);
         // (the texture shows no picture a later job patches)
         self.shown_frames.remove(&slot);
-        // (the loupe's too: an eyedropper reads its pixels back, [`Self::main_pixels`])
-        if self.keep_pixels || slot == Slot::Main {
+        // (the loupe's and its zoom window's too: an eyedropper reads their pixels back, [`Self::view_pixels`])
+        if self.keep_pixels || matches!(slot, Slot::Main | Slot::Region) {
             self.native_frames.insert(slot, frame.clone());
         }
-        if slot == Slot::Main {
-            self.main_native = (self.main_native.0 + 1, None);
-        }
+        self.read_back.remove(&slot);
         let (size, histogram) = ([frame.width, frame.height], rendered.histogram.clone());
         match self.textures.get_mut(&slot) {
             Some(t) => {
@@ -1874,12 +1874,10 @@ impl Renderer {
             }
             let img = &rendered.image;
             let color = color.unwrap_or_else(|| Arc::new(color_image(img)));
-            // the loupe keeps its pixels (a shared handle, no copy) for the clipping overlay and the
-            // brush's live stroke; the brush preview keeps them while the brush tool is open
-            let pixels = (self.keep_pixels
-                || slot == Slot::Main
-                || (self.keep_brush_pixels && slot == Slot::BrushFull)
-                || (self.tints.keep_region && slot == Slot::Region))
+            // the loupe keeps its pixels (a shared handle, no copy) for the clipping overlay, the brush's live stroke and
+            // the eyedropper, and its zoom window for the eyedropper and the mask tint; the brush preview keeps them
+            // while the brush tool is open
+            let pixels = (self.keep_pixels || matches!(slot, Slot::Main | Slot::Region) || (self.keep_brush_pixels && slot == Slot::BrushFull))
                 .then(|| color.clone());
             let name = format!("{slot:?}");
             // pixels again: the slot's GPU-resident texture is let go
