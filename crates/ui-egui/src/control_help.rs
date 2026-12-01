@@ -168,6 +168,14 @@ fn develop(id: &str) -> Option<&'static str> {
         "colorSwap.lumRange" => "widens or narrows the lightness that gets swapped, so shadows and highlights of the color follow.",
         "colorSwap.softness" => "makes the edge of the range fade out more gradually or end more crisply.",
         "colorSwap.keepLightness" => "each pixel keeps its own lightness, so folds and shading stay; off, the new color's lightness is used.",
+        "keepColor.range" => "widens or narrows how far from the picked colors a pixel stays in color.",
+        "keepColor.amount" => "sets how black and white the rest of the photo turns: 100 is full grey, lower keeps some color.",
+        "keepColor.boost" => "adds saturation to the kept colors only.",
+        "keepColor.hueRange" => "widens or narrows the hues that stay in color.",
+        "keepColor.satRange" => "widens or narrows the saturations that stay in color.",
+        "keepColor.lumRange" => "widens or narrows the lightness that stays in color, so light and shadow follow.",
+        "keepColor.softness" => "makes the edge between color and grey fade out more gradually or end more crisply.",
+        "keepColor.tintAmount" => "sets how strongly the tint color tones the black-and-white part of the photo.",
         "redEye.pupilSize" => "sets how large the corrected pupil is.",
         "redEye.darken" => "sets how dark the corrected pupil is.",
         _ => return mixer(id),
@@ -184,7 +192,7 @@ fn mixer(id: &str) -> Option<&'static str> {
             _ => None,
         };
     }
-    id.starts_with("bw.").then_some("makes this color lighter or darker in the black and white photo.")
+    (id.starts_with("bw.") || id.starts_with("keepColor.bw.")).then_some("makes this color lighter or darker in the black and white photo.")
 }
 
 /// A mask's local adjustments and its other sliders (ids as the Masking panel names them).

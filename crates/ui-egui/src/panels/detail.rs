@@ -68,6 +68,7 @@ use lens_blur::{lens_blur_brush_overlay, lens_blur_shape_overlay};
 mod relight;
 // fork (issue #481): the Recolor entry's oval area
 mod color_swap_area;
+mod keep_color_area;
 /// Fork (issue #294): what ⌥ shows while a Relight control is dragged.
 mod relight_alt;
 pub use look_ahead::LookAhead;
@@ -996,6 +997,8 @@ fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
         RightPanel::Edit if relight::shown(app, d) && relight::overlay(app, ui, resp, map, d) => {}
         // fork (issue #481): the Recolor entry's oval area, dragged on the photo while its section is open
         RightPanel::Edit if color_swap_area::overlay(app, ui, resp, map, d) => {}
+        // fork (issue #492): Keep Color's oval area, dragged on the photo while its section is open
+        RightPanel::Edit if keep_color_area::overlay(app, ui, resp, map, d) => {}
         _ => {
             // side by side / stacked: Before shows the same frame, so a click in its view (white
             // balance, colour samples, targeted adjustment) means the same point of the photo.
@@ -1612,6 +1615,10 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings, frame: u64)
         return Overlay::Spots(app.ui.spots_threshold.clamp(0.0, 100.0).round() as u8);
     }
     let edit = app.ui.right == RightPanel::Edit;
+    // Keep Color (fork, issue #492): ⌥ over its controls or the photo
+    if edit && let Some(o) = crate::panels::edit::keep_color_overlay(app, d, frame) {
+        return o;
+    }
     // Recolor (fork, issue #460): the Before button held, or ⌥ over an entry's From colour or Range or over the photo
     if edit && let Some(o) = crate::panels::edit::color_swap_overlay(app, d, frame) {
         return o;
@@ -1744,7 +1751,26 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
         }
         return;
     }
-    // ⌥ over the photo shows what the entry in use reaches (Recolor, issue #460)
+    if app.ui.tool == crate::panels::edit::KEEP_COLOR_PICK_TOOL {
+        if resp.clicked()
+            && let Some(q) = resp.interact_pointer_pos()
+        {
+            let n = map.norm(q);
+            let add = ui.input(|i| i.modifiers.shift);
+            if let Err(e) = app.run("keepColor.pick", json!({"x": n.x, "y": n.y, "add": add})) {
+                app.toast(ui.ctx(), e);
+            }
+            if !add {
+                app.ui.tool.clear();
+            }
+        }
+        return;
+    }
+    // ⌥ over the photo shows what Keep Color or the Recolor entry in use reaches (#460, #492)
+    if let Some(id) = app.session.active() {
+        let d = app.session.develop_of(id).unwrap_or_default();
+        crate::panels::edit::keep_color_hover(app, ui, resp, &d);
+    }
     crate::panels::edit::color_swap_hover(app, ui, resp);
     click_zoom_and_pan(app, resp, img, canvas);
     let _ = (native, aspect);

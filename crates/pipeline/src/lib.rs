@@ -43,6 +43,7 @@ pub mod light_v3;
 pub mod light_v3_params;
 pub mod color_match;
 pub mod color_swap;
+pub mod keep_color;
 pub mod local;
 pub mod local_tone;
 pub mod lut;

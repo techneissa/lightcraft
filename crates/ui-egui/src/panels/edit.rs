@@ -23,6 +23,7 @@ mod curve;
 mod grading;
 mod hdr_flow;
 mod histogram;
+mod keep_color;
 mod lens_blur;
 mod mixer;
 mod profile_search;
@@ -38,6 +39,7 @@ pub(crate) use grading::wheel_pointer_frame_end;
 pub(crate) use grading::{WheelGrab, WheelLock, WheelMods, wheel_pick};
 pub(crate) use histogram::histogram;
 use histogram::soft_proofing;
+pub(crate) use keep_color::{PICK_TOOL as KEEP_COLOR_PICK_TOOL, hover as keep_color_hover, overlay as keep_color_overlay};
 use lens_blur::lens_blur;
 use mixer::{mixer, point_color};
 pub(crate) use relight::{light_tint, paint_light, topmost};
@@ -315,6 +317,13 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.add_space(8.0);
         })
     };
+    // fork (issue #492): Keep Color, after Recolor
+    let keep_color_section = |app: &mut LightcraftApp, ui: &mut egui::Ui| {
+        section(app, ui, &d, lightcraft_develop::keep_color::SECTION, "Keep Color", |app, ui, d| {
+            keep_color::keep_color(app, ui, d);
+            ui.add_space(8.0);
+        })
+    };
     let effects = |app: &mut LightcraftApp, ui: &mut egui::Ui| {
         section(app, ui, &d, "effects", "Effects", |app, ui, d| {
             for c in ["effects.texture", "effects.clarity", "effects.dehaze"] {
@@ -486,6 +495,7 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             EditSection::Light => light(app, ui),
             EditSection::Color => color(app, ui),
             EditSection::ColorSwap => color_swap_section(app, ui),
+            EditSection::KeepColor => keep_color_section(app, ui),
             EditSection::Effects => effects(app, ui),
             EditSection::Detail => detail(app, ui),
             EditSection::Optics => optics(app, ui),

@@ -198,6 +198,15 @@ pub struct DevelopSettings {
     /// in their own namespace; not written while empty, read leniently.
     #[serde(rename = "fork_color_swaps", default, skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::color_swap::deserialize_list")]
     pub color_swaps: Vec<crate::color_swap::ColorSwap>,
+    /// Keep Color (fork feature, issue #492, `fork/keep-color.md`): keeps picked colours and turns the rest B&W,
+    /// in its own namespace; omitted while at default, read leniently.
+    #[serde(
+        rename = "fork_keep_color",
+        default,
+        skip_serializing_if = "crate::keep_color::KeepColor::is_default",
+        deserialize_with = "crate::keep_color::deserialize_opt"
+    )]
+    pub keep_color: crate::keep_color::KeepColor,
 }
 
 impl Default for DevelopSettings {
@@ -236,6 +245,7 @@ impl Default for DevelopSettings {
             retouch: Default::default(),
             relight: Default::default(),
             color_swaps: Vec::new(),
+            keep_color: Default::default(),
         }
     }
 }

@@ -18,6 +18,7 @@ pub struct Magnified {
 /// An on-canvas tool that picks a colour or a neutral from the photo.
 pub(crate) fn armed(tool: &str) -> bool {
     matches!(tool, "wbPicker" | "colorRange" | "pointColor")
+        || tool == crate::panels::edit::KEEP_COLOR_PICK_TOOL
         || crate::panels::mask_recolor::pick_target(tool).is_some()
         || crate::panels::edit::color_swap_pick_target(tool).is_some()
 }

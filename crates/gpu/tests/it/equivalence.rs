@@ -482,6 +482,30 @@ fn cases() -> Vec<(&'static str, Edit)> {
                 ColorSwap { from: Some([0.85, 0.2, 0.25]), to: Some([0.93, 0.93, 0.93]), range: 70.0, ..Default::default() },
             ];
         }),
+        ("keep color", |s| {
+            // issue #492: keep two colours inside a radial oval, with B&W mix, sepia tint, Amount and Boost
+            s.keep_color = lightcraft_develop::KeepColor {
+                colors: vec![[0.62, 0.45, 0.32], [0.2, 0.45, 0.85]],
+                range: 65.0,
+                hue_range: 60.0,
+                sat_range: 55.0,
+                lum_range: 70.0,
+                softness: 45.0,
+                amount: 90.0,
+                boost: 40.0,
+                bw_mix: lightcraft_develop::BwMix { red: 30.0, blue: -40.0, green: 20.0, ..Default::default() },
+                tint_color: Some(lightcraft_develop::keep_color::TINT_SEPIA),
+                tint_amount: 60.0,
+                area: Some(lightcraft_develop::SwapArea {
+                    center: lightcraft_geom::Point::new(0.45, 0.5),
+                    rx: 0.32,
+                    ry: 0.22,
+                    angle: -15.0,
+                    feather: 50.0,
+                }),
+                view: false,
+            };
+        }),
         ("masks (recolor)", |s| {
             // issue #83: a coloured area to purple over a grey-ish one to white, overlapping
             let part = |shape| vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }];
@@ -1141,6 +1165,18 @@ fn overlays_match() {
     };
     let req = RenderRequest { overlay: lightcraft_pipeline::Overlay::MaskRange(4), ..RenderRequest::fit(640, 640) };
     check("mask color range overlay", &src, &raw, &s, &req);
+    // Keep Color ⌥ view (issue #492)
+    let s = DevelopSettings {
+        keep_color: lightcraft_develop::KeepColor {
+            colors: vec![[0.45, 0.5, 0.35]],
+            range: 80.0,
+            area: Some(lightcraft_develop::SwapArea::default()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let req = RenderRequest { overlay: lightcraft_pipeline::Overlay::KeepColorRange, ..RenderRequest::fit(640, 640) };
+    check("keep color range overlay", &src, &raw, &s, &req);
     // Visualize Spots is a binary threshold of a high-pass: a 1-LSB difference near the threshold
     // flips a pixel, so compare the share of differing pixels instead of LSBs.
     let s = DevelopSettings::default();

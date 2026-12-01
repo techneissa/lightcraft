@@ -48,10 +48,12 @@ pub enum SettingsGroup {
     Relight,
     /// Recolor (fork, issue #460): the colours replaced by others, with their ranges.
     ColorSwap,
+    /// Keep Color (fork, issue #492): picked colours kept while the rest turns black and white.
+    KeepColor,
 }
 
 impl SettingsGroup {
-    pub const ALL: [SettingsGroup; 23] = [
+    pub const ALL: [SettingsGroup; 24] = [
         SettingsGroup::Profile,
         SettingsGroup::Treatment,
         SettingsGroup::WhiteBalance,
@@ -75,6 +77,7 @@ impl SettingsGroup {
         SettingsGroup::Portrait,
         SettingsGroup::Relight,
         SettingsGroup::ColorSwap,
+        SettingsGroup::KeepColor,
     ];
 
     /// Groups included by default when copying (Lightroom excludes crop, masks and spots by default; Portrait holds
@@ -122,6 +125,7 @@ impl SettingsGroup {
             SettingsGroup::Portrait => "Portrait",
             SettingsGroup::Relight => "Relight",
             SettingsGroup::ColorSwap => "Recolor",
+            SettingsGroup::KeepColor => "Keep Color",
         }
     }
 
@@ -151,6 +155,7 @@ impl SettingsGroup {
             SettingsGroup::Portrait => &[crate::retouch::KEY],
             SettingsGroup::Relight => &[crate::relight::KEY],
             SettingsGroup::ColorSwap => &[crate::color_swap::KEY],
+            SettingsGroup::KeepColor => &[crate::keep_color::KEY],
         }
     }
 }

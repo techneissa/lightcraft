@@ -1,0 +1,8 @@
+# Keep Color (issue #492)
+cargo test -p lightcraft-develop --lib -- keep_color
+cargo test -p lightcraft-pipeline --lib -- keep_color
+cargo test -p lightcraft-catalog --lib -- tests_format_version
+cargo test -p lightcraft-gpu --lib -- every_kernel_module_validates_without_a_gpu
+cargo test -p lightcraft-gpu --test it -- gpu_matches_cpu overlays_match
+cargo test -p lightcraft-engine --lib -- keep_color
+cargo test -p lightcraft-ui-egui --lib -- edit_sections settings_sync keep_color
