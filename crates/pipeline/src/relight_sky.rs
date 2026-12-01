@@ -213,10 +213,8 @@ pub(crate) fn rays_of(input: &Input, scene: &Scene, room: &Headroom) -> Vec<Raye
     let mut out = Vec::new();
     for (i, l) in scene.lights.iter().take(MAX_LIGHTS).enumerate() {
         let Some(sky) = scene.skies.get(i).filter(|s| s.is_on()) else { continue };
-        if !matches!(l.kind, LightKind::Sun(_)) {
-            continue;
-        }
-        let centre = |rays: Rays| sky.at.map_or_else(|| input.field.rays_centre(rays), |(x, y)| (x as f32, y as f32));
+        let LightKind::Sun(sun) = &l.kind else { continue };
+        let centre = |rays: Rays| sky.at.map_or_else(|| input.field.rays_centre(rays, sun), |(x, y)| (x as f32, y as f32));
         let colour = |strength: f32, gain: f32| {
             let (t, s) = scene.effects.get(i).map_or((0.0, 0.0), |e| e.light_colour(l.warmth));
             let c = [1.0 + 0.3 * t, 1.0 - 0.22 * s, (1.0 - 0.3 * t).max(0.0)];

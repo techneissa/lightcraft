@@ -45,9 +45,12 @@ pub(super) fn sky(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetting
         });
         return;
     }
-    let items = [("Brightest Sky", "auto"), ("Placed", "placed")];
+    // (where the light's own direction shows the sun, it centres the rays: Sun Direction turned into the scene)
+    let sun = lightcraft_relight::Sun { azimuth: l.kind.sun_azimuth, elevation: l.kind.sun_elevation };
+    let aimed = e.sky_rays > 0.0 && made.is_some_and(|m| m.input.field.sun_ahead(&sun).is_some());
+    let items = [("Auto", "auto"), ("Placed", "placed")];
     let tips = [
-        "Centre the rays on the brightest round spot of the sky (Sky Rays) or the middle of the horizon (Opposite Rays)",
+        "Centre the rays where Sun Direction shows a sun ahead, else on the sun or the brightest sky in the photo (Sky Rays), or on the middle of the horizon (Opposite Rays)",
         "Centre the rays where the two sliders below, or the sun handle on the photo, put them",
     ];
     let placed = e.rays_placed >= 0.5;
@@ -59,7 +62,7 @@ pub(super) fn sky(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetting
             let rays = if e.sky_rays > 0.0 { lightcraft_relight::Rays::Sun } else { lightcraft_relight::Rays::Opposite };
             if i == 1
                 && !placed
-                && let Some((x, y)) = made.and_then(|m| m.input.field.rays_centre_known(rays))
+                && let Some((x, y)) = made.and_then(|m| m.input.field.rays_centre_known(rays, &sun))
             {
                 values.insert(format!("relight.{sel}.raysX"), json!((f64::from(x) * 1000.0).round() / 1000.0));
                 values.insert(format!("relight.{sel}.raysY"), json!((f64::from(y) * 1000.0).round() / 1000.0));
@@ -75,17 +78,25 @@ pub(super) fn sky(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSetting
     } else {
         // (which point the sky gave: the sun handle on the photo shows it too)
         let rays = if e.sky_rays > 0.0 { lightcraft_relight::Rays::Sun } else { lightcraft_relight::Rays::Opposite };
-        if let Some((x, y)) = made.and_then(|m| m.input.field.rays_centre_known(rays)) {
-            let what =
-                if rays == lightcraft_relight::Rays::Sun { "the brightest open spot of the sky" } else { "a little below the middle of the horizon" };
+        if let Some((x, y)) = made.and_then(|m| m.input.field.rays_centre_known(rays, &sun)) {
+            let found = made.and_then(|m| m.input.field.rays_centre_sure()) == Some(true);
+            let what = if rays != lightcraft_relight::Rays::Sun {
+                "a little below the middle of the horizon"
+            } else if aimed {
+                "where Sun Direction points"
+            } else if found {
+                "the sun in the photo"
+            } else {
+                "the brightest open part of the sky"
+            };
             let text = crate::i18n::tr_format!(
                 "Centred on {what}, {x} % across and {y} % down (the sun handle on the photo).",
                 what = crate::i18n::tr(what),
                 x = (f64::from(x) * 100.0).round() as i64,
                 y = (f64::from(y) * 100.0).round() as i64
             );
-            // (a pick the sky doesn't make clear, a sunlit cloud as likely as the sun: ask for the sun to be placed)
-            let unsure = rays == lightcraft_relight::Rays::Sun && made.and_then(|m| m.input.field.rays_centre_sure()) == Some(false);
+            // (no sun to be seen and none given by Sun Direction: ask for the sun to be placed)
+            let unsure = rays == lightcraft_relight::Rays::Sun && !aimed && !found;
             let text = if unsure { format!("{text} {}", crate::i18n::tr("Drag the sun to place it.")) } else { text };
             egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
                 let r = ui.label(egui::RichText::new(text).size(11.5).color(t.text_label));

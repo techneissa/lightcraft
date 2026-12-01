@@ -1,7 +1,8 @@
 //! Rays in the sky (issue #330): Sky Rays shaped by the user and cut by clouds and near things, and the bands opposite.
 
 use crate::field::Field;
-use crate::sky::SkyRays;
+use crate::kinds::Sun;
+use crate::sky::{Rays, SkyRays};
 use crate::sun_rays::{RayField, RayShape};
 
 /// A display whose white is linear 1 and no tone curve.
@@ -222,4 +223,49 @@ fn opposite_rays_have_no_steps_along_the_photos_edges() {
         let col: Vec<i32> = (0..HORIZON).step_by(2).map(|y| (v(y) * 100.0) as i32).collect();
         assert!(step < 0.05, "a step of {step} down column {x}: {col:?}");
     }
+}
+
+/// A sky of `base` lightness (linear, grey-blue) with soft glows: each `(x, y, radius, gain)` adds `gain` times the base at
+/// its middle, falling off over `radius` pixels.
+fn glowing(base: f32, glows: &[(f32, f32, f32, f32)], cloud: impl Fn(usize, usize) -> bool) -> Field {
+    let (mut lz, mut colour) = (Vec::with_capacity(W * H), Vec::with_capacity(W * H));
+    for y in 0..H {
+        for x in 0..W {
+            if y >= HORIZON {
+                lz.push(0.6 - 1.6 * (y - HORIZON) as f32 / (H - HORIZON) as f32);
+                colour.push([0.06 * base, 0.1 * base, 0.04 * base]);
+                continue;
+            }
+            let more: f32 = glows.iter().map(|&(gx, gy, r, gain)| gain * (-((x as f32 - gx).powi(2) + (y as f32 - gy).powi(2)) / (r * r)).exp()).sum();
+            let v = base * (1.0 + more) * if cloud(x, y) { 0.3 } else { 1.0 };
+            lz.push(1.5);
+            colour.push([v, 1.02 * v, 1.08 * v]);
+        }
+    }
+    let l = colour.iter().map(|c| lum(*c)).collect();
+    Field::from_parts(W, H, lz, l).unwrap().with_colour(&colour).unwrap()
+}
+
+/// A sun from the camera's side (the controls' default direction): it places nothing on the photo.
+const BEHIND_CAMERA: Sun = Sun { azimuth: 40.0, elevation: 35.0 };
+
+#[test]
+fn a_sun_among_clouds_is_found_and_taken_for_one() {
+    // issue #351: a sunset's sun between dark bands of cloud asked to be dragged although the pick was right
+    let f = glowing(0.1, &[(170.0, 60.0, 6.0, 7.0), (170.0, 60.0, 30.0, 1.5)], |x, y| (40..52).contains(&y) || ((68..80).contains(&y) && x > 60));
+    let (x, y) = f.rays_centre(Rays::Sun, &BEHIND_CAMERA);
+    assert!((x - 170.0 / W as f32).abs() < 0.05 && (y - 60.0 / H as f32).abs() < 0.08, "the sun at ({x}, {y})");
+    assert_eq!(f.rays_centre_sure(), Some(true));
+}
+
+#[test]
+fn with_no_sun_in_view_the_brightest_broad_sky_is_taken_and_called_a_guess() {
+    // issue #351: a hazy sky a little brighter on the right, with one small lit cloud at the left edge: not a sun
+    let f = glowing(0.3, &[(4.0, 50.0, 4.0, 3.0), (165.0, 40.0, 60.0, 0.35)], |_, _| false);
+    let (x, y) = f.rays_centre(Rays::Sun, &BEHIND_CAMERA);
+    assert!(x > 0.55 && x < 0.85, "the sun at ({x}, {y}), the broad bright sky is at {}", 165.0 / W as f32);
+    assert_eq!(f.rays_centre_sure(), Some(false));
+    // the light's own direction, turned into the scene and to the left, places it: above the middle, left of it
+    let (x, y) = f.rays_centre(Rays::Sun, &Sun { azimuth: -165.0, elevation: 20.0 });
+    assert!(x < 0.5 && y < 0.5, "the sun at ({x}, {y})");
 }
