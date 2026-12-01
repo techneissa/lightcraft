@@ -641,7 +641,7 @@ fn color_range_keeps_to_the_sampled_colour() {
         }
     }
     let alpha = |refine| {
-        let shape = MaskShape::ColorRange { samples: vec![sample], refine };
+        let shape = MaskShape::ColorRange { samples: vec![sample], refine, tuning: None };
         let a = shape_alpha(&shape, &f, w, h, &img, &log_l, 0.0, None);
         (a.get(30, 20), a.get(90, 20))
     };

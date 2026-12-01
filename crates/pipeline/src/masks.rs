@@ -430,7 +430,7 @@ fn shape_alpha_in(
                 *v = smooth(lo - lf, lo, y) * (1.0 - smooth(hi, hi + hf, y));
             }
         }
-        MaskShape::ColorRange { samples, refine } => color_range::fill(&mut out, img, log_l, samples, *refine, gain, frame),
+        MaskShape::ColorRange { samples, refine, tuning } => color_range::fill(&mut out, img, log_l, samples, (*refine, *tuning), gain, frame),
         MaskShape::Object { seg, detail, edge, .. }
         | MaskShape::Prompt { seg, detail, edge, .. }
         | MaskShape::Subject { seg, detail, edge }

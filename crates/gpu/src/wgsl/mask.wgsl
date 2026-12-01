@@ -82,24 +82,41 @@ fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
         let l = clamp((log_l[j] + pf(14u) + 8.0) / 12.0, 0.0, 1.0);
         v = sstep(lo - pf(12u), lo, l) * (1.0 - sstep(hi, hi + pf(13u), l));
     } else if (kind == 3u) {
-        let tol = pf(10u);
         let gain = pf(11u);
-        // `masks::color_range::pixel`, then `distance` to each key (8 values: see `color_range::Key`)
+        let cnt = pu(12u);
         let c = vec3<f32>(img[3u * j], img[3u * j + 1u], img[3u * j + 2u]) * gain;
-        let lab = oklab(c);
-        let ab = lab.yz / sqrt(lab.x * lab.x + CR_L_FLOOR * CR_L_FLOOR);
-        let l = oklab(c / (1.0 + c)).x;
-        var best = 3.402823e38;
-        for (var k = 0u; k < pu(12u); k++) {
-            let o = 8u * k;
-            let d = ab - vec2<f32>(aux[o], aux[o + 1u]);
-            let u = vec2<f32>(aux[o + 3u], aux[o + 4u]);
-            let along = (d.x * u.x + d.y * u.y) * aux[o + 5u];
-            let across = (d.y * u.x - d.x * u.y) * aux[o + 6u];
-            let dl = (l - aux[o + 2u]) * aux[o + 7u];
-            best = min(best, sqrt(along * along + across * across + dl * dl));
+        if (pu(13u) != 0u) {
+            // Shared OkLab colour matcher (`lightcraft_pipeline::color_match::ColorMatch`, 9 words per sample in aux)
+            let lab = oklab(c / (1.0 + c));
+            var best = 0.0;
+            for (var k = 0u; k < cnt; k++) {
+                let o = 9u * k;
+                let w = match_member(
+                    lab,
+                    aux[o], aux[o + 1u], aux[o + 2u], aux[o + 3u], aux[o + 4u],
+                    aux[o + 5u], aux[o + 6u], aux[o + 7u], aux[o + 8u],
+                ).x;
+                best = max(best, w);
+            }
+            v = best;
+        } else {
+            // Legacy matcher for Color Range masks saved before issue #491 (8 words per sample in aux)
+            let tol = pf(10u);
+            let lab = oklab(c);
+            let ab = lab.yz / sqrt(lab.x * lab.x + CR_L_FLOOR * CR_L_FLOOR);
+            let l = oklab(c / (1.0 + c)).x;
+            var best = 3.402823e38;
+            for (var k = 0u; k < cnt; k++) {
+                let o = 8u * k;
+                let d = ab - vec2<f32>(aux[o], aux[o + 1u]);
+                let u = vec2<f32>(aux[o + 3u], aux[o + 4u]);
+                let along = (d.x * u.x + d.y * u.y) * aux[o + 5u];
+                let across = (d.y * u.x - d.x * u.y) * aux[o + 6u];
+                let dl = (l - aux[o + 2u]) * aux[o + 7u];
+                best = min(best, sqrt(along * along + across * across + dl * dl));
+            }
+            v = 1.0 - sstep(tol * 0.5, tol, best);
         }
-        v = 1.0 - sstep(tol * 0.5, tol, best);
     }
     if (pu(3u) != 0u) {
         v = 1.0 - v;

@@ -696,10 +696,25 @@ fn cases() -> Vec<(&'static str, Edit)> {
                         name: None,
                         op: MaskOp::Add,
                         invert: false,
-                        shape: MaskShape::ColorRange { samples: vec![[0.6, -0.05, -0.08]], refine: 50.0 },
+                        shape: MaskShape::ColorRange { samples: vec![[0.6, -0.05, -0.08]], refine: 50.0, tuning: None },
                     }],
                     adjust: lightcraft_develop::LocalAdjustments { saturation: 40.0, tint: 20.0, ..Default::default() },
                     invert: true,
+                    ..Default::default()
+                },
+                Mask {
+                    id: 99,
+                    components: vec![MaskComponent {
+                        name: None,
+                        op: MaskOp::Add,
+                        invert: false,
+                        shape: MaskShape::ColorRange {
+                            samples: vec![[0.6, -0.05, -0.08], [0.5, 0.08, 0.04]],
+                            refine: 60.0,
+                            tuning: Some(lightcraft_develop::ColorRangeTuning { hue_range: 65.0, sat_range: 40.0, lum_range: 70.0, softness: 35.0 }),
+                        },
+                    }],
+                    adjust: lightcraft_develop::LocalAdjustments { exposure: 0.4, saturation: -50.0, ..Default::default() },
                     ..Default::default()
                 },
             ];
@@ -1151,6 +1166,27 @@ fn overlays_match() {
         let req = RenderRequest { overlay, ..RenderRequest::fit(640, 640) };
         check("color swap overlay", &src, &raw, &s, &req);
     }
+    // Color Range mask ⌥ view (shared matcher, issue #491)
+    let s = DevelopSettings {
+        masks: vec![Mask {
+            id: 4,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::ColorRange {
+                    samples: vec![[0.6, -0.05, -0.08]],
+                    refine: 60.0,
+                    tuning: Some(lightcraft_develop::ColorRangeTuning::default()),
+                },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { saturation: -100.0, ..Default::default() },
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let req = RenderRequest { overlay: lightcraft_pipeline::Overlay::MaskRange(4), ..RenderRequest::fit(640, 640) };
+    check("mask color range overlay", &src, &raw, &s, &req);
     // Visualize Spots is a binary threshold of a high-pass: a 1-LSB difference near the threshold
     // flips a pixel, so compare the share of differing pixels instead of LSBs.
     let s = DevelopSettings::default();

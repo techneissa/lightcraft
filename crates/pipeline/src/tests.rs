@@ -374,7 +374,7 @@ fn color_range_sampling_respects_disabled_sections() {
                 name: None,
                 op: lightcraft_develop::MaskOp::Add,
                 invert: false,
-                shape: lightcraft_develop::MaskShape::ColorRange { samples: vec![sample], refine: 0.0 },
+                shape: lightcraft_develop::MaskShape::ColorRange { samples: vec![sample], refine: 0.0, tuning: None },
             }],
             ..Default::default()
         });

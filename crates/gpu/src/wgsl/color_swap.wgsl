@@ -5,16 +5,7 @@
 
 // `AreaK::weight` at `p` (long-edge units): the radial mask's falloff (`masks::radial_falloff`); 1 with no area.
 fn swap_area(b: u32, p: vec2<f32>) -> f32 {
-    if (pf(b + 15u) == 0.0) {
-        return 1.0;
-    }
-    let dv = p - vec2<f32>(pf(b + 16u), pf(b + 17u));
-    let co = pf(b + 18u);
-    let si = pf(b + 19u);
-    let x = dv.x * co - dv.y * si;
-    let y = dv.x * si + dv.y * co;
-    let r = sqrt((x / pf(b + 20u)) * (x / pf(b + 20u)) + (y / pf(b + 21u)) * (y / pf(b + 21u)));
-    return 1.0 - rc_smooth(1.0 - max(pf(b + 22u), 0.01), 1.0, r);
+    return area_weight(pf(b + 15u), pf(b + 16u), pf(b + 17u), pf(b + 18u), pf(b + 19u), pf(b + 20u), pf(b + 21u), pf(b + 22u), p);
 }
 
 // `SwapK::membership` for a pixel of OkLab `lab`: the weight of the whole change and of a change of hue alone.
@@ -23,21 +14,11 @@ fn swap_member(b: u32, lab: vec3<f32>, p: vec2<f32>) -> vec2<f32> {
     if (a <= 0.0) {
         return vec2<f32>(0.0);
     }
-    let c = length(lab.yz);
-    let h = ok_hue(lab.y, lab.z);
-    let coloured = rc_smooth(SW_FROM0, SW_FROM1, pf(b + 1u));
-    let dh_angle = abs(wrap_angle(h - ok_hue(pf(b + 2u), pf(b + 3u))));
-    let dh = dh_angle / pf(b + 5u) * coloured;
-    let ds = (c / max(lab.x, 0.05) - pf(b + 4u)) / pf(b + 6u);
-    let dl = (lab.x - pf(b)) / pf(b + 7u);
-    let d = sqrt(dh * dh + ds * ds + dl * dl);
-    let gate = 1.0 - coloured * (1.0 - rc_smooth(SW_PIX0, SW_PIX1, c));
-    let full = (1.0 - rc_smooth(pf(b + 8u), 1.0, d)) * gate;
-    let wh = pf(b + 5u);
-    let loose = 1.0 - rc_smooth(wh * 1.2, wh * 2.0 + 0.1, dh_angle);
-    let weak = rc_smooth(SW_WEAK0, SW_WEAK1, c) * (1.0 - rc_smooth(SW_WEAK2, SW_WEAK3, c));
-    let in_light = 1.0 - rc_smooth(0.5, 1.0, abs(dl));
-    return vec2<f32>(full, max(full, loose * weak * coloured * in_light)) * a;
+    return match_member(
+        lab,
+        pf(b), pf(b + 1u), pf(b + 2u), pf(b + 3u), pf(b + 4u),
+        pf(b + 5u), pf(b + 6u), pf(b + 7u), pf(b + 8u),
+    ) * a;
 }
 
 // `SwapK::apply` (`recolor::shade` with this membership).
@@ -83,14 +64,8 @@ fn swap_one(b: u32, lab: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
 
 // `SwapK::view` of display colour `d`.
 fn swap_view(b: u32, d: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
-    let lab = oklab(d);
-    let w = swap_member(b, lab, p).y;
-    let dim = vec3<f32>(lab.x * SW_DIM, 0.0, 0.0);
-    var o = dim + (lab - dim) * w;
-    let glow = 4.0 * w * (1.0 - w) * SW_GLOW;
-    let accent = vec3<f32>(clamp(pf(b + 9u), 0.7, 0.95), pf(b + 10u), pf(b + 11u));
-    o = o + (accent - o) * glow;
-    return oklab_inv(o);
+    let w = swap_member(b, oklab(d), p).y;
+    return range_view_color(d, w, vec3<f32>(pf(b + 9u), pf(b + 10u), pf(b + 11u)));
 }
 
 // `ColorSwaps::apply_at` for output pixel `(x, y)`: the entries in order, then the range view of the one being viewed.

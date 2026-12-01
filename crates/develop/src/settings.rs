@@ -1199,6 +1199,40 @@ fn de_color_range_samples<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<
     d.deserialize_seq(Capped)
 }
 
+/// Shared-matcher tuning for [`MaskShape::ColorRange`] (fork, issue #491): per-axis widths and edge softness,
+/// 0..100 each (50 = default). Masks saved before #491 carry `None` and keep the legacy matcher so they render
+/// identically.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColorRangeTuning {
+    #[serde(default = "default_fifty")]
+    pub hue_range: f64,
+    #[serde(default = "default_fifty")]
+    pub sat_range: f64,
+    #[serde(default = "default_fifty")]
+    pub lum_range: f64,
+    #[serde(default = "default_fifty")]
+    pub softness: f64,
+}
+
+fn default_fifty() -> f64 {
+    50.0
+}
+
+impl Default for ColorRangeTuning {
+    fn default() -> Self {
+        Self { hue_range: 50.0, sat_range: 50.0, lum_range: 50.0, softness: 50.0 }
+    }
+}
+
+impl ColorRangeTuning {
+    /// Clamped to 0..=100 (non-finite values default to 50).
+    pub fn sanitized(self) -> Self {
+        let f = |v: f64| if v.is_finite() { v.clamp(0.0, 100.0) } else { 50.0 };
+        Self { hue_range: f(self.hue_range), sat_range: f(self.sat_range), lum_range: f(self.lum_range), softness: f(self.softness) }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum MaskShape {
@@ -1219,11 +1253,14 @@ pub enum MaskShape {
         feather: f64,
         invert: bool,
     },
-    /// Colour range: sampled OkLab colours (at most [`MAX_COLOR_RANGE_SAMPLES`]) with a refine amount 0..100.
+    /// Colour range: sampled OkLab colours (at most [`MAX_COLOR_RANGE_SAMPLES`]) with a Range (stored as `refine`,
+    /// 0..100) and optional shared-matcher tuning (`None` for masks saved before issue #491).
     ColorRange {
         #[serde(deserialize_with = "de_color_range_samples")]
         samples: Vec<[f64; 3]>,
         refine: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tuning: Option<ColorRangeTuning>,
     },
     /// Luminance range (0..1 bounds with feathered falloff 0..1).
     LuminanceRange {

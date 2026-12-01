@@ -15,10 +15,12 @@
 //! alpha is then smoothed along the photo's edges ([`SMOOTH_EPS`]), so noise does not speckle the selection.
 //! The GPU (`mask.wgsl` kind 3) takes the same [`Key`]s and tolerance and runs the same smoothing.
 
-use lightcraft_color::perceptual::{oklab_from_2020, oklab_to_2020};
+use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020, oklab_to_2020};
+use lightcraft_develop::ColorRangeTuning;
 use lightcraft_raster::{Plane, Rgb32f};
 
 use super::smooth;
+use crate::color_match::{ColorMatch, MATCH_WORDS, MatchParams};
 use crate::for_rows;
 use crate::geometry::Frame;
 
@@ -114,24 +116,68 @@ pub fn alpha(d: f32, tol: f32) -> f32 {
     1.0 - smooth(tol * 0.5, tol, d)
 }
 
-/// The alpha of a colour range with `samples` (OkLab, see [`tonemap_for_select`]) and Refine `refine`, over `img`
+/// Shared-matcher keys ([`ColorMatch`]) for `samples` (OkLab through [`tonemap_for_select`]), at most
+/// [`MAX_COLOR_RANGE_SAMPLES`](lightcraft_develop::MAX_COLOR_RANGE_SAMPLES). Non-finite samples are skipped.
+pub fn matchers(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> Vec<ColorMatch> {
+    let t = tuning.sanitized();
+    let params = MatchParams { range, hue_range: t.hue_range, sat_range: t.sat_range, lum_range: t.lum_range, softness: t.softness };
+    samples
+        .iter()
+        .take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES)
+        .filter(|s| s.iter().all(|v| v.is_finite()))
+        .map(|s| ColorMatch::from_oklab(s.map(|v| v as f32), params))
+        .collect()
+}
+
+/// GPU words (9 floats per sample) for the shared matcher ([`matchers`]).
+pub fn match_keys(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> Vec<[f32; MATCH_WORDS]> {
+    matchers(samples, range, tuning).into_iter().map(|m| m.words()).collect()
+}
+
+/// The alpha of a colour range with `samples` (OkLab, see [`tonemap_for_select`]), Range `refine`, and optional
+/// shared-matcher `tuning` (`None`: legacy matcher for masks saved before issue #491), over `img`
 /// (before exposure: `gain` is the exposure's linear factor), smoothed along the edges of `log_l` (skipped when it
 /// is not the size of `out`).
-pub(super) fn fill(out: &mut Plane, img: &Rgb32f, log_l: &Plane, samples: &[[f64; 3]], refine: f64, gain: f32, frame: &Frame) {
+pub(super) fn fill(
+    out: &mut Plane,
+    img: &Rgb32f,
+    log_l: &Plane,
+    samples: &[[f64; 3]],
+    (refine, tuning): (f64, Option<ColorRangeTuning>),
+    gain: f32,
+    frame: &Frame,
+) {
     let (w, h) = (out.width, out.height);
-    let tol = color_range_tolerance(refine);
-    let keys = keys(samples);
-    if keys.is_empty() || img.data.len() != out.data.len() {
+    if img.data.len() != out.data.len() {
         return;
     }
-    for_rows(&mut out.data, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let Some(c) = img.data.get(y * w + x) else { continue };
-            let p = pixel(c.map(|v| v * gain));
-            let d = keys.iter().map(|k| distance(k, p)).fold(f32::MAX, f32::min);
-            *v = alpha(d, tol);
+    if let Some(t) = tuning {
+        let ms = matchers(samples, refine, t);
+        if ms.is_empty() {
+            return;
         }
-    });
+        for_rows(&mut out.data, w, |y, row| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let Some(c) = img.data.get(y * w + x) else { continue };
+                let lch = lab_to_lch(oklab_from_2020(tonemap_for_select(c.map(|v| v * gain))));
+                *v = ms.iter().map(|m| m.weight(lch)).fold(0.0f32, f32::max);
+            }
+        });
+    } else {
+        let tol = color_range_tolerance(refine);
+        let keys = keys(samples);
+        if keys.is_empty() {
+            return;
+        }
+        for_rows(&mut out.data, w, |y, row| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let Some(c) = img.data.get(y * w + x) else { continue };
+                let p = pixel(c.map(|v| v * gain));
+                let d = keys.iter().map(|k| distance(k, p)).fold(f32::MAX, f32::min);
+                *v = alpha(d, tol);
+            }
+        });
+    }
     if (log_l.width, log_l.height) == (w, h) && w > 0 && h > 0 {
         *out = super::guided_cross(log_l, out, smooth_sigma(frame, w, h), SMOOTH_EPS);
     }

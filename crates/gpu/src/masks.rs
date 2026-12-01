@@ -487,15 +487,22 @@ fn evaluate(
                 p.push(ev.to_bits());
                 Some(2)
             }
-            MaskShape::ColorRange { samples, refine } => {
+            MaskShape::ColorRange { samples, refine, tuning } => {
                 use lightcraft_pipeline::masks::color_range;
-                let tol = color_range::color_range_tolerance(*refine);
-                // (as the CPU: at most `MAX_COLOR_RANGE_SAMPLES`, cost is pixels x samples; no sample, nothing selected)
-                let keys = color_range::keys(samples);
-                p.extend([tol.to_bits(), ev.exp2().to_bits(), keys.len() as u32]);
-                aux.extend(keys.iter().flatten());
-                // then smoothed along the photo's edges, as on the CPU (`color_range::fill`)
-                smooth = (!keys.is_empty()).then(|| color_range::smooth_sigma(frame, w, h));
+                if let Some(t) = tuning {
+                    let keys = color_range::match_keys(samples, *refine, *t);
+                    p.extend([0u32, ev.exp2().to_bits(), keys.len() as u32, 1u32]);
+                    aux.extend(keys.iter().flatten());
+                    smooth = (!keys.is_empty()).then(|| color_range::smooth_sigma(frame, w, h));
+                } else {
+                    let tol = color_range::color_range_tolerance(*refine);
+                    // (as the CPU: at most `MAX_COLOR_RANGE_SAMPLES`, cost is pixels x samples; no sample, nothing selected)
+                    let keys = color_range::keys(samples);
+                    p.extend([tol.to_bits(), ev.exp2().to_bits(), keys.len() as u32, 0u32]);
+                    aux.extend(keys.iter().flatten());
+                    // then smoothed along the photo's edges, as on the CPU (`color_range::fill`)
+                    smooth = (!keys.is_empty()).then(|| color_range::smooth_sigma(frame, w, h));
+                }
                 Some(3)
             }
             MaskShape::Brush { strokes } => {

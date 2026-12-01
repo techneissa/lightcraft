@@ -57,7 +57,15 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
                         .collect()
                 })
                 .unwrap_or_default();
-            MaskShape::ColorRange { samples, refine: f64_or(p, "refine", 50.0) }
+            let refine = p.get("range").and_then(Value::as_f64).unwrap_or_else(|| f64_or(p, "refine", 50.0));
+            let tuning = lightcraft_develop::ColorRangeTuning {
+                hue_range: f64_or(p, "hueRange", 50.0),
+                sat_range: f64_or(p, "satRange", 50.0),
+                lum_range: f64_or(p, "lumRange", 50.0),
+                softness: f64_or(p, "softness", 50.0),
+            }
+            .sanitized();
+            MaskShape::ColorRange { samples, refine, tuning: Some(tuning) }
         }
         "object" => MaskShape::Object { hint: points(p, "points"), exclude: points(p, "exclude"), seg: seg_param(p), detail: vec![], edge: 0.0 },
         "prompt" => MaskShape::Prompt {

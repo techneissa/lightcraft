@@ -334,7 +334,7 @@ fn cpu_masks() -> Vec<(&'static str, DevelopSettings)> {
         ),
         make(
             "color range (3 samples)",
-            MaskShape::ColorRange { samples: vec![[0.5, 0.02, 0.02], [0.45, 0.0, 0.05], [0.6, -0.02, 0.0]], refine: 50.0 },
+            MaskShape::ColorRange { samples: vec![[0.5, 0.02, 0.02], [0.45, 0.0, 0.05], [0.6, -0.02, 0.0]], refine: 50.0, tuning: None },
             0.0,
         ),
     ]

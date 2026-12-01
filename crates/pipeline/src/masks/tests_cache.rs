@@ -477,8 +477,8 @@ fn a_change_to_any_one_number_of_a_mask_is_a_new_key() {
         ),
         (
             "color range",
-            MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.1]], refine: 50.0 },
-            MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.11]], refine: 50.0 },
+            MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.1]], refine: 50.0, tuning: None },
+            MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.11]], refine: 50.0, tuning: None },
         ),
         (
             "luminance range",

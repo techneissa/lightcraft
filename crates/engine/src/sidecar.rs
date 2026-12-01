@@ -1833,7 +1833,7 @@ mod tests {
         use lightcraft_develop::{MAX_COLOR_RANGE_SAMPLES, Mask, MaskComponent, MaskOp, MaskShape};
         let samples: Vec<[f64; 3]> = (0..1000).map(|i| [i as f64 / 1000.0, 0.1, -0.1]).collect();
         let mut d = DevelopSettings::default();
-        let shape = MaskShape::ColorRange { samples: samples.clone(), refine: 50.0 };
+        let shape = MaskShape::ColorRange { samples: samples.clone(), refine: 50.0, tuning: None };
         d.masks.push(Mask { id: 1, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Default::default() });
         let xmp = lightcraft_meta::write_xmp(&lightcraft_meta::Metadata::default(), Some(&d.to_json().to_string()));
         let sc = super::parse_sidecar(&xmp, crate::crs::Target::Rendered).unwrap();
