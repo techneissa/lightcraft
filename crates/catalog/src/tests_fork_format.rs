@@ -1,5 +1,5 @@
 //! The fork's own catalog format name (`fork_format`): every older header the fork or an official build wrote reads
-//! exactly, is rewritten as `lightcraft-catalog-fork` (keeping the first older snapshot as `catalog.snap.before-upgrade`),
+//! exactly, is rewritten as `lightcraft-catalog-fork` (keeping one set of the files it was),
 //! and what this build can't read is refused untouched. Synthetic fixtures for each era.
 
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use lightcraft_develop::{DevelopSettings, Mask, MaskComponent, MaskOp, MaskShape, SegMask};
 
 use crate::exif_override::ExifOverrides;
-use crate::fork_format::{BEFORE_UPGRADE, FORK_FORMAT, OFFICIAL_FORMAT, OFFICIAL_VERSION, VERSION};
+use crate::fork_format::{FORK_FORMAT, OFFICIAL_FORMAT, OFFICIAL_VERSION, VERSION};
 use crate::journal::{LOG, SNAPSHOT, encode_record};
 use crate::*;
 
@@ -90,20 +90,27 @@ fn body_with_shared_grids(c: &Catalog) -> String {
     bytes[start..bytes.len() - 2].to_string()
 }
 
-/// An older snapshot opens exactly as `want`, is rewritten as the fork's format, keeps its first copy, and reopens
-/// as it was without another upgrade.
+/// An older snapshot opens exactly as `want`, is rewritten as the fork's format, keeps the files it was (one set,
+/// byte for byte, and no other file), and reopens as it was without another upgrade or another copy.
 fn assert_upgrades_exactly(m: &MemStore, want: &Catalog, from: u32) {
-    let original = m.get(SNAPSHOT).unwrap();
+    let before = m.files.lock().unwrap().clone();
     let (j, loaded, r) = Journal::open(Box::new(m.clone())).unwrap();
     assert_eq!(r.upgraded_from, Some(from));
     assert_eq!(loaded.to_snapshot(), want.to_snapshot(), "read exactly");
     assert_eq!(header(m), (FORK_FORMAT.to_string(), u64::from(VERSION)), "rewritten under the fork's own name");
-    assert_eq!(m.get(BEFORE_UPGRADE), Some(original.clone()), "the snapshot as it was is kept");
+    let after = m.files.lock().unwrap().clone();
+    assert_eq!(r.kept.len(), before.len(), "one copy of each file the library was: {:?}", r.kept);
+    for (name, bytes) in &before {
+        let copy = r.kept.iter().find(|k| k.starts_with(&format!("{name}."))).expect("a copy of each file");
+        assert_eq!(after.get(copy), Some(bytes), "{copy} is {name} as it was");
+    }
+    let added = after.keys().filter(|k| *k != SNAPSHOT && *k != LOG).count();
+    assert_eq!(added, r.kept.len(), "no other backup beside that set: {:?}", after.keys());
     drop(j);
     let (_, again, r) = Journal::open(Box::new(m.clone())).unwrap();
     assert_eq!(r.upgraded_from, None);
     assert_eq!(again.to_snapshot(), want.to_snapshot(), "the rewrite holds the same library");
-    assert_eq!(m.get(BEFORE_UPGRADE), Some(original), "the copy stays");
+    assert!(m.files.lock().unwrap().keys().eq(after.keys()), "no further copy");
 }
 
 /// An official 12 (shared segmentation grids, `"format":"lightcraft-catalog"`): the masks get their grids back.
@@ -242,56 +249,6 @@ fn what_this_build_cannot_read_is_refused_untouched() {
         m.set(SNAPSHOT, snapshot(format, version, 0, &c.to_snapshot()));
         assert_untouched(&m, newer);
     }
-}
-
-/// A copy kept by an earlier upgrade stays: the first older snapshot is the one worth keeping.
-#[test]
-fn a_later_upgrade_keeps_the_first_copy() {
-    let mut c = Catalog::new();
-    photo(&mut c, profiled("macos", None), None);
-    let m = MemStore::new();
-    m.set(BEFORE_UPGRADE, b"the first one".to_vec());
-    m.set(SNAPSHOT, snapshot(OFFICIAL_FORMAT, 11, 1, &c.to_snapshot()));
-    let (_, loaded, r) = Journal::open(Box::new(m.clone())).unwrap();
-    assert_eq!((r.upgraded_from, loaded.to_snapshot()), (Some(11), c.to_snapshot()));
-    assert_eq!(m.get(BEFORE_UPGRADE).as_deref(), Some(&b"the first one"[..]));
-}
-
-/// A store that can't write the copy.
-struct NoCopy(MemStore);
-
-impl Store for NoCopy {
-    fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
-        self.0.read(name)
-    }
-    fn write_atomic(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
-        if name == BEFORE_UPGRADE {
-            return Err(std::io::Error::other("disk full"));
-        }
-        self.0.write_atomic(name, data)
-    }
-    fn append(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
-        self.0.append(name, data)
-    }
-    fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
-        self.0.truncate(name, len)
-    }
-    fn describe(&self) -> String {
-        "no copy".into()
-    }
-}
-
-/// When the copy can't be written, the older library isn't upgraded: it is left as it was, with an error that says so.
-#[test]
-fn an_upgrade_without_its_copy_leaves_the_library_unchanged() {
-    let mut c = Catalog::new();
-    photo(&mut c, profiled("local", Some("A7 V Chart")), Some(edited_camera()));
-    let m = MemStore::new();
-    m.set(SNAPSHOT, snapshot(OFFICIAL_FORMAT, 13, 1, &c.to_snapshot()));
-    let before = m.files.lock().unwrap().clone();
-    let e = Journal::open(Box::new(NoCopy(m.clone()))).err().expect("refused");
-    assert!(matches!(&e, CatalogError::Io(msg) if msg.contains("left unchanged")), "{e:?}");
-    assert_eq!(*m.files.lock().unwrap(), before);
 }
 
 /// Fork 3 (#90): a library with a residual Look is written as fork 3 or later, so a fork 2 build refuses it instead of

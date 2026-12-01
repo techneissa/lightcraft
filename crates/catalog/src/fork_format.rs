@@ -111,9 +111,6 @@ pub(crate) fn renumber_processes(catalog: &mut crate::Catalog, header: Header) -
     n
 }
 
-/// A copy of the snapshot as it was before its first upgrade, kept beside it.
-pub const BEFORE_UPGRADE: &str = "catalog.snap.before-upgrade";
-
 #[cfg(test)]
 #[path = "tests_fork_format.rs"]
 mod tests;
