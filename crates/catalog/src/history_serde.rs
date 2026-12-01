@@ -105,14 +105,15 @@ pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<HistoryStep>, 
 
 /// The settings `v` holds, its brush strokes sharing the points of the same strokes in the step before (`earlier`):
 /// a History of a photo painted with many strokes holds each stroke once, as it does while painting (issue #370).
-/// `v` becomes the step before.
+/// `v` becomes the step before. A value equal to one already held (the photo's own settings, the defaults) is shared
+/// with it, as for whole steps ([`crate::shared`]).
 fn typed(v: Value, prev: &mut Option<Value>, earlier: Option<&Arc<DevelopSettings>>) -> Result<Arc<DevelopSettings>, serde_json::Error> {
     let mut s = DevelopSettings::deserialize(&v)?;
     if let Some(e) = earlier {
         s.share_strokes_with(e);
     }
     *prev = Some(v);
-    Ok(Arc::new(s))
+    Ok(crate::shared::settings(Arc::new(s)))
 }
 
 #[cfg(test)]
