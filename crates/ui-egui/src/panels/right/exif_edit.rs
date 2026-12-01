@@ -56,6 +56,8 @@ pub(super) struct Scope {
     alert: [Option<LensRefusal>; 6],
     /// The lens the card shows, which a refusal is remembered against.
     lens: String,
+    /// The camera body the Lens picker follows; empty when the photos' bodies differ.
+    camera: String,
 }
 
 /// A refused edit, kept until the field is edited or reset, or the photos or their lens change.
@@ -94,7 +96,8 @@ impl Scope {
             }
         }
         let lens = shown.effective_lens().to_string();
-        Scope { targets, shown, mixed, edited, alert, lens }
+        let camera = if mixed[index(ExifField::Camera)] { String::new() } else { shown.effective_camera().to_string() };
+        Scope { targets, shown, mixed, edited, alert, lens, camera }
     }
 
     /// The refusal remembered for `field`, while it still applies (same photos, same lens).
@@ -411,7 +414,7 @@ fn row(app: &mut LightcraftApp, ui: &mut egui::Ui, scope: &Scope, field: ExifFie
         }
     }
     if matches!(field, ExifField::Camera | ExifField::Lens) {
-        suggestions(ui, id, field, field_rect);
+        suggestions(ui, id, field, field_rect, &scope.camera);
     }
 }
 
@@ -562,12 +565,19 @@ fn cluster(app: &mut LightcraftApp, ui: &mut egui::Ui, scope: &Scope, field: Exi
 }
 
 /// The picker's list under its field, while text is typed in it (or ↓ opened it): the known names matching, best
-/// first. Free text is still taken as typed.
-fn suggestions(ui: &mut egui::Ui, id: egui::Id, field: ExifField, under: Rect) {
+/// first. Lenses are those for `camera`'s mount, when it is known. Free text is still taken as typed.
+fn suggestions(ui: &mut egui::Ui, id: egui::Id, field: ExifField, under: Rect, camera: &str) {
+    use lightcraft_engine::camera_names::{camera_mount, cameras, lenses};
     let Some(mut edit) = ui.data(|d| d.get_temp::<Edit>(id)) else { return };
     let query = if edit.typed { edit.text.clone() } else { String::new() };
-    let list = if field == ExifField::Camera { lightcraft_engine::camera_names::cameras() } else { lightcraft_engine::camera_names::lenses() };
-    let hits = if edit.typed || edit.open { list.search(&query, SUGGESTIONS) } else { Vec::new() };
+    let hits = if !(edit.typed || edit.open) {
+        Vec::new()
+    } else if field == ExifField::Camera {
+        cameras().search_for(&query, None, SUGGESTIONS)
+    } else {
+        let mount = camera_mount(lightcraft_engine::lens_profiles::database().as_deref(), camera);
+        lenses().search_for(&query, mount.as_deref(), SUGGESTIONS)
+    };
     edit.rows.clear();
     if hits.is_empty() {
         edit.sel = None;
@@ -584,18 +594,18 @@ fn suggestions(ui: &mut egui::Ui, id: egui::Id, field: ExifField, under: Rect) {
             egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
                 ui.set_width(width - 8.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (n, h) in hits.iter().enumerate() {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+                for (n, &(h, extra)) in hits.iter().enumerate() {
+                    // the name wraps beside the mount (or a camera's other name), and the row grows with it
+                    let width = ui.available_width();
+                    let extra_g = ui.painter().layout_no_wrap(extra.to_string(), egui::FontId::proportional(10.5), t.text_dim);
+                    let room = (width - extra_g.size().x - 16.0).max(40.0);
+                    let name_g = ui.painter().layout(h.name.clone(), egui::FontId::proportional(12.0), t.text, room);
+                    let (r, resp) = ui.allocate_exact_size(vec2(width, (name_g.size().y + 6.0).max(22.0)), Sense::click());
                     crate::widgets::announce(&resp, h.name.clone());
                     register(ui, format!("exifSuggestion:{}:{n}", field.key()), r);
                     if edit.sel == Some(n) || hover.is_some_and(|p| r.contains(p)) {
                         ui.painter().rect_filled(r, 3.0, t.hover);
                     }
-                    let extra = h.extra.first().map(String::as_str).unwrap_or("");
-                    let font = egui::FontId::proportional(12.0);
-                    let extra_g = ui.painter().layout_no_wrap(extra.to_string(), egui::FontId::proportional(10.5), t.text_dim);
-                    let room = (r.width() - extra_g.size().x - 16.0).max(40.0);
-                    let name_g = crate::widgets::one_line(ui.painter(), &h.name, font, t.text, room);
                     ui.painter().galley(pos2(r.left() + 6.0, r.center().y - name_g.size().y / 2.0), name_g, t.text);
                     ui.painter().galley(pos2(r.right() - 6.0 - extra_g.size().x, r.center().y - extra_g.size().y / 2.0), extra_g, t.text_dim);
                     edit.rows.push((r, h.name.clone()));

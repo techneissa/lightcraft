@@ -27,6 +27,13 @@ pub struct Entry {
     hay_extra: String,
 }
 
+impl Entry {
+    /// This row's own spelling of `other` among its other names (a lens's mounts).
+    fn listed_as(&self, other: &str) -> Option<&str> {
+        self.extra.iter().find(|x| x.eq_ignore_ascii_case(other)).map(String::as_str)
+    }
+}
+
 /// A list of names.
 #[derive(Debug, Default)]
 pub struct NameList {
@@ -62,10 +69,15 @@ impl NameList {
         NameList { entries }
     }
 
-    /// Adds the rows of `extra` (same TSV) to this list. A name already listed (compared ignoring case, spaces and
-    /// punctuation) is not added again: its mounts are merged in. The list stays sorted by maker, then name.
+    /// Adds the rows of `extra` (same TSV) to this list. A name already listed is not added again: its mounts are
+    /// merged in. Names are compared word for word, ignoring case, spaces, hyphens and other punctuation, an
+    /// aperture's trailing zero and lensfun's "Venus" before "Laowa". The list stays sorted by maker, then name.
     pub fn merge(&mut self, extra: &str) {
-        let key = |n: &str| n.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let key = |n: &str| {
+            let words = crate::tokens(n);
+            let venus = usize::from(matches!(words.as_slice(), [a, b, ..] if a == "venus" && b == "laowa"));
+            words.into_iter().skip(venus).collect::<String>()
+        };
         let mut index: std::collections::HashMap<String, usize> = self.entries.iter().enumerate().map(|(i, e)| (key(&e.name), i)).collect();
         for new in NameList::parse(extra).entries {
             match index.get(&key(&new.name)).copied().and_then(|i| self.entries.get_mut(i)) {
@@ -103,16 +115,39 @@ impl NameList {
     /// starts with it, a word of it starts with the query, it contains the query, every word starts a word, then
     /// words spread over the name and aliases. An empty query lists the first `limit` rows.
     pub fn search(&self, query: &str, limit: usize) -> Vec<&Entry> {
+        self.matching(query, limit, |_| true)
+    }
+
+    /// [`search`](Self::search) in the lens list for a camera body with `mount` (see [`camera_mount`]): only the
+    /// lenses made for it, each with that mount as the one to show. Without a mount, or with one no row has (a
+    /// built-in lens's), every match, with its first mount.
+    pub fn search_for(&self, query: &str, mount: Option<&str>, limit: usize) -> Vec<(&Entry, &str)> {
+        let mount = mount.filter(|m| self.entries.iter().any(|e| e.listed_as(m).is_some()));
+        self.matching(query, limit, |e| mount.is_none_or(|m| e.listed_as(m).is_some()))
+            .into_iter()
+            .map(|e| {
+                let shown = match mount {
+                    Some(m) => e.listed_as(m),
+                    None => e.extra.first().map(String::as_str),
+                };
+                (e, shown.unwrap_or(""))
+            })
+            .collect()
+    }
+
+    /// The best matches among the rows `keep` takes.
+    fn matching(&self, query: &str, limit: usize, keep: impl Fn(&Entry) -> bool) -> Vec<&Entry> {
         let q = query.to_lowercase();
         let q = q.split_whitespace().collect::<Vec<_>>();
         let limit = limit.min(MAX_RESULTS);
         if q.is_empty() {
-            return self.entries.iter().take(limit).collect();
+            return self.entries.iter().filter(|e| keep(e)).take(limit).collect();
         }
         let whole = q.join(" ");
         let mut hits: Vec<(u8, usize, &Entry)> = self
             .entries
             .iter()
+            .filter(|e| keep(e))
             .filter_map(|e| {
                 let in_name = |t: &&str| e.hay_name.contains(t);
                 let by_name = q.iter().all(in_name).then(|| {
@@ -157,6 +192,31 @@ impl NameList {
 /// Whether `needle` starts a word of `hay` (after a space, `-`, `/`, `(` or at the start).
 fn word_starts(hay: &str, needle: &str) -> bool {
     hay.match_indices(needle).any(|(i, _)| hay.get(..i).and_then(|before| before.chars().next_back()).is_none_or(|c| !c.is_alphanumeric()))
+}
+
+/// The lens mount of the camera a photo names (make and model, "Sony ILCE-7M5"): the lens database's, when one is
+/// loaded and has the camera, else a rule for a few common mounts. `None` when neither knows.
+pub fn camera_mount(db: Option<&crate::LensDb>, camera: &str) -> Option<String> {
+    let (maker, model) = camera.trim().split_once(' ')?;
+    if let Some(found) = db.and_then(|db| db.find_camera(maker, model)).filter(|c| !c.mount.is_empty()) {
+        return Some(found.mount.clone());
+    }
+    // a file's own spelling may repeat the maker ("Canon Canon EOS R5", "NIKON CORPORATION NIKON Z 6")
+    let (maker, model) = (maker.to_ascii_lowercase(), model.trim().to_ascii_lowercase());
+    let model = model.strip_prefix("corporation ").unwrap_or(&model);
+    let model = model.strip_prefix(&maker).map_or(model, str::trim_start);
+    let mount = match maker.as_str() {
+        "sony" if model.starts_with("ilce-") || model.starts_with("nex-") => "Sony E",
+        // "EOS R", "EOS R5", "EOS RP" and "EOS Ra", but no "EOS Rebel"
+        "canon" if model.strip_prefix("eos r").is_some_and(|r| r == "a" || matches!(r.chars().next(), None | Some(' ' | 'p' | '0'..='9'))) => {
+            "Canon RF"
+        }
+        "nikon" if model.starts_with('z') => "Nikon Z",
+        // the X100 and other fixed-lens bodies have no hyphen, but for the X-S1
+        "fujifilm" if model.starts_with("x-") && model != "x-s1" => "Fujifilm X",
+        _ => return None,
+    };
+    Some(mount.to_string())
 }
 
 /// The known cameras ("Sony ILCE-7M5", with aliases such as "A7 V").
@@ -256,6 +316,18 @@ mod tests {
     }
 
     #[test]
+    fn a_lens_search_for_a_body_shows_each_lens_once_with_the_body_s_mount() {
+        let mount = camera_mount(None, "Sony ILCE-7M5");
+        let hits = lenses().search_for("2x macro", mount.as_deref(), MAX_RESULTS);
+        assert!(hits.iter().any(|(e, _)| e.name == "Laowa 90mm f/2.8 2x Ultra Macro APO"), "{hits:?}");
+        let mut seen = std::collections::HashSet::new();
+        for (e, shown) in &hits {
+            assert_eq!(*shown, "Sony E", "{}", e.name);
+            assert!(seen.insert(e.name.to_lowercase().replace("venus ", "").replace(['-', ' '], "")), "listed twice: {}", e.name);
+        }
+    }
+
+    #[test]
     fn extra_lenses_are_listed_and_found() {
         let l = lenses();
         assert!(names(l, "sirui").iter().any(|n| n == "Sirui Aurora 85mm f/1.4"), "{:?}", names(l, "sirui"));
@@ -275,6 +347,9 @@ mod tests {
         let e = l.entries().first().expect("row");
         assert_eq!(e.extra, ["Sony E", "Nikon Z"]);
         assert_eq!(l.search("nikon z", 5).len(), 1, "merged mounts are searchable");
+        let mut l = NameList::parse("Venus\tVenus Laowa 60mm f/2.0 2X Ultra-Macro\tCanon EF\n");
+        l.merge("Laowa\tLaowa 60mm f/2 2x Ultra Macro\tSony E\nLaowa\tLaowa 65mm f/2 2x Ultra Macro\tSony E\n");
+        assert_eq!(l.len(), 2, "{:?}", l.entries());
     }
 
     #[test]
