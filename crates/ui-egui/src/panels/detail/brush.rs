@@ -132,7 +132,7 @@ pub(crate) fn settle_wheel_edit(app: &mut LightcraftApp, ctx: &egui::Context) {
 }
 
 /// Lets go of the selected Remove spot, so the brush (which shows a selected spot's settings) is the next stroke's alone.
-fn deselect_spot(app: &mut LightcraftApp, right: RightPanel) {
+pub(super) fn deselect_spot(app: &mut LightcraftApp, right: RightPanel) {
     if right == RightPanel::Remove && app.session.active_spot.is_some() {
         let _ = app.run("spot.select", json!({"index": null}));
     }

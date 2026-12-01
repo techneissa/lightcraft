@@ -3,7 +3,8 @@
 //! edge follows the pointer), up and down the feather (down is harder). It begins on the press, not
 //! once egui calls the movement a drag, and moves the brush by the pointer's travel, so a value held
 //! at its limit leaves it as soon as the pointer turns back. The circle stays where the press was,
-//! tinted to show the feather, with a small dark Size / Feather label beside the pointer.
+//! tinted to show the feather, with a small dark Size / Feather label beside the pointer. A selected
+//! Remove spot is let go as the drag begins, so the drag sizes the next stroke's brush.
 
 use super::{Color32, LightcraftApp, Pos2, Stroke, vec2};
 
@@ -80,6 +81,11 @@ pub(crate) fn resize_drag(
             start_feather: feather,
             secondary,
         });
+        // the panel shows a selected spot's settings over the brush's every frame, which would undo the resize
+        // (official's drag and wheel let the spot go too)
+        if remove && live.is_some() {
+            super::brush::deselect_spot(app, crate::state::RightPanel::Remove);
+        }
     }
     let down = live.is_some_and(|r| if r.secondary { secondary_down } else { primary_down });
     if let Some(r) = live.as_mut()

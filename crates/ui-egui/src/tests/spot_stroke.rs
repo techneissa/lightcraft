@@ -267,3 +267,29 @@ fn a_spot_the_wheel_has_grown_is_grabbed_out_to_its_new_edge() {
     assert!((spots(&mut h)[0].size / grown - 1.1).abs() < 0.01, "the grown spot is still under the pointer: {}", spots(&mut h)[0].size);
     assert_eq!(h.app.session.active_spot, Some(0), "and stays selected (the brush isn't resized instead)");
 }
+
+/// A spot just painted stays selected and the panel shows its settings: a ⌃⌥-drag still sizes the brush for the next
+/// stroke, as the wheel away from the spot does, and leaves the spot as it is.
+#[test]
+fn a_ctrl_alt_drag_sizes_the_brush_while_a_spot_is_selected() {
+    let mut h = remove_tool();
+    let r = h.request(
+        "engine.execute",
+        json!({"command": "spot.add", "params": {"mode": "heal", "points": [[0.3, 0.5]], "size": 0.04, "source": [0.0, 0.2]}}),
+        T,
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    pointer(&mut h, "move", 0.7, 0.5);
+    let r = h.request(
+        "ui.pointer",
+        json!({"events": [{"kind": "down", "x": 0.7, "y": 0.5}, {"kind": "drag", "x": 0.75, "y": 0.5}, {"kind": "drag", "x": 0.8, "y": 0.5}, {"kind": "up", "x": 0.8, "y": 0.5}],
+               "ctrl": true, "alt": true}),
+        T,
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    h.step();
+    assert!(h.app.ui.remove_size > 0.05, "dragging right grows the brush: {}", h.app.ui.remove_size);
+    let s = spots(&mut h);
+    assert_eq!((s.len(), s[0].size), (1, 0.04), "the selected spot keeps its size, and nothing is painted");
+}
