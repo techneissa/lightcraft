@@ -26,7 +26,7 @@ use crate::theme::Tokens;
 use crate::widgets::{announce_selected, icon_button, register};
 
 /// The card's width, its inner margin, and its distance from the photo area's edges.
-const WIDTH: f32 = 240.0;
+const WIDTH: f32 = 290.0;
 const PAD: i8 = 8;
 const MARGIN: f32 = 12.0;
 /// The least height of a mask's row and of a part's (a long name wraps and makes it taller).
@@ -390,6 +390,36 @@ fn parts(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     ui.add_space(2.0);
 }
 
+/// The small size of the Add, Subtract and Intersect labels, the icon beside each, and the gap between them.
+const OP_FONT: f32 = 11.0;
+const OP_ICON: f32 = 14.0;
+const OP_GAP: f32 = 4.0;
+
+/// What the three buttons show, the same for all so they match: icon and label, the label alone when the pair does
+/// not fit, the icon alone when no label does (the label is then the button's name and hover text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum OpShow {
+    Both,
+    Label,
+    Icon,
+}
+
+/// Each translated label on one line at the small size, and what fits a button `w` wide.
+pub(super) fn op_layout(ctx: &egui::Context, labels: [&str; 3], w: f32) -> (OpShow, Vec<Arc<egui::Galley>>) {
+    let t = Tokens::get(ctx);
+    let painter = ctx.layer_painter(egui::LayerId::background());
+    let gs: Vec<_> = labels.iter().map(|l| painter.layout_no_wrap(crate::i18n::tr(l).to_string(), t.font(OP_FONT), t.text)).collect();
+    let widest = gs.iter().map(|g| g.size().x).fold(0.0, f32::max);
+    let show = if OP_ICON + OP_GAP + widest + 8.0 <= w {
+        OpShow::Both
+    } else if widest + 8.0 <= w {
+        OpShow::Label
+    } else {
+        OpShow::Icon
+    };
+    (show, gs)
+}
+
 /// Add, Subtract and Intersect for the picked mask (each opens the menu of kinds), and Create New Mask under them.
 fn bottom(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
     let t = Tokens::get(ui.ctx());
@@ -401,21 +431,32 @@ fn bottom(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
     let ops = [(MaskOp::Add, "Add"), (MaskOp::Subtract, "Subtract"), (MaskOp::Intersect, "Intersect")];
     let gap = 4.0;
     let w = (ui.available_width() - 2.0 * gap) / 3.0;
-    // one height for the three: the tallest label (a long translation wraps)
-    let labels: Vec<_> = ops.iter().map(|(_, l)| ui.painter().layout(crate::i18n::tr(l).to_string(), t.font(12.0), t.text, w - 26.0)).collect();
-    let h = labels.iter().map(|g| g.size().y).fold(0.0, f32::max) + 10.0;
+    // one line each, at the small size; a narrow bar drops the icons, then the labels
+    let (show, labels) = op_layout(ui.ctx(), ["Add", "Subtract", "Intersect"], w);
+    let h = labels.iter().map(|g| g.size().y).fold(OP_ICON, f32::max) + 10.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        for ((op, label), g) in ops.iter().zip(labels) {
-            let (r, resp) = ui.allocate_exact_size(vec2(w, h.max(26.0)), if mask.is_some() { Sense::click() } else { Sense::hover() });
+        for ((op, label), g) in ops.iter().zip(&labels) {
+            let (r, resp) = ui.allocate_exact_size(vec2(w, h), if mask.is_some() { Sense::click() } else { Sense::hover() });
             register(ui, format!("maskFloat:{}", super::mask_parts::op_name(*op)), r);
             crate::widgets::announce(&resp, crate::i18n::tr(label));
             let on = mask.is_some();
             let fill = if on && resp.hovered() { t.hover } else { t.button };
             ui.painter().rect(r, 4.0, fill, Stroke::new(1.0, t.button_border), egui::StrokeKind::Inside);
             let col = if on { mode_color(&t, *op) } else { t.text_disabled };
-            paint_mode(ui.painter(), Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(16.0, 16.0)), *op, col);
-            ui.painter().galley(pos2(r.left() + 22.0, r.center().y - g.size().y / 2.0), g, if on { t.text } else { t.text_disabled });
+            // the icon and the label, as one group centred in the button both ways
+            let icon_w = if show == OpShow::Label { 0.0 } else { OP_ICON };
+            let text_w = if show == OpShow::Icon { 0.0 } else { g.size().x };
+            let gap = if icon_w > 0.0 && text_w > 0.0 { OP_GAP } else { 0.0 };
+            let left = r.center().x - (icon_w + gap + text_w) / 2.0;
+            if show != OpShow::Label {
+                let icon = Rect::from_min_size(pos2(left, r.center().y - OP_ICON / 2.0), vec2(OP_ICON, OP_ICON));
+                paint_mode(ui.painter(), icon, *op, col);
+            }
+            if show != OpShow::Icon {
+                let at = pos2(left + icon_w + gap, r.center().y - g.size().y / 2.0);
+                ui.painter().galley(at, g.clone(), if on { t.text } else { t.text_disabled });
+            }
             let tip = match op {
                 MaskOp::Add => "Add to Mask",
                 MaskOp::Subtract => "Subtract from Mask",
@@ -463,5 +504,21 @@ mod tests {
         // the camera-preview label at the corner pushes the card under it
         let badge = Rect::from_min_size(pos2(800.0, 58.0), vec2(90.0, 18.0));
         assert!(canvas.top() + place(canvas, None, Some(badge)).y > badge.bottom());
+    }
+
+    #[test]
+    fn the_op_buttons_keep_labels_on_one_line_and_drop_icons_then_labels_as_the_card_narrows() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(crate::theme::font_definitions(lightcraft_engine::CRAFT_FONTS));
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let names = ["Add", "Subtract", "Intersect"];
+        let button = |card: f32| (card - 2.0 * f32::from(PAD) - 8.0) / 3.0;
+        let (show, gs) = op_layout(&ctx, names, button(WIDTH));
+        assert_eq!(show, OpShow::Both);
+        assert!(gs.iter().all(|g| g.rows.len() == 1), "one line each at the default width");
+        let narrower = |s: OpShow| (150..WIDTH as i32).rev().find(|c| op_layout(&ctx, names, button(*c as f32)).0 == s);
+        let label_only = narrower(OpShow::Label).expect("a width that drops the icons");
+        let icon_only = narrower(OpShow::Icon).expect("a width that drops the labels");
+        assert!(icon_only < label_only && label_only < WIDTH as i32);
     }
 }
