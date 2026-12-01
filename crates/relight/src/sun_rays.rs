@@ -238,7 +238,7 @@ impl Field {
     /// once per sun position and kept.
     pub fn ray_field(&self, centre: (f32, f32), headroom: &(dyn Fn(f32) -> f32 + Sync)) -> Option<RayField> {
         let s = self.sky();
-        if !s.found || !(centre.0.is_finite() && centre.1.is_finite()) {
+        if !(s.found && centre.0.is_finite() && centre.1.is_finite()) {
             return None;
         }
         let r = self.reduced(false);

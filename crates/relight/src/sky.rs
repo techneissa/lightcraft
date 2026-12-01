@@ -556,7 +556,7 @@ impl Field {
     /// before it shows as white: a lighter band adds a share of that, so it never clips.
     pub fn opposite_rays(&self, centre: (f32, f32), headroom: &(dyn Fn(f32) -> f32 + Sync)) -> Option<SkyRays> {
         let s = self.sky();
-        if !s.found || !(centre.0.is_finite() && centre.1.is_finite()) {
+        if !(s.found && centre.0.is_finite() && centre.1.is_finite()) {
             return None;
         }
         let r = self.reduced(false);
