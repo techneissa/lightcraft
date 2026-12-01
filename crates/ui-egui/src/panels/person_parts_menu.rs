@@ -470,24 +470,24 @@ mod tests {
         pointer_click(&mut h, px, py, true, false);
 
         // New parts are listed in the photo context menu
-        for part in ["neck", "arms", "legs", "forehead"] {
+        for part in ["neck", "arms", "legs"] {
             assert!(rect_of(&mut h, &format!("personMenu:part:{part}")).is_some(), "missing {part} in photo menu");
         }
         assert!(rect_of(&mut h, "personMenu:photoMenu").is_some(), "the photo's own menu is a submenu of the person menu");
 
-        // ⌘-click Neck, then ⌘-click Forehead: menu stays open and both join the same mask
+        // ⌘-click Neck, then ⌘-click Legs: menu stays open and both join the same mask
         click_widget(&mut h, "personMenu:part:neck", true);
-        assert!(rect_of(&mut h, "personMenu:part:forehead").is_some(), "photo menu stayed open after ⌘-click");
+        assert!(rect_of(&mut h, "personMenu:part:legs").is_some(), "photo menu stayed open after ⌘-click");
         assert_eq!(active_parts(&h), ["neck"]);
 
-        click_widget(&mut h, "personMenu:part:forehead", true);
-        assert!(rect_of(&mut h, "personMenu:part:forehead").is_some(), "photo menu still open after second ⌘-click");
-        assert_eq!(active_parts(&h), ["neck", "forehead"]);
+        click_widget(&mut h, "personMenu:part:legs", true);
+        assert!(rect_of(&mut h, "personMenu:part:legs").is_some(), "photo menu still open after second ⌘-click");
+        assert_eq!(active_parts(&h), ["neck", "legs"]);
 
         // ⌘-click Neck again removes it while menu stays open
         click_widget(&mut h, "personMenu:part:neck", true);
-        assert!(rect_of(&mut h, "personMenu:part:forehead").is_some(), "photo menu stayed open after removing part");
-        assert_eq!(active_parts(&h), ["forehead"]);
+        assert!(rect_of(&mut h, "personMenu:part:legs").is_some(), "photo menu stayed open after removing part");
+        assert_eq!(active_parts(&h), ["legs"]);
 
         // Plain click closes the menu and selects/creates Arms
         click_widget(&mut h, "personMenu:part:arms", false);
@@ -511,7 +511,7 @@ mod tests {
             hover(&mut h, (sub[0] + sub[2] / 2.0) as f32, (sub[1] + sub[3] / 2.0) as f32);
 
             // Submenu lists the new parts
-            for part in ["neck", "arms", "legs", "forehead"] {
+            for part in ["neck", "arms", "legs"] {
                 assert!(rect_of(&mut h, &format!("tileMenu:{tile}:part:{part}")).is_some(), "{tile} submenu missing {part}");
             }
 
@@ -524,11 +524,11 @@ mod tests {
             assert!(rect_of(&mut h, &format!("tileMenu:{tile}:part:arms")).is_some(), "{tile} submenu still open after second ⌘-click");
             assert_eq!(active_parts(&h), ["arms", "legs"]);
 
-            // Plain click picks Forehead and closes both submenu and parent context menu
-            click_widget(&mut h, &format!("tileMenu:{tile}:part:forehead"), false);
-            assert!(rect_of(&mut h, &format!("tileMenu:{tile}:part:forehead")).is_none(), "plain click closed submenu");
+            // Plain click picks Neck and closes both submenu and parent context menu
+            click_widget(&mut h, &format!("tileMenu:{tile}:part:neck"), false);
+            assert!(rect_of(&mut h, &format!("tileMenu:{tile}:part:neck")).is_none(), "plain click closed submenu");
             assert!(rect_of(&mut h, &format!("tileMenu:{tile}:personParts")).is_none(), "plain click closed tile context menu");
-            assert_eq!(active_parts(&h), ["forehead"]);
+            assert_eq!(active_parts(&h), ["neck"]);
 
             let _ = std::fs::remove_dir_all(dir);
         }

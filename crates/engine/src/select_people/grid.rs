@@ -59,30 +59,10 @@ pub fn build(p: &Parsing, sel: &Selection, orient: Orientation) -> Option<(SegMa
         Some(_) => return None,
         None => (0..p.people.len()).collect(),
     };
-    // Fallback: compute Forehead from face landmarks when a parse has landmarks + FacialSkin without a stored Forehead plane.
-    let fallback_foreheads: Vec<(usize, Plane)> = if sel.parts.contains(&Part::Forehead) {
-        people
-            .iter()
-            .filter_map(|&k| {
-                let q = p.people.get(k)?;
-                if q.parts.contains_key(&Part::Forehead) {
-                    return None;
-                }
-                lightcraft_parsing::forehead::for_person(q, p.width, p.height).map(|pl| (k, pl))
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
     let place = |k: usize, part: Part| -> Vec<Placed<'_>> {
         p.people.get(k).and_then(|q| q.parts.get(&part)).into_iter().flatten().filter(|pl| pl.is_valid()).map(|pl| placed(pl, k, orient)).collect()
     };
-    let mut parts: Vec<Placed<'_>> = people.iter().flat_map(|&k| sel.parts.iter().flat_map(move |&part| place(k, part))).collect();
-    for (k, pl) in &fallback_foreheads {
-        if pl.is_valid() {
-            parts.push(placed(pl, *k, orient));
-        }
-    }
+    let parts: Vec<Placed<'_>> = people.iter().flat_map(|&k| sel.parts.iter().flat_map(move |&part| place(k, part))).collect();
     // the people the background leaves out (with no people, everything is background)
     let bodies: Vec<Placed<'_>> = if sel.background { people.iter().flat_map(|&k| place(k, Part::EntirePerson)).collect() } else { Vec::new() };
     if parts.is_empty() && !sel.background {

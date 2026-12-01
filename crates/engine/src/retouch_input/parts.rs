@@ -316,7 +316,7 @@ fn part_of(p: lightcraft_parsing::Part) -> Option<Part> {
         P::Hat => Part::Hat,
         P::Bag => Part::Bag,
         P::Others => Part::Others,
-        P::Neck | P::Arms | P::Legs | P::Forehead => return None,
+        P::Neck | P::Arms | P::Legs => return None,
     })
 }
 

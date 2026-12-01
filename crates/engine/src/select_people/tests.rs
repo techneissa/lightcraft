@@ -305,6 +305,32 @@ fn the_mask_survives_closing_and_reopening_the_library() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Issue #510: the Forehead part was removed; a mask saved with it still loads and draws its stored selection.
+#[test]
+fn a_mask_saved_with_a_removed_part_still_loads_and_renders() {
+    let (mut s, dir) = session("removed-part");
+    let id = s.active().unwrap();
+    s.execute("selectPeople.add", &json!({"parts": ["hair"], "face": 0})).unwrap();
+    s.execute("mask.adjust", &json!({"values": {"exposure": 3.0}})).unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    let MaskShape::People { parts, .. } = &mut d.masks[0].components[0].shape else { panic!("a Select People part") };
+    *parts = vec!["forehead".into()];
+    let edited = s.catalog.photo(id).unwrap().edited.clone();
+    s.apply_system(lightcraft_catalog::Op::SetDevelop { id, settings: Arc::new(d), label: "saved by an older build".into(), edited }).unwrap();
+    s.close_library().unwrap();
+    drop(s);
+    let mut again = Session::new().with_fs();
+    again.open_library(dir.join("library"), false).unwrap();
+    let d = (*again.catalog.photo(id).unwrap().develop).clone();
+    assert!(matches!(&d.masks[0].components[0].shape, MaskShape::People { seg: Some(_), parts, .. } if parts == &["forehead"]));
+    let img = again.preview_job(id, 600, 600, true, &d).unwrap().run().rendered.unwrap().image;
+    let green = |x: f64, y: f64| img.data[(y * img.height as f64) as usize * img.width + (x * img.width as f64) as usize][1];
+    let (x, y) = centre(0.08, 0.2, 0.3, Part::Hair);
+    // the stored hair square is still brightened, the same tone below it is not
+    assert!(green(x, y) > green(x, 0.85).saturating_add(40), "{} {}", green(x, y), green(x, 0.85));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn two_people_side_by_side_make_one_top_without_a_line_where_they_meet() {
     // one shirt across the middle of the photo, the parse's cells 0..4 the first person's and 4..8 the second's, as a
