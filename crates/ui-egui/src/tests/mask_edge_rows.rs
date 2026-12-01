@@ -83,7 +83,7 @@ fn an_edge_slider_changes_only_its_own_submask() {
 #[test]
 fn a_refine_slider_changes_only_its_own_submask() {
     let mut h = two_ai_submasks();
-    let range = MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.0]], refine: 50.0 };
+    let range = MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.0]], refine: 50.0, tuning: None };
     exec(&mut h, "mask.update", json!({"component": 0, "shape": range}));
     exec(&mut h, "mask.update", json!({"component": 1, "shape": range}));
     h.settle(SETTLE);
@@ -110,9 +110,42 @@ fn a_refine_slider_changes_only_its_own_submask() {
 #[test]
 fn the_rows_share_one_value_column_width() {
     let mut h = two_ai_submasks();
-    let range = MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.0]], refine: 50.0 };
+    let range = MaskShape::ColorRange { samples: vec![[0.5, 0.0, 0.0]], refine: 50.0, tuning: None };
     exec(&mut h, "mask.update", json!({"component": 1, "shape": range}));
     h.settle(SETTLE);
     let width = |id: &str| h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| r.width()).unwrap_or_else(|| panic!("no widget {id}"));
     assert_eq!(width("sliderValue:edge:0"), width("sliderValue:refine:1"));
+}
+
+/// Issue #491: Color Range's More reveals Hue / Saturation / Lightness Range and Edge Softness, dragging one updates
+/// `tuning`, and holding ⌥ over its sliders asks for `Overlay::MaskRange`.
+#[test]
+fn color_range_more_sliders_and_alt_view() {
+    let mut h = two_ai_submasks();
+    let range =
+        MaskShape::ColorRange { samples: vec![[0.5, 0.1, 0.05]], refine: 50.0, tuning: Some(lightcraft_develop::ColorRangeTuning::default()) };
+    exec(&mut h, "mask.update", json!({"component": 0, "shape": range}));
+    h.settle(SETTLE);
+    let r = h.request("ui.clickWidget", json!({"id": "button:maskColorRangeMore:0"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    for id in ["slider:colorRangeHue:0", "slider:colorRangeSat:0", "slider:colorRangeLum:0", "slider:colorRangeSoftness:0"] {
+        assert!(h.app.widgets.iter().any(|(w, _)| w == id), "missing {id}");
+    }
+    drag(&mut h, "slider:colorRangeHue:0", 40.0);
+    let id = h.app.session.active().expect("active photo");
+    let d = h.app.session.develop_of(id).unwrap_or_default();
+    let MaskShape::ColorRange { tuning: Some(t), .. } = &d.masks[0].components[0].shape else {
+        panic!("expected ColorRange with tuning");
+    };
+    assert!(t.hue_range > 50.0, "Hue Range moved: {t:?}");
+    // ⌥ over Range activates `Overlay::MaskRange`
+    let rect = h.app.widgets.iter().find(|(w, _)| w == "slider:refine:0").expect("Range slider").1;
+    h.app.synthetic.push(egui::Event::PointerMoved(rect.center()));
+    h.app.synthetic.push(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    h.step();
+    let frame = h.view.ctx.cumulative_frame_nr();
+    let overlay = crate::panels::detail::view_overlay(&h.app, &d, frame);
+    assert_eq!(overlay, lightcraft_pipeline::Overlay::MaskRange(d.masks[0].id as u16));
 }

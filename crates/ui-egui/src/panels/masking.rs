@@ -567,26 +567,146 @@ pub(super) fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: u
                 app.run("mask.update", json!({"component": comp, "shape": s}))
             });
         }
-        MaskShape::ColorRange { samples, refine } => {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(crate::i18n::tr_format!("{} sample{}", samples.len(), if samples.len() == 1 { "" } else { "s" }))
-                        .color(t.text_dim)
-                        .size(11.5),
-                );
-                let picking = app.ui.tool == "colorRange";
-                if text_button(ui, &format!("colorPick{comp}"), crate::i18n::tr("Pick"), picking)
-                    .on_hover_text(crate::i18n::tr(
-                        "Click a colour in the photo, or drag a box over a range of colours. ⇧ adds more, up to 5 colours.",
-                    ))
-                    .clicked()
-                {
-                    app.ui.tool = if picking { String::new() } else { "colorRange".into() };
-                }
-            });
-            let spec = ControlSpec {
-                id: "refine",
-                label: "Refine",
+        MaskShape::ColorRange { samples, refine, tuning } => {
+            color_range_controls(app, ui, comp, samples, *refine, *tuning);
+        }
+        _ => {}
+    }
+}
+
+/// Controls for a Color Range mask component (fork, issue #491): Pick, Range, and under More: Hue / Saturation /
+/// Lightness Range and Edge Softness, with ⌥ view over any slider or while dragging it.
+fn color_range_controls(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    comp: usize,
+    samples: &[[f64; 3]],
+    refine: f64,
+    tuning: Option<lightcraft_develop::ColorRangeTuning>,
+) {
+    use lightcraft_develop::ColorRangeTuning;
+    let t = Tokens::get(ui.ctx());
+    let mask_id = app.session.active_mask;
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(crate::i18n::tr_format!("{} sample{}", samples.len(), if samples.len() == 1 { "" } else { "s" }))
+                .color(t.text_dim)
+                .size(11.5),
+        );
+        let picking = app.ui.tool == "colorRange";
+        if text_button(ui, &format!("colorPick{comp}"), crate::i18n::tr("Pick"), picking)
+            .on_hover_text(crate::i18n::tr("Click a colour in the photo, or drag a box over a range of colours. ⇧ adds more, up to 5 colours."))
+            .clicked()
+        {
+            app.ui.tool = if picking { String::new() } else { "colorRange".into() };
+        }
+    });
+    let drag_key = egui::Id::unique("lc-mask-cr-drag").with((mask_id, comp));
+    let peek_slider = |app: &mut LightcraftApp, ui: &mut egui::Ui, spec: &ControlSpec, value: f64| {
+        let top = ui.cursor().top();
+        let out = slider(ui, spec, value, true, None);
+        let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+        if out.drag_started && !out.reset {
+            ui.data_mut(|d| d.insert_temp(drag_key, true));
+        }
+        if out.drag_stopped || out.reset {
+            ui.data_mut(|d| d.remove::<bool>(drag_key));
+        }
+        let dragging = ui.data(|d| d.get_temp::<bool>(drag_key)).unwrap_or(false);
+        if app.ui.alt_held
+            && (dragging || ui.rect_contains_pointer(rect))
+            && let Some(id) = mask_id
+        {
+            app.ui.mask_range_peek = Some((id, ui.ctx().cumulative_frame_nr()));
+        }
+        out
+    };
+    let range_spec = ControlSpec {
+        id: "refine",
+        label: "Range",
+        section: Section::Color,
+        min: 0.0,
+        max: 100.0,
+        default: 50.0,
+        step: 1.0,
+        decimals: 0,
+        track: Track::Plain,
+    };
+    let out = peek_slider(app, ui, &range_spec, refine);
+    let samples_owned = samples.to_vec();
+    apply_slider_out(app, &range_spec, out, |app, v| {
+        app.run("mask.update", json!({"component": comp, "shape": MaskShape::ColorRange { samples: samples_owned.clone(), refine: v, tuning }}))
+    });
+    // More: Hue / Saturation / Lightness Range and Edge Softness (shared matcher, issue #491)
+    let more_key = format!("maskColorRangeMore:{}:{comp}", mask_id.unwrap_or(0));
+    let open = app.ui.flyout_open(&more_key);
+    let (r, resp) = ui.allocate_exact_size(vec2(60.0, 22.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, crate::i18n::tr("More")));
+    register(ui, format!("button:maskColorRangeMore:{comp}"), r);
+    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
+    paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(14.0, 14.0)), chevron, t.text_label);
+    let colour = if resp.hovered() { t.text } else { t.text_label };
+    ui.painter().text(pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, crate::i18n::tr("More"), t.font(12.0), colour);
+    if resp.has_focus() {
+        crate::widgets::focus_ring(ui.painter(), r, &t);
+    }
+    if resp.clicked() {
+        app.ui.toggle_flyout(&more_key);
+    }
+    if !open {
+        return;
+    }
+    let cur = tuning.unwrap_or_default().sanitized();
+    let specs: [(ControlSpec, f64, fn(&mut ColorRangeTuning, f64)); 4] = [
+        (
+            ControlSpec {
+                id: "colorRangeHue",
+                label: "Hue Range",
+                section: Section::Color,
+                min: 0.0,
+                max: 100.0,
+                default: 50.0,
+                step: 1.0,
+                decimals: 0,
+                track: Track::Rainbow,
+            },
+            cur.hue_range,
+            |t, v| t.hue_range = v,
+        ),
+        (
+            ControlSpec {
+                id: "colorRangeSat",
+                label: "Saturation Range",
+                section: Section::Color,
+                min: 0.0,
+                max: 100.0,
+                default: 50.0,
+                step: 1.0,
+                decimals: 0,
+                track: Track::Gradient { from: "#7a7a7a", to: "#e04a3a" },
+            },
+            cur.sat_range,
+            |t, v| t.sat_range = v,
+        ),
+        (
+            ControlSpec {
+                id: "colorRangeLum",
+                label: "Lightness Range",
+                section: Section::Color,
+                min: 0.0,
+                max: 100.0,
+                default: 50.0,
+                step: 1.0,
+                decimals: 0,
+                track: Track::Gradient { from: "#202020", to: "#f0f0f0" },
+            },
+            cur.lum_range,
+            |t, v| t.lum_range = v,
+        ),
+        (
+            ControlSpec {
+                id: "colorRangeSoftness",
+                label: "Edge Softness",
                 section: Section::Color,
                 min: 0.0,
                 max: 100.0,
@@ -594,15 +714,34 @@ pub(super) fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: u
                 step: 1.0,
                 decimals: 0,
                 track: Track::Plain,
-            };
-            let out = slider(ui, &spec, *refine, true, None);
-            let samples = samples.clone();
-            apply_slider_out(app, &spec, out, |app, v| {
-                app.run("mask.update", json!({"component": comp, "shape": MaskShape::ColorRange { samples: samples.clone(), refine: v }}))
-            });
-        }
-        _ => {}
+            },
+            cur.softness,
+            |t, v| t.softness = v,
+        ),
+    ];
+    for (spec, val, set) in specs {
+        let out = peek_slider(app, ui, &spec, val);
+        let samples_owned = samples.to_vec();
+        apply_slider_out(app, &spec, out, |app, v| {
+            let mut next = cur;
+            set(&mut next, v);
+            app.run(
+                "mask.update",
+                json!({"component": comp, "shape": MaskShape::ColorRange { samples: samples_owned.clone(), refine, tuning: Some(next) }}),
+            )
+        });
     }
+}
+
+/// The ⌥ range view asked for by a Color Range mask's sliders (fork, issue #491).
+pub(crate) fn color_range_overlay(app: &LightcraftApp, d: &lightcraft_develop::DevelopSettings, frame: u64) -> Option<lightcraft_pipeline::Overlay> {
+    if app.ui.right != crate::state::RightPanel::Masking || !app.ui.alt_held {
+        return None;
+    }
+    let (id, at) = app.ui.mask_range_peek?;
+    let fresh = frame.saturating_sub(at) <= 1;
+    let exists = d.masks.iter().any(|m| m.id == id && !m.components.is_empty());
+    (fresh && exists).then(|| lightcraft_pipeline::Overlay::MaskRange(id.min(u32::from(u16::MAX)) as u16))
 }
 
 /// The right-click / "…" menu of one component of the selected mask.

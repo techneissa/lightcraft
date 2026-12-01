@@ -79,7 +79,7 @@ fn banded_masks_match_the_whole_render() {
     let ramp: Vec<f32> = (0..side * side).map(|i| ((i % side) as f32 - 7.5) * 0.8 + ((i / side) as f32 - 7.5) * 0.3).collect();
     let seg = SegMask::from_logits(side, &ramp);
     let radial = |cx: f64, cy: f64| MaskShape::Radial { center: Point::new(cx, cy), rx: 0.3, ry: 0.2, angle: 15.0, feather: 60.0, invert: false };
-    let colour = MaskShape::ColorRange { samples: vec![[0.6, 0.05, 0.08], [0.45, -0.04, -0.06]], refine: 50.0 };
+    let colour = MaskShape::ColorRange { samples: vec![[0.6, 0.05, 0.08], [0.45, -0.04, -0.06]], refine: 50.0, tuning: None };
     let masks = vec![
         mask(
             1,
@@ -123,7 +123,7 @@ fn wide_masks_in_bands_match_the_whole_alphas() {
     }
     let (w, h) = (160, 1000);
     let src = Arc::new(lightcraft_scenes::demo_library()[1].render(w, h));
-    let colour = MaskShape::ColorRange { samples: vec![[0.6, 0.05, 0.08], [0.45, -0.04, -0.06]], refine: 50.0 };
+    let colour = MaskShape::ColorRange { samples: vec![[0.6, 0.05, 0.08], [0.45, -0.04, -0.06]], refine: 50.0, tuning: None };
     let radial = MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.4, ry: 0.3, angle: 15.0, feather: 60.0, invert: false };
     let masks = vec![
         Mask { refine: 30.0, ..mask(1, vec![colour.clone()], lift(0.5)) },

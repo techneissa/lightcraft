@@ -41,6 +41,7 @@ pub mod light_v3;
 // generated (`light_v3_params.rs`), kept in its own compact layout
 #[rustfmt::skip]
 pub mod light_v3_params;
+pub mod color_match;
 pub mod color_swap;
 pub mod local;
 pub mod local_tone;

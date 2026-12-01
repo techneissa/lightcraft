@@ -28,6 +28,11 @@ const PI: f32 = 3.14159265358979323846;
 const TAU: f32 = 6.28318530717958647692;
 const GREY: f32 = 0.18;
 
+// Hue of OkLab `(a, b)`, 0 for a neutral one (as the CPU's `recolor::hue`).
+fn ok_hue(a: f32, b: f32) -> f32 {
+    return select(atan2(b, a), 0.0, a == 0.0 && b == 0.0);
+}
+
 fn wrap_angle(a: f32) -> f32 {
     return rem_euclid(a + PI, TAU) - PI;
 }

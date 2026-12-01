@@ -445,7 +445,7 @@ fn kept_alphas_never_outlive_their_source() {
     let cases: Vec<(&str, DevelopSettings)> = vec![
         ("sky", one(MaskShape::sky(), 0.0)),
         ("luminance range", one(MaskShape::LuminanceRange { lo: 0.2, hi: 0.8, lo_feather: 0.2, hi_feather: 0.2 }, 0.0)),
-        ("color range", one(MaskShape::ColorRange { samples: vec![[0.5, 0.02, 0.02], [0.4, -0.03, 0.05]], refine: 50.0 }, 0.0)),
+        ("color range", one(MaskShape::ColorRange { samples: vec![[0.5, 0.02, 0.02], [0.4, -0.03, 0.05]], refine: 50.0, tuning: None }, 0.0)),
         ("refine edges", one(radial, 60.0)),
         ("auto mask", one(MaskShape::Brush { strokes: strokes(4, true, false) }, 0.0)),
     ];

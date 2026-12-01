@@ -123,11 +123,17 @@ pub(super) fn shape(h: &mut Words, shape: &MaskShape) {
             [rx, ry, angle, feather].iter().for_each(|v| h.f(**v));
             h.word(u64::from(*invert));
         }
-        MaskShape::ColorRange { samples, refine } => {
+        MaskShape::ColorRange { samples, refine, tuning } => {
             h.word(4);
             h.word(samples.len() as u64);
             samples.iter().flatten().for_each(|v| h.f(*v));
             h.f(*refine);
+            if let Some(t) = tuning {
+                h.word(1);
+                [t.hue_range, t.sat_range, t.lum_range, t.softness].iter().for_each(|v| h.f(*v));
+            } else {
+                h.word(0);
+            }
         }
         MaskShape::LuminanceRange { lo, hi, lo_feather, hi_feather } => {
             h.word(5);

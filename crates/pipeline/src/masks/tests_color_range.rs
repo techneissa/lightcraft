@@ -32,7 +32,7 @@ fn one_click_selects_a_surface_in_light_and_shade_and_not_the_grey() {
     let all = labs(&img);
     let near: Vec<[f32; 3]> = (18..23).flat_map(|y| (48..53).map(move |x| y * w + x)).map(|i| all[i]).collect();
     let sample = median(&near).unwrap();
-    let a = shape_alpha(&MaskShape::ColorRange { samples: vec![sample], refine: 50.0 }, &f, w, h, &img, &log_l, 0.0, None);
+    let a = shape_alpha(&MaskShape::ColorRange { samples: vec![sample], refine: 50.0, tuning: None }, &f, w, h, &img, &log_l, 0.0, None);
     let (mut lit, mut shade, mut grey_max) = (f32::MAX, f32::MAX, 0f32);
     // (a few pixels in from the edges between the patches, where the soft edge is)
     for y in 0..h {
@@ -67,4 +67,91 @@ fn a_box_picks_the_colours_in_it() {
     one[7] = blue;
     assert_eq!(representatives(&one, 4).len(), 1);
     assert!(representatives(&[], 4).is_empty());
+}
+
+/// Issue #491: using the shared matcher (`tuning: Some(...)`), a coloured surface in light and shade beside a near
+/// colour is selected in both lights while the near colour stays out, and each per-axis width (hue, saturation,
+/// lightness) widens what the mask reaches.
+#[test]
+fn shared_matcher_takes_surface_in_light_and_shade_and_widths_widen() {
+    use lightcraft_develop::ColorRangeTuning;
+    let (w, h) = (200usize, 80usize);
+    let lit_red = [0.55f32, 0.06, 0.05];
+    let shade_red = lit_red.map(|v| v * 0.25); // 2 EV darker
+    let near_orange = [0.55f32, 0.20, 0.04]; // near hue
+    let muted_red = [0.35f32, 0.19, 0.18]; // same hue/lightness, much lower saturation
+    let deep_red = lit_red.map(|v| v * 0.04); // very dark shade
+    let img = Rgb32f::from_fn(w, h, |x, y| {
+        if x < 60 {
+            if y < 40 { lit_red } else { shade_red }
+        } else if x < 105 {
+            near_orange
+        } else if x < 150 {
+            muted_red
+        } else {
+            deep_red
+        }
+    });
+    let log_l = img.map(crate::local::log_lum);
+    let f = Frame::new(w, h, &Default::default(), true);
+    let sample = lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(lit_red)).map(f64::from);
+    let run = |refine, tuning: ColorRangeTuning| {
+        let shape = MaskShape::ColorRange { samples: vec![sample], refine, tuning: Some(tuning) };
+        shape_alpha(&shape, &f, w, h, &img, &log_l, 0.0, None)
+    };
+    let a = run(50.0, ColorRangeTuning::default());
+    assert!(a.get(30, 20) > 0.95, "lit red selected: {}", a.get(30, 20));
+    assert!(a.get(30, 60) > 0.95, "shaded red selected: {}", a.get(30, 60));
+    assert!(a.get(82, 40) < 0.05, "near orange left out: {}", a.get(82, 40));
+
+    // Each width slider widens what its axis reaches
+    let hue_lo = run(50.0, ColorRangeTuning { hue_range: 30.0, ..Default::default() }).get(82, 40);
+    let hue_hi = run(50.0, ColorRangeTuning { hue_range: 95.0, ..Default::default() }).get(82, 40);
+    assert!(hue_hi > hue_lo + 0.5, "hue width widens into near orange: {hue_lo} -> {hue_hi}");
+
+    let sat_lo = run(50.0, ColorRangeTuning { sat_range: 20.0, ..Default::default() }).get(127, 40);
+    let sat_hi = run(50.0, ColorRangeTuning { sat_range: 95.0, ..Default::default() }).get(127, 40);
+    assert!(sat_hi > sat_lo + 0.5, "saturation width widens into muted red: {sat_lo} -> {sat_hi}");
+
+    let lum_lo = run(50.0, ColorRangeTuning { lum_range: 15.0, ..Default::default() }).get(175, 40);
+    let lum_hi = run(50.0, ColorRangeTuning { lum_range: 95.0, ..Default::default() }).get(175, 40);
+    assert!(lum_hi > lum_lo + 0.5, "lightness width widens into deep shade: {lum_lo} -> {lum_hi}");
+
+    // Legacy JSON without `tuning` deserializes with `tuning: None` (keeps legacy matcher)
+    let legacy: MaskShape = serde_json::from_str(r#"{"kind":"colorRange","samples":[[0.5,0.1,0.05]],"refine":50.0}"#).unwrap();
+    assert!(matches!(legacy, MaskShape::ColorRange { tuning: None, .. }));
+    assert!(!serde_json::to_string(&legacy).unwrap().contains("tuning"));
+}
+
+/// Issue #491: `Overlay::MaskRange` draws the mask's reach like Recolor's ⌥ view (full colour inside, dimmed grey
+/// outside, hiding the mask's own adjustments so the underlying colours stay visible).
+#[test]
+fn mask_range_overlay_keeps_inside_colour_and_dims_outside() {
+    use lightcraft_develop::{ColorRangeTuning, DevelopSettings, LocalAdjustments, Mask, MaskComponent, MaskOp};
+    let (w, h) = (80usize, 40usize);
+    let red = [0.55f32, 0.06, 0.05];
+    let blue = [0.05f32, 0.10, 0.50];
+    let src = Rgb32f::from_fn(w, h, |x, _| if x < 40 { red } else { blue });
+    let info = crate::SourceInfo::default();
+    let sample = lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(red)).map(f64::from);
+    let mut s = DevelopSettings::default();
+    s.masks.push(Mask {
+        id: 3,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::ColorRange { samples: vec![sample], refine: 50.0, tuning: Some(ColorRangeTuning::default()) },
+        }],
+        adjust: LocalAdjustments { saturation: -100.0, ..Default::default() },
+        ..Default::default()
+    });
+    let req = crate::RenderRequest { overlay: crate::Overlay::MaskRange(3), ..crate::RenderRequest::fit(w, h) };
+    let img = crate::render(&src, &info, &s, &req).image;
+    let inside = img.data[20 * w + 15];
+    let outside = img.data[20 * w + 65];
+    assert!(inside[0] > inside[2] + 60, "red inside keeps its colour despite -100 sat: {inside:?}");
+    assert!(outside[0].abs_diff(outside[2]) <= 4, "blue outside is drained to grey: {outside:?}");
+    let (k, v) = crate::Overlay::MaskRange(3).to_parts();
+    assert_eq!(crate::Overlay::from_parts(k, v), crate::Overlay::MaskRange(3));
 }

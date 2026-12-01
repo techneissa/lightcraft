@@ -20,7 +20,7 @@
 use std::borrow::Cow;
 
 use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020};
-use lightcraft_color::transfer::srgb_to_linear;
+use lightcraft_color::transfer::{decode_srgb8, encode_srgb8, srgb_to_linear};
 use lightcraft_color::{REC2020, SRGB};
 use lightcraft_develop::DevelopSettings;
 use lightcraft_raster::{Plane, Rgba8};
@@ -46,6 +46,10 @@ pub enum Overlay {
     /// The evaluated alpha of mask `id` (a [`lightcraft_develop::Mask`] id), drawn as `view` in
     /// `color` at `opacity` (0..100; the colour views only).
     Mask { id: u16, view: MaskView, color: [u8; 3], opacity: u8 },
+    /// The evaluated alpha of mask `id` drawn in Recolor's range style (fork, issue #491: ⌥ over Color Range's
+    /// sliders): the photo dimmed and drained of colour outside the mask, in full colour inside, with an amber glow
+    /// on the fade between.
+    MaskRange(u16),
     /// The evaluated alpha of every visible mask that has components, drawn as one `view` in
     /// `color` at `opacity` (0..100; the colour views only) — every mask's region at once.
     AllMasks { view: MaskView, color: [u8; 3], opacity: u8 },
@@ -164,6 +168,7 @@ impl Overlay {
             Overlay::ColorSwapBefore(i) => (14, i as f64),
             Overlay::Spots(t) => (2, t as f64),
             Overlay::Mask { id, view, color, opacity } => (3, pack_mask(id, view, color, opacity) as f64),
+            Overlay::MaskRange(id) => (15, id as f64),
             Overlay::AllMasks { view, color, opacity } => (5, pack_mask(0, view, color, opacity) as f64),
             Overlay::HdrRange => (4, 0.0),
             Overlay::ClipShadows => (6, 0.0),
@@ -182,6 +187,7 @@ impl Overlay {
             1 => Overlay::PointColorRange(v as u8),
             13 => Overlay::ColorSwapRange(v as u8),
             14 => Overlay::ColorSwapBefore(v as u8),
+            15 if v.is_finite() && v >= 0.0 => Overlay::MaskRange(v.min(u16::MAX as f64) as u16),
             2 => Overlay::Spots(v.clamp(0.0, 100.0) as u8),
             3 if v.is_finite() && v >= 0.0 => unpack_mask(v as u64),
             4 => Overlay::HdrRange,
@@ -216,6 +222,7 @@ impl Overlay {
             Overlay::ColorSwapBefore(i) => 0x1200 + i as u64,
             Overlay::Spots(t) => 0x2000 + t as u64,
             Overlay::Mask { id, view, color, opacity } => 3 << 60 | pack_mask(id, view, color, opacity),
+            Overlay::MaskRange(id) => 0x1300_0000 + id as u64,
             Overlay::AllMasks { view, color, opacity } => 5 << 60 | pack_mask(0, view, color, opacity),
             Overlay::HdrRange => 0x4000,
             Overlay::ClipShadows => 0x5000,
@@ -265,6 +272,7 @@ impl Overlay {
                 | Overlay::ColorSwapRange(_)
                 | Overlay::ColorSwapBefore(_)
                 | Overlay::Mask { .. }
+                | Overlay::MaskRange(_)
                 | Overlay::ClipShadows
                 | Overlay::ClipHighlights
                 | Overlay::ClipWarnings
@@ -273,10 +281,10 @@ impl Overlay {
         )
     }
 
-    /// The mask an [`Overlay::Mask`] shows (if it exists in `s` and has components).
+    /// The mask an [`Overlay::Mask`] or [`Overlay::MaskRange`] shows (if it exists in `s` and has components).
     pub fn mask(self, s: &DevelopSettings) -> Option<&lightcraft_develop::Mask> {
         match self {
-            Overlay::Mask { id, .. } => s.masks.iter().find(|m| m.id == id as u32 && !m.components.is_empty()),
+            Overlay::Mask { id, .. } | Overlay::MaskRange(id) => s.masks.iter().find(|m| m.id == id as u32 && !m.components.is_empty()),
             _ => None,
         }
     }
@@ -285,10 +293,16 @@ impl Overlay {
 /// Settings changes an overlay needs before rendering (e.g. the visualized sample's adjustment
 /// is left out, so the range is shown on the colours it selects).
 pub fn adjust_settings(o: Overlay, s: &mut Cow<'_, DevelopSettings>) {
-    // (Recolor, fork issue #460: the entry draws its range, or is left out)
+    // (Recolor, fork issue #460: the entry draws its range, or is left out; Color Range ⌥ view, #491: show on unadjusted photo)
     match o {
         Overlay::ColorSwapRange(i) if s.color_swaps.len() > i as usize => s.to_mut().color_swaps[i as usize].view = true,
         Overlay::ColorSwapBefore(i) if s.color_swaps.len() > i as usize => s.to_mut().color_swaps[i as usize].on = false,
+        Overlay::MaskRange(id) if s.masks.iter().any(|m| m.id == id as u32) => {
+            if let Some(m) = s.to_mut().masks.iter_mut().find(|m| m.id == id as u32) {
+                m.adjust = lightcraft_develop::LocalAdjustments::default();
+                m.decontaminate = 0.0;
+            }
+        }
         _ => {}
     }
     if let Overlay::PointColorRange(i) = o
@@ -355,6 +369,11 @@ pub fn apply(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, plane: Option<&Plane>
         Overlay::Mask { view, color, opacity, .. } => {
             if let Some(a) = plane.filter(|a| (a.width, a.height) == (img.width, img.height)) {
                 mask_view(img, a, view, color, opacity);
+            }
+        }
+        Overlay::MaskRange(_) => {
+            if let Some(a) = plane.filter(|a| (a.width, a.height) == (img.width, img.height)) {
+                mask_range_view(img, a);
             }
         }
         Overlay::ClipShadows => clipping(img, false),
@@ -460,6 +479,24 @@ fn grayscale(img: &mut Rgba8) {
         for px in row.iter_mut() {
             let g = (0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32).round().clamp(0.0, 255.0) as u8;
             *px = [g, g, g, 255];
+        }
+    });
+}
+
+/// Draw mask alpha `a` over `img` in Recolor's range-view style ([`crate::color_match::range_view`]):
+/// dimmed and drained of colour outside, full colour inside, amber glow along the fade.
+fn mask_range_view(img: &mut Rgba8, a: &Plane) {
+    let to_2020 = SRGB.to_space(&REC2020).to_f32();
+    let to_srgb = REC2020.to_space(&SRGB).to_f32();
+    let accent = crate::recolor::srgb_to_oklab(crate::color_match::VIEW_AMBER);
+    let w = img.width;
+    for_rows(&mut img.data, w, |y, row| {
+        for (x, px) in row.iter_mut().enumerate() {
+            let lin = [decode_srgb8(px[0]), decode_srgb8(px[1]), decode_srgb8(px[2])];
+            let d = std::array::from_fn(|r| to_2020[r][0] * lin[0] + to_2020[r][1] * lin[1] + to_2020[r][2] * lin[2]);
+            let out = crate::color_match::range_view(d, a.data[y * w + x], accent);
+            let s: [f32; 3] = std::array::from_fn(|r| to_srgb[r][0] * out[0] + to_srgb[r][1] * out[1] + to_srgb[r][2] * out[2]);
+            *px = [encode_srgb8(s[0]), encode_srgb8(s[1]), encode_srgb8(s[2]), 255];
         }
     });
 }

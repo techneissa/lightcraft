@@ -198,11 +198,6 @@ fn recolor_chroma_ratio(c: f32, rc: f32) -> f32 {
     return r;
 }
 
-// Hue of OkLab `(a, b)`, 0 for a neutral one (as the CPU's `recolor::hue`).
-fn ok_hue(a: f32, b: f32) -> f32 {
-    return select(atan2(b, a), 0.0, a == 0.0 && b == 0.0);
-}
-
 // `lightcraft_pipeline::recolor::smooth` (smoothstep, also for e0 >= e1 where WGSL's is undefined).
 fn rc_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);

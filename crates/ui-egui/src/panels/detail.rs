@@ -1575,6 +1575,10 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings, frame: u64)
     if let Some(o) = crate::panels::clipping::alt_overlay(app) {
         return o;
     }
+    // Color Range mask ⌥ view (fork, issue #491): replaces the red overlay while ⌥ is over/dragging its sliders
+    if let Some(o) = crate::panels::masking::color_range_overlay(app, d, frame) {
+        return o;
+    }
     // The clipping overlay reads the loupe's pixels: the mask's red tint over them would show as
     // clipping, so while a side shows (a toggle, or the pointer on its histogram triangle) the loupe
     // renders the photo itself (outlines and pins stay).

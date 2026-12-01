@@ -356,6 +356,10 @@ pub struct UiState {
     /// The Recolor entry whose Before button is held down, not saved.
     #[serde(skip)]
     pub color_swap_before: Option<usize>,
+    /// The Color Range mask whose Range/width/Softness control the pointer is on (or dragging) while ⌥ is held, and
+    /// the frame it was set in (fork, issue #491); not saved.
+    #[serde(skip)]
+    pub mask_range_peek: Option<(u32, u64)>,
     /// Selected Point Color sample.
     pub point_color: usize,
     /// Point Color "Visualize range": the selected sample's range in colour, the rest grey.
@@ -619,6 +623,7 @@ impl Default for UiState {
             color_swap: 0,
             color_swap_peek: None,
             color_swap_before: None,
+            mask_range_peek: None,
             point_color: 0,
             point_color_visualize: false,
             hdr_visualize: false,
