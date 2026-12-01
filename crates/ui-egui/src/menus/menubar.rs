@@ -388,7 +388,7 @@ const SUBMENUS: &[(&str, &str, &[&str])] = &[
     // fork (merge of 2026-12-01): the fork's View items in submenus, so View fits a laptop screen
     ("View", "Map", &["view.map", "---", "*"]),
     ("View", "Clipping", &["view.clipping", "view.clippingShadows", "view.clippingHighlights"]),
-    ("Photo", "AI Tools", &["mask.updateAi", "photo.removeReflections", "dialog.learnEdits"]),
+    ("Photo", "AI Tools", &["mask.updateAi", "photo.removeReflections", "dialog.learnEdits", "---", "@AI Masks Run On"]),
     (
         "Photo",
         "Metadata",
@@ -939,6 +939,13 @@ pub(crate) fn expanded(app: &LightcraftApp, name: &str) -> Option<Vec<MenuNode>>
             } else {
                 devices.into_iter().map(|d| item("file.addFromDevice", json!({"path": d.path}), format!("{}…", d.name), None, true, None)).collect()
             }
+        }
+        // radio items: the engine SAM 3 tries first (Mac only: Core ML)
+        "AI Masks Run On" => {
+            use lightcraft_engine::segment::{Engine, Segmenter};
+            let shown: &[Engine] = if cfg!(target_os = "macos") && Segmenter::AVAILABLE { &Engine::ALL } else { &[] };
+            let chosen = app.session.sam3_engine();
+            shown.iter().map(|&e| item("segment.settings", json!({"engine": e.name()}), e.label(), None, true, Some(chosen == e))).collect()
         }
         "Metadata Preset" => {
             let sel = !app.session.selection.ids.is_empty() || has;

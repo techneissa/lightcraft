@@ -769,15 +769,20 @@ pub fn specs() -> Vec<CommandSpec> {
             "AI Mask Settings",
             [],
             None,
-            "{runOn?: auto | cpu} → {runOn} — where SAM 3 runs (Settings ▸ Performance ▸ AI masks): `auto` (the default) the GPU when there is one (Metal on macOS; elsewhere the parts LightCraft's wgpu kernels run, while GPU rendering is allowed, and the rest on the CPU: `segment.model.status` → `backend` says which), `cpu` all of it on the CPU on every platform (for a GPU that can't run it). Local inference only: a remote worker (`LIGHTCRAFT_SAM3_REMOTE`) runs on its Mac's Metal device either way. Kept with the app's settings; a loaded model moves at its next request",
+            "{runOn?: auto | cpu, engine?: coreml | graphicsCard} → {runOn, engine} — where SAM 3 runs (Settings ▸ Performance ▸ AI masks). `engine` (also Photo ▸ AI Tools ▸ AI Masks Run On) is the one tried first on a Mac: `coreml` (the default) Core ML when its conversion is installed, else the graphics card; `graphicsCard` candle on the graphics card, Core ML when that fails; choosing the engine the SAM 3 row of `models.runtime` rules out puts that row back to automatic. `runOn`: `auto` (the default) the GPU when there is one (Metal on macOS; elsewhere the parts LightCraft's wgpu kernels run, while GPU rendering is allowed, and the rest on the CPU: `segment.model.status` → `backend` says which), `cpu` all of it on the CPU on every platform (for a GPU that can't run it). Local inference only: a remote worker (`LIGHTCRAFT_SAM3_REMOTE`) runs on its Mac's Metal device either way. Kept with the app's settings; a loaded model moves at its next request",
             super::always,
             |s, p| {
                 let c = "segment.settings";
-                if let Some(v) = p.get("runOn") {
-                    let run_on = v.as_str().and_then(crate::segment::RunOn::parse).ok_or_else(|| bad(c, "`runOn` must be auto or cpu"))?;
+                // both are checked before either is kept
+                let run_on = p.get("runOn").map(|v| v.as_str().and_then(crate::segment::RunOn::parse).ok_or_else(|| bad(c, "`runOn` must be auto or cpu"))).transpose()?;
+                let engine = p.get("engine").map(|v| v.as_str().and_then(crate::segment::Engine::parse).ok_or_else(|| bad(c, "`engine` must be coreml or graphicsCard"))).transpose()?;
+                if let Some(run_on) = run_on {
                     s.segmenter.set_run_on(run_on).map_err(ai_err)?;
                 }
-                Ok(json!({"runOn": s.segmenter.run_on().name()}))
+                if let Some(engine) = engine {
+                    s.set_sam3_engine(engine).map_err(ai_err)?;
+                }
+                Ok(json!({"runOn": s.segmenter.run_on().name(), "engine": s.sam3_engine().name()}))
             }
         ),
         cmd!(

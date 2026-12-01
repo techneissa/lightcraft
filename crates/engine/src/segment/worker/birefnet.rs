@@ -291,6 +291,7 @@ mod tests {
             plain: None,
             detail: Vec::new(),
             runtime: lightcraft_coreml::Runtime::Automatic,
+            coreml_fallback: false,
             activity: None,
         };
         let mut stub = Stub { matte_saw_render: false };
@@ -323,6 +324,7 @@ mod tests {
             plain: None,
             detail: Vec::new(),
             runtime: lightcraft_coreml::Runtime::Automatic,
+            coreml_fallback: false,
             activity: None,
         };
         let side = 16;
