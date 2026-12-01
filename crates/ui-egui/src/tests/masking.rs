@@ -2617,3 +2617,46 @@ fn a_masks_lens_blur_block_picks_the_side_and_switches_off() {
     assert!(!h.app.ui.section_folded("maskLensBlur"));
     h.settle(SETTLE);
 }
+
+// Issue #482: dragging a mask's pin or handle, the grip drawn on every frame is at the pointer, not where it was the frame
+// before, and the whole drag is one undo step
+#[test]
+fn a_dragged_mask_grip_is_drawn_at_the_pointer_on_every_frame() {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.3, 0.4], "rx": 0.1, "ry": 0.1}));
+    // pins shown without the pointer over the photo
+    exec(&mut h, "view.toolOverlay", json!({"mode": "always"}));
+    h.settle(SETTLE);
+    let drawn = |h: &Headless, id: &str| h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| r.center());
+    for (kind, grip) in [("radial pin", "maskPin:1:0"), ("radial edge", "maskHandle:1:0:1"), ("linear end", "maskHandle:2:0:1")] {
+        if kind == "linear end" {
+            exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.2, 0.2], "end": [0.5, 0.7]}));
+            h.settle(SETTLE);
+        }
+        let before = develop(&h);
+        let from = drawn(&h, grip).unwrap_or_else(|| panic!("{kind}: {grip} is drawn"));
+        // (sideways only: a radius handle stays on its axis)
+        let events: Vec<_> = std::iter::once(json!({"kind": "down", "x": from.x, "y": from.y}))
+            .chain((1..=4).map(|i| json!({"kind": "drag", "x": from.x + 30.0 * i as f32, "y": from.y})))
+            .chain([json!({"kind": "up", "x": from.x + 120.0, "y": from.y})])
+            .collect();
+        let rx = h.send("ui.pointer", json!({"events": events, "screen": true})).expect("sent");
+        let (mut replied, mut moved) = (false, 0);
+        while !replied || !h.app.synthetic.is_empty() || !h.events.is_empty() {
+            h.step();
+            replied |= rx.try_recv().is_ok();
+            let (down, at) = h.view.ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+            if let Some(at) = at.filter(|at| down && at.x > from.x + 1.0) {
+                let q = drawn(&h, grip).expect("drawn during the drag");
+                assert!(q.distance(at) < 1.5, "{kind}: drawn at {q:?}, the pointer at {at:?}");
+                moved += 1;
+            }
+        }
+        assert!(moved >= 4, "{kind}: {moved} frames of the drag looked at");
+        h.step();
+        assert_ne!(develop(&h), before, "{kind}: the drag moved it");
+        exec(&mut h, "edit.undo", json!({}));
+        assert_eq!(develop(&h), before, "{kind}: one undo reverses the entire drag");
+        exec(&mut h, "edit.redo", json!({}));
+    }
+}

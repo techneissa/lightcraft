@@ -397,7 +397,18 @@ pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &eg
 /// The Masking tool on the photo: outlines and handles of the selected mask, a pin per mask
 /// component (click selects its mask, drag moves the component), and brush painting. The mask
 /// itself shows as a rendered overlay ([`view_overlay`]).
-pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
+pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d_before: &DevelopSettings) {
+    // a grip's drag moves its mask before anything is drawn, so the outline and handles are where the pointer is on this
+    // frame, not where it was on the last one (#482)
+    let gripping = !matches!(app.ui.tool.as_str(), "colorRange" | "object" | "brush");
+    let moved = gripping
+        .then(|| {
+            let grips = mask_grips(app, resp, map, d_before);
+            grip_gestures(app, ui, resp, map, d_before, &grips);
+            app.session.active().and_then(|id| app.session.develop_of(id))
+        })
+        .flatten();
+    let d = moved.as_deref().unwrap_or(d_before);
     let active = app.session.active_mask;
     let clip = app.canvas_rect.unwrap_or(map.rect);
     let mut painter = ui.painter_at(clip);
@@ -411,9 +422,9 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
         super::describe_area::note(app, photo, map);
     }
     // (mask, component, handle, screen position) of everything that can be grabbed
-    let mut grips: Vec<(u32, usize, u8, Pos2)> = Vec::new();
+    let grips = mask_grips(app, resp, map, d);
     // pins follow Show Pins and the Tool Overlay mode (Shift+H); Auto hides them while brushing
-    let (mode, live) = (app.ui.tool_overlay, pins_live(app, resp, map));
+    let mode = app.ui.tool_overlay;
     let mut pins = p.clone();
     if mode == ToolOverlay::Auto && matches!(app.gesture, Some(Gesture::Brush { .. })) {
         pins.set_invisible();
@@ -424,25 +435,18 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
         let sel = Some(m.id) == active;
         // (its coordinates on the photo, or an old mask's on the corrected frame)
         let map = &map.for_mask(m.on_photo);
-        // Ctrl+Shift+O (`mask_overlay_all`) shows every visible mask's region; outline each one
-        // too, not just the selected mask. Handles and the rotation grip stay on the selected
-        // mask so nothing else becomes draggable. The component check keeps this in step with the
-        // painted region (`view_overlay` at detail.rs:1354 only covers masks with components).
-        let show_outline = sel || (app.ui.mask_overlay_all && m.visible && !m.components.is_empty());
+        let show_outline = outlined(app, m, sel);
         for (ci, c) in m.components.iter().enumerate() {
             if show_outline {
                 // the selected part's handles are blue: the ones a drag takes
-                component_outline(ui, p, map, (m.id, ci, sel && app.session.active_part() == Some(ci)), &c.shape, sel, &mut grips);
+                component_outline(ui, p, map, (m.id, ci, sel && app.session.active_part() == Some(ci)), &c.shape, sel);
             }
-            if app.ui.mask_pins
-                && mode.shows(sel, live)
-                && let Some(at) = component_pin(&c.shape)
-            {
-                let q = map.screen(at);
-                drawn.push((q, sel));
-                register(ui, format!("maskPin:{}:{ci}", m.id), Rect::from_center_size(q, vec2(14.0, 14.0)));
-                grips.push((m.id, ci, 0, q));
-            }
+        }
+    }
+    for &(mid, ci, handle, q) in &grips {
+        if handle == 0 {
+            drawn.push((q, Some(mid) == active));
+            register(ui, format!("maskPin:{mid}:{ci}"), Rect::from_center_size(q, vec2(14.0, 14.0)));
         }
     }
     // (the pin a press would take: the nearest grip, when that is a pin)
@@ -477,22 +481,57 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     if app.ui.tool == "brush" {
         ui.data_mut(|m| m.insert_temp(egui::Id::unique("brush-over-pin"), over_pin));
         brush_tool(app, ui, resp, map, p, clip, d);
-        return;
     }
-    grip_gestures(app, ui, resp, map, d, &grips);
 }
 
-/// The outline of one mask component, and (on the selected mask) its grips, registered and
-/// collected into `grips`.
-fn component_outline(
-    ui: &egui::Ui,
-    p: &egui::Painter,
-    map: &CanvasMap,
-    at: (u32, usize, bool),
-    shape: &MaskShape,
-    sel: bool,
-    grips: &mut Vec<(u32, usize, u8, Pos2)>,
-) {
+/// Ctrl+Shift+O (`mask_overlay_all`) shows every visible mask's region; outline each one too, not just the selected mask.
+/// Handles and the rotation grip stay on the selected mask so nothing else becomes draggable. The component check keeps this
+/// in step with the painted region (`view_overlay` only covers masks with components).
+fn outlined(app: &LightcraftApp, m: &lightcraft_develop::Mask, sel: bool) -> bool {
+    sel || (app.ui.mask_overlay_all && m.visible && !m.components.is_empty())
+}
+
+/// (mask, component, handle, screen position) of everything on the photo that can be grabbed: the selected mask's handles
+/// and the pins shown.
+fn mask_grips(app: &LightcraftApp, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) -> Vec<(u32, usize, u8, Pos2)> {
+    let (mode, live) = (app.ui.tool_overlay, pins_live(app, resp, map));
+    let mut grips = Vec::new();
+    for m in &d.masks {
+        let sel = Some(m.id) == app.session.active_mask;
+        let map = &map.for_mask(m.on_photo);
+        for (ci, c) in m.components.iter().enumerate() {
+            if sel {
+                grips.extend(shape_handles(map, &c.shape).into_iter().map(|(h, q)| (m.id, ci, h, q)));
+            }
+            if app.ui.mask_pins
+                && mode.shows(sel, live)
+                && let Some(at) = component_pin(&c.shape)
+            {
+                grips.push((m.id, ci, 0, map.screen(at)));
+            }
+        }
+    }
+    grips
+}
+
+/// Where a shape's handles are on screen, as (handle, position): a radial gradient's right, bottom, left and top edges (1..4)
+/// and rotation (5), a linear gradient's start (1) and end (2).
+fn shape_handles(map: &CanvasMap, shape: &MaskShape) -> Vec<(u8, Pos2)> {
+    match shape {
+        MaskShape::Radial { center, rx, ry, angle, .. } => {
+            let l = frame_long_norm(map);
+            let (s, co) = angle.to_radians().sin_cos();
+            let at = |x: f64, y: f64| map.screen(Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1));
+            let edges = [0.0_f64, 90.0, 180.0, 270.0].into_iter().map(|a| at(rx * a.to_radians().cos(), ry * a.to_radians().sin()));
+            edges.chain([at(rx + 0.08, 0.0)]).enumerate().map(|(i, q)| (i as u8 + 1, q)).collect()
+        }
+        MaskShape::Linear { start, end } => vec![(1, map.screen(*start)), (2, map.screen(*end))],
+        _ => Vec::new(),
+    }
+}
+
+/// The outline of one mask component, and (on the selected mask) its handles ([`shape_handles`]), drawn and registered.
+fn component_outline(ui: &egui::Ui, p: &egui::Painter, map: &CanvasMap, at: (u32, usize, bool), shape: &MaskShape, sel: bool) {
     let (mask, ci, picked) = at;
     let handle = if picked { Color32::from_rgb(1, 101, 221) } else { Color32::WHITE };
     let stroke_a: u8 = if sel { 230 } else { 170 };
@@ -510,29 +549,19 @@ fn component_outline(
             p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, Color32::from_white_alpha(stroke_a))));
 
             if sel {
-                let l = frame_long_norm(map);
-                for (i, a_deg) in [0.0_f64, 90.0_f64, 180.0_f64, 270.0_f64].into_iter().enumerate() {
-                    let a_local = a_deg.to_radians();
-                    let (s, co) = angle.to_radians().sin_cos();
-                    let (x, y) = (rx * a_local.cos(), ry * a_local.sin());
-                    let q = map.screen(Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1));
-                    p.circle_stroke(q, 5.0, Stroke::new(1.5, handle));
-                    register(ui, format!("maskHandle:{}:{ci}:{}", mask, i + 1), Rect::from_center_size(q, vec2(14.0, 14.0)));
-                    grips.push((mask, ci, i as u8 + 1, q));
+                let handles = shape_handles(map, shape);
+                for &(h, q) in &handles {
+                    if h == 5
+                        && let Some(&(_, right)) = handles.first()
+                    {
+                        p.line_segment([right, q], Stroke::new(1.0, Color32::from_white_alpha(200)));
+                    }
+                    p.circle_stroke(q, if h == 5 { 4.0 } else { 5.0 }, Stroke::new(1.5, handle));
+                    register(ui, format!("maskHandle:{mask}:{ci}:{h}"), Rect::from_center_size(q, vec2(14.0, 14.0)));
                 }
-
-                let (s, co) = angle.to_radians().sin_cos();
-                let rot_r = rx + 0.08;
-                let rot_q = map.screen(Point::new(center.x + (rot_r * co) * l.0, center.y + (rot_r * s) * l.1));
-                let h1_q = map.screen(Point::new(center.x + (rx * co) * l.0, center.y + (rx * s) * l.1));
-                p.line_segment([h1_q, rot_q], Stroke::new(1.0, Color32::from_white_alpha(200)));
-                p.circle_stroke(rot_q, 4.0, Stroke::new(1.5, handle));
-                register(ui, format!("maskHandle:{}:{ci}:5", mask), Rect::from_center_size(rot_q, vec2(14.0, 14.0)));
-                grips.push((mask, ci, 5, rot_q));
             }
         }
         MaskShape::Linear { start, end } => {
-            let (a, b) = (map.screen(*start), map.screen(*end));
             let (a1, a2): (u8, u8) = if sel { (230, 110) } else { (170, 80) };
             for (at, alpha) in [(*start, a1), (*end, a2)] {
                 for run in linear_guide(map, *start, *end, at) {
@@ -540,10 +569,10 @@ fn component_outline(
                 }
             }
             if sel {
-                for (i, q) in [a, b].iter().enumerate() {
-                    p.circle_stroke(*q, 5.0, Stroke::new(1.5, handle));
-                    register(ui, format!("maskHandle:{}:{ci}:{i}", mask), Rect::from_center_size(*q, vec2(14.0, 14.0)));
-                    grips.push((mask, ci, i as u8 + 1, *q));
+                for (h, q) in shape_handles(map, shape) {
+                    p.circle_stroke(q, 5.0, Stroke::new(1.5, handle));
+                    // (a linear gradient's automation ids count from 0: start, end)
+                    register(ui, format!("maskHandle:{mask}:{ci}:{}", h.saturating_sub(1)), Rect::from_center_size(q, vec2(14.0, 14.0)));
                 }
             }
         }
@@ -1018,7 +1047,12 @@ fn grip_gestures(
         let dn = Point::new(n.x - n0.x, n.y - n0.y);
         let alt = ui.input(|i| i.modifiers.alt);
         let new_shape = moved_shape(&original_shape, handle, dn, n, map, alt);
-        let _ = app.run("mask.update", json!({"id": mask, "component": comp, "shape": new_shape}));
+        // (a pointer held still renders nothing again)
+        if current_shape(app, mask, comp).is_some_and(|now| now != new_shape) {
+            let _ = app.run("mask.update", json!({"id": mask, "component": comp, "shape": new_shape}));
+            // the renders of this frame were asked for before the pointer moved the mask
+            ui.ctx().request_repaint();
+        }
     }
     if resp.drag_stopped() && matches!(app.gesture, Some(Gesture::MaskHandle { .. })) {
         app.gesture = None;

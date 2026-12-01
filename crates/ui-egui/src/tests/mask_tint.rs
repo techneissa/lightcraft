@@ -313,3 +313,27 @@ fn the_planes_are_asked_for_once_the_photos_render_is_in() {
     let (photo, k) = main_tex(&h);
     assert!(h.app.renderer.tints.drawn(Slot::Main, photo, k), "and the tint is drawn");
 }
+
+// Issue #482: while a mask is dragged without a pause, its tint follows: planes come during the drag, not only once the
+// pointer rests (every frame asks for a new render, so "after the render is in" never came)
+#[test]
+fn the_tint_follows_a_mask_drag_that_never_pauses() {
+    let mut h = masking();
+    let radial = h.app.session.develop_of(h.app.session.active().expect("a photo")).expect("settings").masks[0].id;
+    let r = h.request("engine.execute", json!({"command": "mask.select", "params": {"id": radial}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(h.settle(crate::headless::HANG));
+    // (renders finish on the next frame, so a frame always has the newest shape's render on its way)
+    let open = std::rc::Rc::new(std::cell::Cell::new(true));
+    h.app.renderer.set_offload(Box::new(crate::headless::RenderGate::new(open)));
+    let events: Vec<_> = std::iter::once(json!({"kind": "down", "x": 0.4, "y": 0.5}))
+        .chain((1..=20).map(|i| json!({"kind": "drag", "x": 0.4 + 0.02 * f64::from(i), "y": 0.5})))
+        .collect();
+    let delivered = h.app.renderer.tints.delivered;
+    // (no release: the pointer is still moving in the last frame)
+    let r = h.request("ui.pointer", json!({"events": events}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(h.app.renderer.tints.delivered >= delivered + 3, "{} plane(s) in 20 moves", h.app.renderer.tints.delivered - delivered);
+    let r = h.request("ui.pointer", json!({"events": [{"kind": "up", "x": 0.8, "y": 0.5}]}), T);
+    assert_eq!(r["ok"], true, "{r}");
+}
