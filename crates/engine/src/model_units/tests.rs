@@ -147,8 +147,8 @@ fn automatic_takes_the_cpu_alone_unless_it_is_much_slower() {
     assert_eq!(chosen(&slow, true).map(|c| c.0), Some(Unit::CoreMlGpu));
 }
 
-/// #402: a measurement made before the CPU alone became the reference goes on from there: only the new reference
-/// loads, not the options already measured (the Neural Engine ones went over the load cap and took minutes).
+/// #402: a measurement made before the CPU alone became the reference goes on from there, once the app is idle: only
+/// the new reference loads, not the options already measured (the Neural Engine ones went over the load cap).
 #[test]
 fn a_new_reference_is_measured_alone() {
     let cap = LOAD_CAP.as_millis() as u64;
@@ -163,6 +163,14 @@ fn a_new_reference_is_measured_alone() {
             fake(Unit::CandleGpu, 10, 6_000, &REF),
         ],
     );
+    // (timed on the CPU, it waits until the app is idle, like the Neural Engine; Automatic loads on it meanwhile)
+    let busy = Rules { neural_now: Arc::new(|| false), ..rules() };
+    let (end, waiting, _) = measure_with(&probe, &clock, &busy, old.clone());
+    assert_eq!(end, End::Later);
+    assert!(probe.loaded().is_empty());
+    let record = super::Record { key: "k".into(), options: waiting, complete: false };
+    assert_eq!(order(Some(&record), "k", Unit::CoreMlCpu, true)[0], Unit::CoreMlCpu);
+    assert_eq!(order(Some(&record), "k", Unit::CoreMlCpu, false)[0], Unit::CoreMlGpu);
     let (end, saved, complete) = measure_with(&probe, &clock, &rules(), old);
     assert_eq!((end, complete), (End::Complete, true));
     assert_eq!(probe.loaded(), [Unit::CoreMlCpu]);

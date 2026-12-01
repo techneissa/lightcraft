@@ -50,8 +50,9 @@ pub const LARGE_PACKAGE: u64 = 150 << 20;
 /// How long the app must have been idle (parsing ahead at full pace) before a large model's Neural Engine options load.
 pub const IDLE_FOR: Duration = Duration::from_secs(60);
 /// With Automatic, Core ML on the CPU alone is used unless it measured more than this many times slower than the
-/// fastest option (BiRefNet on a test Mac: about 1.2 s against 0.7 s on the GPU, `fork/coreml.md`).
-pub const LOW_MEMORY_SLOWER: f64 = 2.0;
+/// fastest option. BiRefNet on a test Mac: 1.23 s against 0.65 s on the GPU (1.9×); 2.5 leaves room for a
+/// measurement's noise, so the choice does not flip from one measurement to the next (`fork/coreml.md`).
+pub const LOW_MEMORY_SLOWER: f64 = 2.5;
 
 /// Where a model can run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -194,7 +195,7 @@ pub fn chosen(options: &[Timing], low_memory: bool) -> Option<(Unit, f64)> {
 
 /// The options a load tries, in turn: when `record` was measured for `key` (wholly or in part), its options that
 /// matched the reference, fastest first (with `low_memory`, Core ML on the CPU alone first when close enough,
-/// [`chosen`]); then `default` (the model's unit of old, how it loaded before any
+/// [`chosen`], or when it is `default` and not measured yet); then `default` (the model's unit of old, how it loaded before any
 /// measurement); then candle on the GPU, then candle on the CPU, always last. A Core ML option that hit the load cap is
 /// never tried, `default` included; one that failed or missed the reference comes only as `default`.
 pub fn order(record: Option<&Record>, key: &str, default: Unit, low_memory: bool) -> Vec<Unit> {
@@ -202,6 +203,11 @@ pub fn order(record: Option<&Record>, key: &str, default: Unit, low_memory: bool
     let ok = record.map(|r| ranked(&r.options, low_memory)).unwrap_or_default();
     let capped = |u: Unit| record.is_some_and(|r| r.options.iter().any(|t| t.outcome == Outcome::LoadCap && t.unit() == Some(u)));
     let mut out: Vec<Unit> = ok.into_iter().map(|(u, _)| u).filter(|&u| u != Unit::CandleCpu).collect();
+    // (with `low_memory`, a unit of old on the CPU alone not measured yet goes first, as before any measurement: it
+    // is measured only when the app is idle, issue #402)
+    if low_memory && default == Unit::CoreMlCpu && !record.is_some_and(|r| r.options.iter().any(|t| t.unit() == Some(default))) {
+        out.insert(0, default);
+    }
     for u in [default, Unit::CandleGpu, Unit::CandleCpu] {
         if !out.contains(&u) && !(u == default && capped(u)) {
             out.push(u);
