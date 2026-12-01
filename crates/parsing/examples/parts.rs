@@ -27,7 +27,6 @@ fn part_colour(p: Part) -> [u8; 3] {
         Part::Neck => [220, 145, 110],
         Part::Arms => [210, 130, 95],
         Part::Legs => [185, 105, 80],
-        Part::Forehead => [255, 210, 170],
         Part::Hair => [120, 60, 20],
         Part::Eyebrows => [60, 30, 10],
         Part::EyeWhites => [255, 255, 255],

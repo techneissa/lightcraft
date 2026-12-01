@@ -14,7 +14,6 @@ pub enum Pick {
     Arms,
     Legs,
     Hair,
-    Forehead,
     Eyebrows,
     EyeWhites,
     Iris,
@@ -33,7 +32,7 @@ pub enum Pick {
 }
 
 impl Pick {
-    pub const ALL: [Pick; 22] = [
+    pub const ALL: [Pick; 21] = [
         Pick::EntirePerson,
         Pick::EntireFace,
         Pick::FacialSkin,
@@ -42,7 +41,6 @@ impl Pick {
         Pick::Arms,
         Pick::Legs,
         Pick::Hair,
-        Pick::Forehead,
         Pick::Eyebrows,
         Pick::EyeWhites,
         Pick::Iris,
@@ -69,7 +67,6 @@ impl Pick {
             Pick::Arms => "arms",
             Pick::Legs => "legs",
             Pick::Hair => "hair",
-            Pick::Forehead => "forehead",
             Pick::Eyebrows => "eyebrows",
             Pick::EyeWhites => "eyeWhites",
             Pick::Iris => "iris",
@@ -97,7 +94,6 @@ impl Pick {
             Pick::Arms => "Arms",
             Pick::Legs => "Legs",
             Pick::Hair => "Hair",
-            Pick::Forehead => "Forehead",
             Pick::Eyebrows => "Eyebrows",
             Pick::EyeWhites => "Eyes (Whites)",
             Pick::Iris => "Iris",
@@ -129,7 +125,6 @@ impl Pick {
             Pick::Arms => &[Part::Arms],
             Pick::Legs => &[Part::Legs],
             Pick::Hair => &[Part::Hair],
-            Pick::Forehead => &[Part::Forehead],
             Pick::Eyebrows => &[Part::Eyebrows],
             Pick::EyeWhites => &[Part::EyeWhites],
             Pick::Iris => &[Part::Iris],

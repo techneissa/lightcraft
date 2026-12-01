@@ -228,15 +228,7 @@ pub fn parse_batch(net: &FaceNet, model: FaceModel, img: &RgbImage, crops: &[Cro
 }
 
 /// Turn one face's grouped probabilities into planes over the photo (axis-aligned, clamped to the photo).
-fn planes(
-    img: &RgbImage,
-    crop: &Crop,
-    groups: &[Vec<f32>],
-    mesh: &MeshEyes,
-    landmarks: &[Landmark],
-    scene: &Scene,
-    person: usize,
-) -> Vec<(Part, Plane)> {
+fn planes(img: &RgbImage, crop: &Crop, groups: &[Vec<f32>], mesh: &MeshEyes, scene: &Scene, person: usize) -> Vec<(Part, Plane)> {
     let keep = |x: f32, y: f32| (scene.claims)(person, x, y);
     let (iw, ih) = (img.width as f32, img.height as f32);
     let (bx0, by0, bx1, by1) = crop.photo_bounds();
@@ -313,27 +305,21 @@ fn planes(
     let face_hat = at(G::Hat);
     let hat: Vec<f32> = face_hat.iter().zip(&photo).map(|(h, &(x, y))| h * smoothstep(0.15, 0.4, (scene.body_hat)(x / iw, y / ih))).collect();
     let hair: Vec<f32> = at(G::Hair).iter().zip(face_hat.iter().zip(&hat)).map(|(r, (f, h))| (r + f - h).min(1.0)).collect();
-    let brows = at(G::Brows);
-    let forehead = crate::forehead::from_face_grid(landmarks, iw, ih, &photo, &skin, &hair, &brows);
     let plane = |data: Vec<f32>| Plane { rect, width: pw, height: ph, data, split: false };
-    let mut out = vec![
+    vec![
         (Part::EntirePerson, plane(at(G::Person))),
         (Part::FacialSkin, plane(skin)),
         (Part::BodySkin, plane(neck.clone())),
         (Part::Neck, plane(neck)),
         (Part::Hair, plane(hair)),
-        (Part::Eyebrows, plane(brows)),
+        (Part::Eyebrows, plane(at(G::Brows))),
         (Part::EyeWhites, plane(whites)),
         (Part::Iris, plane(iris_p)),
         (Part::Lips, plane(at(G::Lips))),
         (Part::Teeth, plane(teeth)),
         (Part::Hat, plane(hat)),
         (Part::Others, plane(at(G::Others))),
-    ];
-    if let Some(fh) = forehead {
-        out.push((Part::Forehead, plane(fh)));
-    }
-    out
+    ]
 }
 
 /// The face models of a set, each candle or Core ML: the parser (crops in, [`Groups`] out) and the mesh.
@@ -368,9 +354,8 @@ pub fn run(nets: &Nets, img: &RgbImage, jobs: &[Job], batch: usize, scene: &Scen
         for (((job, pc), mc), (g, m)) in chunk.iter().zip(&parse_crops).zip(&mesh_crops).zip(groups.iter().zip(&meshes)) {
             let eyes = MeshEyes::from_mesh(m, mc);
             let p = job.person;
-            let landmarks = landmarks_of(m, mc, img);
-            let planes = planes(img, pc, g, &eyes, &landmarks, scene, p);
-            out.push(FaceOut { person: p, planes, landmarks, landmark_score: m.presence });
+            let planes = planes(img, pc, g, &eyes, scene, p);
+            out.push(FaceOut { person: p, planes, landmarks: landmarks_of(m, mc, img), landmark_score: m.presence });
         }
         crate::profile::mark("face planes");
     }
@@ -412,7 +397,7 @@ mod tests {
             }
         }
         let scene = Scene { claims: &|_, _, _| true, body_hat: &|_, _| 0.0 };
-        let got: std::collections::BTreeMap<Part, Plane> = planes(&img, &crop, &groups, &MeshEyes::default(), &[], &scene, 0).into_iter().collect();
+        let got: std::collections::BTreeMap<Part, Plane> = planes(&img, &crop, &groups, &MeshEyes::default(), &scene, 0).into_iter().collect();
         assert!(got[&Part::Neck].sample(0.5, 0.75) > 0.9, "neck half is selected");
         assert!(got[&Part::Neck].sample(0.5, 0.25) < 0.05, "facial skin half is not neck");
         assert!(got[&Part::BodySkin].sample(0.5, 0.75) > 0.9, "BodySkin still includes neck");

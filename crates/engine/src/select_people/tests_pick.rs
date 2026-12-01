@@ -261,16 +261,16 @@ fn what_is_refused() {
 }
 
 #[test]
-fn pick_accepts_neck_arms_legs_and_forehead() {
+fn pick_accepts_neck_arms_and_legs() {
     let (mut s, dir) = session("pick-new-parts");
-    for id in ["neck", "arms", "legs", "forehead"] {
+    for id in ["neck", "arms", "legs"] {
         let r = pick(&mut s, &[id], json!(0), "part");
         assert!(mask_id(&r) > 0, "{id}: {r}");
     }
     // ⌘-click combines new parts onto the active mask
-    let r = pick(&mut s, &["forehead", "neck"], json!(null), "add");
+    let r = pick(&mut s, &["legs", "neck"], json!(null), "add");
     assert!(mask_id(&r) > 0, "{r}");
     let m = masks(&s).into_iter().find(|m| Some(m.id) == s.active_mask).unwrap();
-    assert!(matches!(&m.components[0].shape, lightcraft_develop::MaskShape::People { parts, .. } if parts == &["neck", "forehead"]));
+    assert!(matches!(&m.components[0].shape, lightcraft_develop::MaskShape::People { parts, .. } if parts == &["neck", "legs"]));
     let _ = std::fs::remove_dir_all(dir);
 }
