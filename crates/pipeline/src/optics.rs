@@ -351,6 +351,78 @@ impl Warp {
             None
         }
     }
+
+    /// Outward bounds `[min_x, min_y, max_x, max_y]` (in oriented-source pixels) of every source
+    /// position sampled by output `0..w × 0..h` through `o2t` (all colour planes when
+    /// [`per_channel`](Self::per_channel), plus any [`reshape`](Self::reshape) face patches it
+    /// touches). `None` when a block cannot be bounded (e.g. a perspective horizon in view), so
+    /// callers fall back to the whole source.
+    pub fn source_bounds(&self, o2t: &Affine, w: usize, h: usize) -> Option<[f64; 4]> {
+        if w == 0 || h == 0 {
+            return Some([0.0; 4]);
+        }
+        const STEP: usize = 64;
+        let (lo, hx, hy) = self.edges();
+        let per_channel = self.per_channel();
+        let (mut min_x, mut min_y, mut max_x, mut max_y) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        let mut found = false;
+        for y0 in (0..h).step_by(STEP) {
+            let y1 = (y0 + STEP).min(h);
+            let py = Interval::new(y0 as f64 + 0.5, (y1 - 1) as f64 + 0.5);
+            for x0 in (0..w).step_by(STEP) {
+                let x1 = (x0 + STEP).min(w);
+                let px = Interval::new(x0 as f64 + 0.5, (x1 - 1) as f64 + 0.5);
+                let ((cx, cy), (gx, gy)) = self.framing(o2t, px, py);
+                if !gx.is_decided() || !gy.is_decided() {
+                    return None;
+                }
+                if gx.hi() < lo || gy.hi() < lo || gx.lo() > hx || gy.lo() > hy {
+                    continue;
+                }
+                found = true;
+                min_x = min_x.min(gx.lo());
+                min_y = min_y.min(gy.lo());
+                max_x = max_x.max(gx.hi());
+                max_y = max_y.max(gy.hi());
+                if per_channel {
+                    for ch in [0usize, 2] {
+                        let (sx, sy) = self.corrected_to_source_real(cx, cy, ch);
+                        if !sx.is_decided() || !sy.is_decided() {
+                            return None;
+                        }
+                        min_x = min_x.min(sx.lo());
+                        min_y = min_y.min(sy.lo());
+                        max_x = max_x.max(sx.hi());
+                        max_y = max_y.max(sy.hi());
+                    }
+                }
+            }
+        }
+        if !found {
+            return Some([0.0; 4]);
+        }
+        if let Some(field) = &self.reshape {
+            // Each face patch is a bijection inside its area and leaves points outside in place:
+            // union every patch box the bounds intersect (iterated for chained patches).
+            let areas: Vec<[f64; 4]> = field.areas().into_iter().map(|a| [a[0] * self.w, a[1] * self.h, a[2] * self.w, a[3] * self.h]).collect();
+            for _ in 0..areas.len() {
+                let mut grew = false;
+                for &[ax0, ay0, ax1, ay1] in &areas {
+                    if ax0 <= max_x && ax1 >= min_x && ay0 <= max_y && ay1 >= min_y {
+                        let (nx0, ny0, nx1, ny1) = (min_x.min(ax0), min_y.min(ay0), max_x.max(ax1), max_y.max(ay1));
+                        if (nx0, ny0, nx1, ny1) != (min_x, min_y, max_x, max_y) {
+                            (min_x, min_y, max_x, max_y) = (nx0, ny0, nx1, ny1);
+                            grew = true;
+                        }
+                    }
+                }
+                if !grew {
+                    break;
+                }
+            }
+        }
+        Some([min_x, min_y, max_x, max_y])
+    }
 }
 
 /// DNG `WarpRectilinear` source position for corrected position `p` (px) and plane `ch`.

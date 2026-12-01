@@ -1520,32 +1520,96 @@ fn a_window_does_not_keep_the_whole_source_on_the_device() {
     assert!(lightcraft_gpu::stage_bytes(&stages) < 100 << 20);
 }
 
-/// …but the source is uploaded once for every window of every view of the photo, not once per
-/// window: panning at 1:1, and the Before and After windows, share one device copy of it, which
-/// goes when the app idles (`trim_pool(0)`).
+/// Issue #410: a zoom window uploads only the rectangle of the original it reads (plus taps), not
+/// the whole photo. Two views covering the same area share one upload, panning replaces the cut
+/// instead of growing it, the view's `GpuStages` keeps only the current window's entry (not
+/// earlier pans), and an idle app (`trim_pool(0)`) gives the shared cut back.
 #[test]
-fn windows_of_a_big_photo_share_one_uploaded_source() {
+fn a_zoom_window_uploads_only_its_source_cut_and_shares_it() {
     let _lock = BIG_SOURCE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     if !gpu() {
         return;
     }
     use lightcraft_pipeline::PixelWindow;
     let src = scene(1, BIG, BIG);
+    let whole_bytes = BIG * BIG * 12;
     let info = SourceInfo { raw: true, ..Default::default() };
     let s = DevelopSettings::default();
     let (after, before) = (StageCache::default(), StageCache::default());
-    let at = |x: usize| RenderRequest { window: Some(PixelWindow { x, y: 1500, w: 640, h: 480 }), ..RenderRequest::fit(BIG, BIG) };
+    let at = |x: usize, w: usize, h: usize| RenderRequest { window: Some(PixelWindow { x, y: 1500, w, h }), ..RenderRequest::fit(BIG, BIG) };
     let start = lightcraft_gpu::source_uploads();
-    for (cache, x) in [(&after, 1000), (&after, 1256), (&after, 1512), (&before, 1512), (&before, 1768)] {
-        lightcraft_gpu::render(&src, &info, &s, &at(x), Some(cache)).expect("gpu render");
+    // After and Before on the same window (and a smaller sub-window inside it) share one upload
+    lightcraft_gpu::render(&src, &info, &s, &at(1000, 640, 480), Some(&after)).expect("gpu render");
+    let cut_bytes = lightcraft_gpu::shared_source_bytes();
+    assert!(cut_bytes > 0 && cut_bytes < whole_bytes / 4, "cut is {cut_bytes} B vs whole {whole_bytes} B");
+    lightcraft_gpu::render(&src, &info, &s, &at(1000, 640, 480), Some(&before)).expect("gpu render");
+    lightcraft_gpu::render(&src, &info, &s, &at(1100, 320, 240), Some(&before)).expect("gpu render");
+    assert_eq!(lightcraft_gpu::source_uploads() - start, 1, "one upload for the same or smaller window across two views");
+    // Panning outside replaces the cut (still window-sized) and keeps only one windowed stage entry
+    let stages_after_first = lightcraft_gpu::stage_bytes(&after);
+    for x in [1600, 2200] {
+        lightcraft_gpu::render(&src, &info, &s, &at(x, 640, 480), Some(&after)).expect("gpu render");
+        assert!(lightcraft_gpu::shared_source_bytes() < whole_bytes / 4, "pan cut stays small");
     }
-    assert_eq!(lightcraft_gpu::source_uploads() - start, 1, "one upload for five windows of two views");
-    assert!(lightcraft_gpu::shared_source_bytes() >= BIG * BIG * 12, "{}", lightcraft_gpu::shared_source_bytes());
-    assert!(lightcraft_gpu::stage_bytes(&after) < 100 << 20, "and it is not in the views' stages");
+    let after_gpu = after.peek_extension::<lightcraft_gpu::GpuStages>().expect("gpu stages");
+    assert_eq!(after_gpu.len(), 1, "panning keeps only the current zoom window in GpuStages");
+    assert!(lightcraft_gpu::stage_bytes(&after) <= stages_after_first * 3 / 2, "stage bytes stay bounded to one window");
     lightcraft_gpu::trim_pool(0);
     assert_eq!(lightcraft_gpu::shared_source_bytes(), 0, "an idle app gives it back");
-    lightcraft_gpu::render(&src, &info, &s, &at(1000), Some(&after)).expect("gpu render");
-    assert_eq!(lightcraft_gpu::source_uploads() - start, 2);
+    let before_reupload = lightcraft_gpu::source_uploads();
+    lightcraft_gpu::render(&src, &info, &s, &at(1000, 640, 480), Some(&after)).expect("gpu render");
+    assert_eq!(lightcraft_gpu::source_uploads() - before_reupload, 1);
+}
+
+/// Issue #410: window renders uploaded as source cuts equal the whole frame cut to the window,
+/// with lens warp, lateral CA, perspective, user rotation, flip, crop + straighten, and both
+/// 1:1 and prefiltered (downscaled) zoom levels.
+#[test]
+fn a_zoomed_window_matches_the_whole_frame_with_warp_rotation_and_crop() {
+    if !gpu() {
+        return;
+    }
+    use lightcraft_develop::{EmbeddedLens, EmbeddedWarp};
+    use lightcraft_geom::{CropGeometry, Orientation, Point, Rect};
+    use lightcraft_pipeline::PixelWindow;
+    let src = scene(1, 1400, 960);
+    let lens = EmbeddedLens {
+        warp: Some(EmbeddedWarp {
+            planes: [[1.0, -0.04, 0.015, 0.0, 0.001, -0.002], [1.0, -0.035, 0.012, 0.0, 0.001, -0.002], [1.0, -0.03, 0.01, 0.0, 0.001, -0.002]],
+            center: Point::new(0.51, 0.49),
+            radius: 0.6,
+        }),
+        ..Default::default()
+    };
+    let info = SourceInfo { raw: true, lens: Some(lens), ..Default::default() };
+    let mut s = DevelopSettings { orientation: Orientation::Rotate90, ..Default::default() };
+    s.crop.flip_h = true;
+    s.crop.geometry = CropGeometry { rect: Rect::new(0.08, 0.1, 0.92, 0.9), angle: 4.5 };
+    s.optics.lens_profile = true;
+    s.optics.distortion = -35.0;
+    s.optics.ca_red = 50.0;
+    s.optics.ca_blue = -40.0;
+    s.geometry.horizontal = 15.0;
+    s.geometry.vertical = -10.0;
+    // Turn off spatial stages whose border reaches outside a small window so geometry equality is exact.
+    s.detail.nr_color = 0.0;
+    s.detail.sharpen_amount = 0.0;
+    // Both 1:1 (no prefilter) and ~50 % zoom (prefilter active: cut through resize_with taps)
+    for (name, long) in [("1:1", 1200usize), ("prefiltered 50%", 540usize)] {
+        let whole_req = RenderRequest::fit(long, long);
+        let whole = lightcraft_gpu::render(&src, &info, &s, &whole_req, None).expect("whole").image;
+        let (fw, fh) = (whole.width, whole.height);
+        for (tag, win) in [
+            ("centre", PixelWindow { x: fw / 4, y: fh / 4, w: fw / 3, h: fh / 3 }),
+            ("corner", PixelWindow { x: fw - fw / 3, y: fh - fh / 3, w: fw / 3, h: fh / 3 }),
+        ] {
+            let win_req = RenderRequest { window: Some(win), ..whole_req };
+            let part = lightcraft_gpu::render(&src, &info, &s, &win_req, None).expect("window").image;
+            let crop = whole.crop(win.x, win.y, win.w, win.h);
+            let (_, max, _) = diff(&part, &crop);
+            assert!(max <= 1, "{name} {tag}: window differs from whole frame by {max} levels");
+        }
+    }
 }
 
 /// Raw decoding keeps negative channels (near-black sensor noise through a saturating camera matrix, a NIKON D780
