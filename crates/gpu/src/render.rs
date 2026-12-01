@@ -1711,8 +1711,8 @@ pub(crate) fn draw_spot(cx: &mut Cx<'_>, img: &Buf, plan: &Plan<'_>, spot: &ligh
         let method = spots::HealMethod::of(&plan.settings);
         if method == spots::HealMethod::Pinned {
             // process V14's heal (a membrane solve per spot) has no kernel yet: the spot runs on the CPU between the
-            // device stages, on the image as the earlier spots left it, and is written back in place
-            lightcraft_pipeline::spots_keep::note_spot();
+            // device stages, on the image as the earlier spots left it, and is written back in place (`spots::apply`
+            // counts it as drawn)
             let mut host = cx.read_rgb(img, w, h);
             spots::apply(&mut host, std::slice::from_ref(spot), &plan.frame, plan.px_per_long, method);
             let drawn = cx.gpu.upload(rgb_words(&host));
