@@ -155,3 +155,22 @@ fn mask_range_overlay_keeps_inside_colour_and_dims_outside() {
     let (k, v) = crate::Overlay::MaskRange(3).to_parts();
     assert_eq!(crate::Overlay::from_parts(k, v), crate::Overlay::MaskRange(3));
 }
+
+/// #491 audit: the shared matcher measures saturation on the scene colour, as the legacy matcher does (#279), so the
+/// lit side of a red surface, 3 EV above the sample and past 1.0, stays in the mask (after the selection tone map it
+/// reads far less saturated: 0.47 before the fix).
+#[test]
+fn shared_matcher_keeps_a_lit_side_above_one() {
+    use lightcraft_develop::ColorRangeTuning;
+    let (w, h) = (40usize, 20usize);
+    let red = [0.55f32, 0.06, 0.05];
+    let lit = red.map(|v| v * 8.0);
+    let img = Rgb32f::from_fn(w, h, |x, _| if x < 20 { red } else { lit });
+    let f = Frame::new(w, h, &Default::default(), true);
+    let sample = lightcraft_color::perceptual::oklab_from_2020(tonemap_for_select(red)).map(f64::from);
+    let shape = MaskShape::ColorRange { samples: vec![sample], refine: 50.0, tuning: Some(ColorRangeTuning::default()) };
+    // (no edge smoothing: `log_l` not the output's size)
+    let a = shape_alpha(&shape, &f, w, h, &img, &Plane::new(0, 0), 0.0, None);
+    assert!(a.get(10, 10) > 0.95, "the sampled red: {}", a.get(10, 10));
+    assert!(a.get(30, 10) > 0.95, "its lit side above 1.0: {}", a.get(30, 10));
+}

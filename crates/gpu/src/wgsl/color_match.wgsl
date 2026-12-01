@@ -15,12 +15,29 @@ fn match_member(
     wl: f32,
     edge: f32,
 ) -> vec2<f32> {
+    return match_member_sat(lab, length(lab.yz) / max(lab.x, 0.05), kl, kc, kch, ksh, ksat, wh, ws, wl, edge);
+}
+
+// `ColorMatch::membership_sat`: `match_member` with the pixel's saturation `sat` measured elsewhere.
+fn match_member_sat(
+    lab: vec3<f32>,
+    sat: f32,
+    kl: f32,
+    kc: f32,
+    kch: f32,
+    ksh: f32,
+    ksat: f32,
+    wh: f32,
+    ws: f32,
+    wl: f32,
+    edge: f32,
+) -> vec2<f32> {
     let c = length(lab.yz);
     let h = ok_hue(lab.y, lab.z);
     let coloured = sstep(CM_FROM0, CM_FROM1, kc);
     let dh_angle = abs(wrap_angle(h - ok_hue(kch, ksh)));
     let dh = dh_angle / wh * coloured;
-    let ds = (c / max(lab.x, 0.05) - ksat) / ws;
+    let ds = (sat - ksat) / ws;
     let dl = (lab.x - kl) / wl;
     let d = sqrt(dh * dh + ds * ds + dl * dl);
     let gate = 1.0 - coloured * (1.0 - sstep(CM_PIX0, CM_PIX1, c));

@@ -115,6 +115,33 @@ fn a_refine_slider_changes_only_its_own_submask() {
     let after = refines(&h);
     assert!(after[0] > 50.0, "the first slider moves its submask: {after:?}");
     assert_eq!(after[1], 50.0, "and only that one: {after:?}");
+    // a mask made before #491 keeps its matcher when Range moves (#491 audit)
+    let id = h.app.session.active().expect("active photo");
+    let d = h.app.session.develop_of(id).unwrap_or_default();
+    assert!(matches!(d.masks[0].components[0].shape, MaskShape::ColorRange { tuning: None, .. }), "Range keeps the old matcher");
+}
+
+/// A Color Range mask made before #491 shows no tuning sliders under More, only a switch to the new matcher,
+/// which sets the tuning to its defaults (#491 audit: a slider at 50 did nothing, and moving it jumped the selection).
+#[test]
+fn an_old_color_range_offers_the_new_matcher_instead_of_sliders() {
+    let mut h = two_ai_submasks();
+    let range = MaskShape::ColorRange { samples: vec![[0.5, 0.1, 0.05]], refine: 50.0, tuning: None };
+    exec(&mut h, "mask.update", json!({"component": 0, "shape": range}));
+    h.settle(SETTLE);
+    open(&mut h, 0);
+    let r = h.request("ui.clickWidget", json!({"id": "button:maskColorRangeMore:0"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    assert!(!h.app.widgets.iter().any(|(w, _)| w == "slider:colorRangeHue:0"), "no tuning sliders on an old mask");
+    let r = h.request("ui.clickWidget", json!({"id": "button:colorRangeUpgrade0"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.settle(SETTLE);
+    let id = h.app.session.active().expect("active photo");
+    let d = h.app.session.develop_of(id).unwrap_or_default();
+    let MaskShape::ColorRange { tuning, .. } = &d.masks[0].components[0].shape else { panic!("not a Color Range") };
+    assert_eq!(*tuning, Some(lightcraft_develop::ColorRangeTuning::default()));
+    assert!(h.app.widgets.iter().any(|(w, _)| w == "slider:colorRangeHue:0"), "the sliders show once switched");
 }
 
 /// Issue #491: Color Range's More reveals Hue / Saturation / Lightness Range and Edge Softness, dragging one updates

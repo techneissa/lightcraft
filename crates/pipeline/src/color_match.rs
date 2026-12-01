@@ -192,11 +192,18 @@ impl ColorMatch {
     /// `full` is the full-effect weight; `hue` (`>= full`) includes weakly coloured edge pixels near the hue.
     #[inline]
     pub fn membership(&self, lch: [f32; 3]) -> [f32; 2] {
+        self.membership_sat(lch, lch[1] / lch[0].max(0.05))
+    }
+
+    /// [`ColorMatch::membership`] with the pixel's saturation `sat` measured elsewhere (Color Range takes it from
+    /// the scene colour, before the selection tone map: `crate::masks::color_range`).
+    #[inline]
+    pub fn membership_sat(&self, lch: [f32; 3], sat: f32) -> [f32; 2] {
         let [l, c, h] = lch;
         let coloured = smooth(FROM_COLOURED[0], FROM_COLOURED[1], self.c);
         let dh_angle = wrap(h - self.h).abs();
         let dh = dh_angle / self.wh * coloured;
-        let ds = (c / l.max(0.05) - self.sat) / self.ws;
+        let ds = (sat - self.sat) / self.ws;
         let dl = (l - self.l) / self.wl;
         let d = (dh * dh + ds * ds + dl * dl).sqrt();
         // a nearly grey pixel has no hue to match a coloured reference with

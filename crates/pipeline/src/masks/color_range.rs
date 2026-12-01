@@ -77,13 +77,17 @@ fn key(s: [f32; 3]) -> Option<Key> {
 /// A stored sample (tone-mapped OkLab) as the point [`distance`] compares: its scene colour's chroma ratio (the tone
 /// map undone) and its own lightness.
 fn sample_point(s: [f32; 3]) -> [f32; 3] {
+    let [ra, rb] = chroma_ratio(oklab_from_2020(untonemap(s)));
+    [ra, rb, s[0]]
+}
+
+/// A stored sample (tone-mapped OkLab) as its exposed linear Rec.2020 scene colour ([`tonemap_for_select`] undone).
+fn untonemap(s: [f32; 3]) -> [f32; 3] {
     // (the tone map reaches 1 only at infinity; a colour past the gamut can have a channel a little below 0)
-    let scene = oklab_to_2020(s).map(|t| {
+    oklab_to_2020(s).map(|t| {
         let t = t.clamp(-0.5, 0.995);
         t / (1.0 - t)
-    });
-    let [ra, rb] = chroma_ratio(oklab_from_2020(scene));
-    [ra, rb, s[0]]
+    })
 }
 
 #[inline]
@@ -118,6 +122,8 @@ pub fn alpha(d: f32, tol: f32) -> f32 {
 
 /// Shared-matcher keys ([`ColorMatch`]) for `samples` (OkLab through [`tonemap_for_select`]), at most
 /// [`MAX_COLOR_RANGE_SAMPLES`](lightcraft_develop::MAX_COLOR_RANGE_SAMPLES). Non-finite samples are skipped.
+/// Lightness and hue are the tone-mapped sample's; saturation is its scene colour's (the tone map undone), as a
+/// pixel's is ([`scene_sat`]).
 pub fn matchers(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> Vec<ColorMatch> {
     let t = tuning.sanitized();
     let params = MatchParams { range, hue_range: t.hue_range, sat_range: t.sat_range, lum_range: t.lum_range, softness: t.softness };
@@ -125,8 +131,20 @@ pub fn matchers(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> V
         .iter()
         .take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES)
         .filter(|s| s.iter().all(|v| v.is_finite()))
-        .map(|s| ColorMatch::from_oklab(s.map(|v| v as f32), params))
+        .map(|s| {
+            let s = s.map(|v| v as f32);
+            ColorMatch { sat: scene_sat(untonemap(s)), ..ColorMatch::from_oklab(s, params) }
+        })
         .collect()
+}
+
+/// The saturation (chroma over lightness, [`ColorMatch`]'s measure) of an exposed linear Rec.2020 colour `c`, taken
+/// before the selection tone map: shading scales a surface's linear RGB, which leaves this put, while the tone map
+/// drains a lit side above 1.0 of it (as the chroma ratio of [`pixel`], issue #279).
+#[inline]
+pub fn scene_sat(c: [f32; 3]) -> f32 {
+    let lab = oklab_from_2020(c);
+    lab[1].hypot(lab[2]) / lab[0].max(0.05)
 }
 
 /// GPU words (9 floats per sample) for the shared matcher ([`matchers`]).
@@ -159,8 +177,9 @@ pub(super) fn fill(
         for_rows(&mut out.data, w, |y, row| {
             for (x, v) in row.iter_mut().enumerate() {
                 let Some(c) = img.data.get(y * w + x) else { continue };
-                let lch = lab_to_lch(oklab_from_2020(tonemap_for_select(c.map(|v| v * gain))));
-                *v = ms.iter().map(|m| m.weight(lch)).fold(0.0f32, f32::max);
+                let c = c.map(|v| v * gain);
+                let (lch, sat) = (lab_to_lch(oklab_from_2020(tonemap_for_select(c))), scene_sat(c));
+                *v = ms.iter().map(|m| m.membership_sat(lch, sat)[0]).fold(0.0f32, f32::max);
             }
         });
     } else {

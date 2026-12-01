@@ -735,7 +735,26 @@ fn color_range_controls(
     if !open {
         return;
     }
-    let cur = tuning.unwrap_or_default().sanitized();
+    // A mask made before #491 keeps the old matcher: its sliders would do nothing at 50 and the first move would
+    // switch matchers and jump the selection, so it offers the switch as one step instead.
+    let Some(tuning) = tuning else {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(crate::i18n::tr("This mask uses the old colour matching. Switching changes its selection."))
+                    .color(t.text_dim)
+                    .size(11.5),
+            )
+            .wrap(),
+        );
+        if text_button(ui, &format!("colorRangeUpgrade{comp}"), "Use New Color Matching", false).clicked() {
+            let _ = app.run(
+                "mask.update",
+                json!({"component": comp, "shape": MaskShape::ColorRange { samples: samples.to_vec(), refine, tuning: Some(ColorRangeTuning::default()) }}),
+            );
+        }
+        return;
+    };
+    let cur = tuning.sanitized();
     let specs: [(ControlSpec, f64, fn(&mut ColorRangeTuning, f64)); 4] = [
         (
             ControlSpec {

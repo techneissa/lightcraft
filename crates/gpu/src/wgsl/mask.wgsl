@@ -87,12 +87,17 @@ fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
         let c = vec3<f32>(img[3u * j], img[3u * j + 1u], img[3u * j + 2u]) * gain;
         if (pu(13u) != 0u) {
             // Shared OkLab colour matcher (`lightcraft_pipeline::color_match::ColorMatch`, 9 words per sample in aux)
+            // saturation from the scene colour, as the legacy matcher's chroma ratio (the tone map would drain a
+            // lit side's: `color_range::fill`)
             let lab = oklab(c / (1.0 + c));
+            let scene = oklab(c);
+            let sat = length(scene.yz) / max(scene.x, 0.05);
             var best = 0.0;
             for (var k = 0u; k < cnt; k++) {
                 let o = 9u * k;
-                let w = match_member(
+                let w = match_member_sat(
                     lab,
+                    sat,
                     aux[o], aux[o + 1u], aux[o + 2u], aux[o + 3u], aux[o + 4u],
                     aux[o + 5u], aux[o + 6u], aux[o + 7u], aux[o + 8u],
                 ).x;
