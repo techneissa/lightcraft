@@ -4,6 +4,12 @@ List: Photo ▸ Assisted Culling also reads the faces: Eyes Closed and Eyes Out 
 
 ## What it does
 
+There is one culling run, and one burst grouping: official's. The fork moved `photo.analyze` from `cmd/cull.rs` into
+`cmd/cull_run.rs` (worker threads, eyes), and official's later burst features run inside it: `burstGap` / `similarity`,
+`stackGroups`, hand-arranged bursts (`resetBursts`, `photo.moveToBurst`, Window ▸ Bursts). At each upstream merge, a
+change to official's `analyze` in `cmd/cull.rs` (code and help text) is carried into `cull_run.rs` and the command's
+help.
+
 Assisted Culling (`photo.analyze`, Photo ▸ Assisted Culling…) scored focus, clipping and bursts. It now also reads
 the eyes of each photo's faces, from the face mesh's 478 points:
 
