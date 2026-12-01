@@ -29,6 +29,8 @@ pub enum Section {
     PointColor,
     /// Recolor (fork, issue #460; its entries are in [`crate::color_swap`]).
     ColorSwap,
+    /// Keep Color (fork, issue #492; its settings are in [`crate::keep_color`]).
+    KeepColor,
     RedEye,
     /// Portrait retouching (fork, `fork/retouch-foundation.md`; its controls are in [`crate::retouch`]).
     Portrait,
@@ -56,6 +58,7 @@ impl Section {
             Section::Calibration => "Calibration",
             Section::PointColor => "Point Color",
             Section::ColorSwap => "Recolor",
+            Section::KeepColor => "Keep Color",
             Section::RedEye => "Red Eye",
             Section::Portrait => "Portrait",
             Section::LensBlur => "Lens Blur",
@@ -249,6 +252,22 @@ controls! {
     "bw.blue" => bw_mix.blue, "Blue", BwMix, -100, 100, 0, 1, 0, Lum { band: 5 };
     "bw.purple" => bw_mix.purple, "Purple", BwMix, -100, 100, 0, 1, 0, Lum { band: 6 };
     "bw.magenta" => bw_mix.magenta, "Magenta", BwMix, -100, 100, 0, 1, 0, Lum { band: 7 };
+    "keepColor.range" => keep_color.range, "Range", KeepColor, 0, 100, 50, 1, 0, Plain;
+    "keepColor.amount" => keep_color.amount, "Amount", KeepColor, 0, 100, 100, 1, 0, Plain;
+    "keepColor.boost" => keep_color.boost, "Boost", KeepColor, 0, 100, 0, 1, 0, Gradient { from: "#7a7a7a", to: "#e04a3a" };
+    "keepColor.hueRange" => keep_color.hue_range, "Hue Range", KeepColor, 0, 100, 50, 1, 0, Rainbow;
+    "keepColor.satRange" => keep_color.sat_range, "Saturation Range", KeepColor, 0, 100, 50, 1, 0, Gradient { from: "#7a7a7a", to: "#e04a3a" };
+    "keepColor.lumRange" => keep_color.lum_range, "Lightness Range", KeepColor, 0, 100, 50, 1, 0, Gradient { from: "#202020", to: "#f0f0f0" };
+    "keepColor.softness" => keep_color.softness, "Edge Softness", KeepColor, 0, 100, 50, 1, 0, Plain;
+    "keepColor.tintAmount" => keep_color.tint_amount, "Tint Strength", KeepColor, 0, 100, 0, 1, 0, Plain;
+    "keepColor.bw.red" => keep_color.bw_mix.red, "Red", KeepColor, -100, 100, 0, 1, 0, Lum { band: 0 };
+    "keepColor.bw.orange" => keep_color.bw_mix.orange, "Orange", KeepColor, -100, 100, 0, 1, 0, Lum { band: 1 };
+    "keepColor.bw.yellow" => keep_color.bw_mix.yellow, "Yellow", KeepColor, -100, 100, 0, 1, 0, Lum { band: 2 };
+    "keepColor.bw.green" => keep_color.bw_mix.green, "Green", KeepColor, -100, 100, 0, 1, 0, Lum { band: 3 };
+    "keepColor.bw.aqua" => keep_color.bw_mix.aqua, "Aqua", KeepColor, -100, 100, 0, 1, 0, Lum { band: 4 };
+    "keepColor.bw.blue" => keep_color.bw_mix.blue, "Blue", KeepColor, -100, 100, 0, 1, 0, Lum { band: 5 };
+    "keepColor.bw.purple" => keep_color.bw_mix.purple, "Purple", KeepColor, -100, 100, 0, 1, 0, Lum { band: 6 };
+    "keepColor.bw.magenta" => keep_color.bw_mix.magenta, "Magenta", KeepColor, -100, 100, 0, 1, 0, Lum { band: 7 };
     "grading.shadows.hue" => grading.shadows.hue, "Shadows Hue", Grading, 0, 360, 0, 1, 0, Rainbow;
     "grading.shadows.sat" => grading.shadows.sat, "Shadows Saturation", Grading, 0, 100, 0, 1, 0, Plain;
     "grading.shadows.lum" => grading.shadows.lum, "Shadows Luminance", Grading, -100, 100, 0, 1, 0, Centered;

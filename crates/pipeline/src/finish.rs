@@ -226,6 +226,8 @@ pub struct FinishParams {
     pub ops: ColorOps,
     /// Recolor (fork, issue #460): the colours replaced by others, after the masks' Recolor.
     pub swaps: crate::color_swap::ColorSwaps,
+    /// Keep Color (fork, issue #492): keeps picked colours and turns everything else black and white.
+    pub keep_color: crate::keep_color::KeepColorStage,
     /// Calibration: primaries matrix (row-major, linear Rec.2020) and shadows tint (−1..1).
     pub calib: Option<[[f32; 3]; 3]>,
     pub shadow_tint: f32,
@@ -319,6 +321,7 @@ impl FinishParams {
             lut: crate::residual_look::finish_lut(s, crate::lut::get(&s.profile.id).map(|l| (l, (s.profile.amount / 100.0).clamp(0.0, 2.0) as f32))),
             ops: ColorOps::new(s),
             swaps: crate::color_swap::ColorSwaps::placed(s, &out_to_norm, frame.ow, frame.oh),
+            keep_color: crate::keep_color::KeepColorStage::placed(s, &out_to_norm, frame.ow, frame.oh),
             curves: curve_luts(&s.curve),
             refine_sat: (s.curve.refine_saturation / 100.0).clamp(0.0, 1.0) as f32,
             vig: if effects { vignette(s) } else { None },
@@ -624,6 +627,8 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             }
             // --- Recolor (fork, issue #460), after the masks' Recolor and a decontaminated edge's two colours
             d = fp.swaps.apply_at(d, fp.swaps.position(x, y));
+            // --- Keep Color (fork, issue #492): keep picked colours, turn the rest black and white
+            d = fp.keep_color.apply_at(d, fp.keep_color.position(x, y));
 
             // --- vignette (display linear, post-crop)
             if let Some(v) = vig {

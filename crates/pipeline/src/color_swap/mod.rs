@@ -245,6 +245,6 @@ impl ColorSwaps {
 mod tests;
 
 /// Whether `s` renders in black and white (the pipeline's own `is_bw` went with the official update of 2026-12-01).
-fn is_bw(s: &DevelopSettings) -> bool {
+pub(crate) fn is_bw(s: &DevelopSettings) -> bool {
     s.treatment == lightcraft_develop::Treatment::Bw || s.profile.id == "lc.mono" || s.profile.id.starts_with("lc.bw.")
 }

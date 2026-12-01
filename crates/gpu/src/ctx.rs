@@ -14,8 +14,13 @@ struct Module {
 const MODULES: &[Module] = &[
     Module {
         // (fork, `fork/perf-decontam-gpu.md`: `decontam::with_main_dc` adds the decontaminated edge's entry point)
-        // (fork, issue #460 / #491: shared colour matcher and Recolor come first; `main` stays last)
-        src: concat!(include_str!("wgsl/color_match.wgsl"), include_str!("wgsl/color_swap.wgsl"), include_str!("wgsl/finish.wgsl")),
+        // (fork, issue #460 / #491 / #492: shared colour matcher, Recolor and Keep Color come first; `main` stays last)
+        src: concat!(
+            include_str!("wgsl/color_match.wgsl"),
+            include_str!("wgsl/color_swap.wgsl"),
+            include_str!("wgsl/keep_color.wgsl"),
+            include_str!("wgsl/finish.wgsl")
+        ),
         bindings: &[
             ("img", false, "f32"),
             ("log_l", false, "f32"),
@@ -493,9 +498,12 @@ fn constants() -> String {
     );
     s += &format!("const POINT_WORDS: u32 = {}u;\n", lightcraft_pipeline::colorops::POINT_WORDS);
     {
-        use lightcraft_pipeline::color_match::{FROM_COLOURED, PIXEL_COLOURED, VIEW_DIM, VIEW_GLOW, WEAK_CHROMA};
+        use lightcraft_pipeline::color_match::{FROM_COLOURED, MATCH_WORDS, PIXEL_COLOURED, VIEW_DIM, VIEW_GLOW, WEAK_CHROMA};
         use lightcraft_pipeline::color_swap::SWAP_WORDS;
-        s += &format!("const SWAP_WORDS: u32 = {SWAP_WORDS}u;\nconst CM_DIM: f32 = {VIEW_DIM:?};\nconst CM_GLOW: f32 = {VIEW_GLOW:?};\n");
+        use lightcraft_pipeline::keep_color::BOOST_SCALE;
+        s += &format!(
+            "const MATCH_WORDS: u32 = {MATCH_WORDS}u;\nconst SWAP_WORDS: u32 = {SWAP_WORDS}u;\nconst KC_BOOST_SCALE: f32 = {BOOST_SCALE:?};\nconst CM_DIM: f32 = {VIEW_DIM:?};\nconst CM_GLOW: f32 = {VIEW_GLOW:?};\n"
+        );
         s += &format!("const CM_FROM0: f32 = {:?};\nconst CM_FROM1: f32 = {:?};\n", FROM_COLOURED[0], FROM_COLOURED[1]);
         s += &format!("const CM_PIX0: f32 = {:?};\nconst CM_PIX1: f32 = {:?};\n", PIXEL_COLOURED[0], PIXEL_COLOURED[1]);
         let [w0, w1, w2, w3] = WEAK_CHROMA;

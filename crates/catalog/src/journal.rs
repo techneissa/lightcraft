@@ -97,6 +97,7 @@
 //! | fork 25 | several Reflections boxes (#363) | develop settings `reflection.area` is a list when it holds two or more boxes (up to 32); one box or a mask is written as before; an older build refuses the library |
 //! | fork 26 | Recolor (#460, `fork/color-swap.md`) | develop settings may hold `fork_color_swaps`, a list of up to 8 entries (`name`, `on`, `from` and `to` as `[r, g, b]` or null, `range`, `intensity`, `hue_range`, `sat_range`, `lum_range`, `softness`, `keep_lightness`), left out while empty; an older build refuses the library |
 //! | fork 27 | the official format 14's bursts arranged by hand (official update of 2026-12-01) | `Analysis.rank`, left out while the burst is as culling made it |
+//! | fork 28 | Keep Color (#492, `fork/keep-color.md`) | develop settings may hold `fork_keep_color` (`colors` up to 5 `[r, g, b]`, `range`, `hue_range`, `sat_range`, `lum_range`, `softness`, `amount`, `boost`, `bw_mix`, `tint_color`, `tint_amount`, `area`), left out while at default; an older build refuses the library |
 //!
 //! Versions 1–14 are `"format":"lightcraft-catalog"` (13 means the official Lens Blur or the fork's camera
 //! profiles, 14 the official bursts arranged by hand or the fork's edited camera values; their fields differ, so

@@ -2,6 +2,7 @@
 //! `finish` kernel reads (`F_*` constants, generated from [`FIELDS`]), plus its auxiliary tables.
 
 use lightcraft_develop::VignetteStyle;
+use lightcraft_pipeline::color_match::MATCH_WORDS;
 use lightcraft_pipeline::color_swap::SWAP_WORDS;
 use lightcraft_pipeline::colorops::POINT_WORDS;
 use lightcraft_pipeline::finish::{FinishParams, GrainModel, MASK_TERMS, srgb_lut};
@@ -138,6 +139,15 @@ const FIELDS: &[(&str, usize)] = &[
     // issue #481: output pixel → long-edge units, for the entries' areas (`ColorSwaps::out_to_long`; 0 = no area)
     ("SW_AREA", 1),
     ("SW_AFF", 6),
+    // fork (issue #492, `fork/keep-color.md`): Keep Color (up to 5 picked colour matchers, amount/boost/tint, B&W mix, radial area, ⌥ view)
+    ("KC_N", 1),
+    ("KC_VIEW", 1),
+    ("KC_M", 5 * MATCH_WORDS),
+    ("KC_P", 4),
+    ("KC_BW", 8),
+    ("KC_AREA", 8),
+    ("KC_AFF", 6),
+    ("KC_ACC", 3),
 ];
 
 /// `(name, index)` of every field (for the WGSL constants).
@@ -333,6 +343,22 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     if let Some(m) = fp.swaps.out_to_long {
         p.b("SW_AREA", true);
         p.fs("SW_AFF", &m);
+    }
+    let kc = &fp.keep_color;
+    if !kc.is_identity() {
+        let n = kc.matchers.len().min(5);
+        p.u("KC_N", n as u32);
+        p.b("KC_VIEW", kc.view);
+        let ms: Vec<f32> = kc.matchers.iter().take(n).flat_map(|m| m.words()).collect();
+        p.fs("KC_M", &ms);
+        p.fs("KC_P", &[kc.amount, kc.boost, kc.tint_ab[0], kc.tint_ab[1]]);
+        p.fs("KC_BW", &kc.bw);
+        if let (Some(a), Some(m)) = (&kc.area, kc.out_to_long) {
+            let aw = a.words();
+            p.fs("KC_AREA", &[1.0, aw[0], aw[1], aw[2], aw[3], aw[4], aw[5], aw[6]]);
+            p.fs("KC_AFF", &m);
+        }
+        p.fs("KC_ACC", &kc.accent);
     }
     p.f("SKIN", ops.skin);
     p.fs("BANDH", lightcraft_pipeline::colorops::band_hues());

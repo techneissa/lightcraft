@@ -20,6 +20,7 @@ pub mod cull_run;
 pub mod curves;
 pub mod dcp_profiles;
 mod decontaminate;
+mod keep_color;
 #[cfg(test)]
 pub(crate) use decontaminate::default_for as decontaminate_default;
 pub use decontaminate::start_value as decontaminate_start;
@@ -196,6 +197,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(develop::specs());
         v.extend(color::specs());
         v.extend(color_swap::specs());
+        v.extend(keep_color::specs());
         v.extend(curves::specs());
         v.extend(masks::specs());
         v.extend(birefnet::specs());

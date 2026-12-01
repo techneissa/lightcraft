@@ -34,6 +34,8 @@ pub enum EditSection {
     Color,
     /// Fork (issue #460, `fork/color-swap.md`).
     ColorSwap,
+    /// Fork (issue #492, `fork/keep-color.md`).
+    KeepColor,
     Effects,
     Detail,
     Optics,
@@ -45,10 +47,11 @@ pub enum EditSection {
 
 impl EditSection {
     /// Every section, in the order the panel starts with.
-    pub const ALL: [EditSection; 9] = [
+    pub const ALL: [EditSection; 10] = [
         EditSection::Light,
         EditSection::Color,
         EditSection::ColorSwap,
+        EditSection::KeepColor,
         EditSection::Effects,
         EditSection::Detail,
         EditSection::Optics,
@@ -63,6 +66,7 @@ impl EditSection {
             EditSection::Light => "light",
             EditSection::Color => "color",
             EditSection::ColorSwap => "colorSwap",
+            EditSection::KeepColor => "keepColor",
             EditSection::Effects => "effects",
             EditSection::Detail => "detail",
             EditSection::Optics => "optics",
@@ -78,6 +82,7 @@ impl EditSection {
             EditSection::Light => "Light",
             EditSection::Color => "Color",
             EditSection::ColorSwap => "Recolor",
+            EditSection::KeepColor => "Keep Color",
             EditSection::Effects => "Effects",
             EditSection::Detail => "Detail",
             EditSection::Optics => "Optics",

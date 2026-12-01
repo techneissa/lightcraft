@@ -407,6 +407,9 @@ pub struct UiState {
     /// the frame it was set in (fork, issue #491); not saved.
     #[serde(skip)]
     pub mask_range_peek: Option<(u32, u64)>,
+    /// The frame in which ⌥ was held over Keep Color's controls or the photo (fork, issue #492); not saved.
+    #[serde(skip)]
+    pub keep_color_peek: Option<u64>,
     /// Selected Point Color sample.
     pub point_color: usize,
     /// Point Color "Visualize range": the selected sample's range in colour, the rest grey.
@@ -790,6 +793,7 @@ impl Default for UiState {
             color_swap_peek: None,
             color_swap_before: None,
             mask_range_peek: None,
+            keep_color_peek: None,
             point_color: 0,
             point_color_visualize: false,
             hdr_visualize: false,

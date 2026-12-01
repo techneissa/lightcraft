@@ -9,6 +9,7 @@
 pub mod adaptive;
 pub mod color_swap;
 pub mod controls;
+pub mod keep_color;
 pub mod mask_presets;
 pub mod presets;
 pub mod reflection_area;
@@ -27,6 +28,7 @@ pub mod spot_circle;
 
 pub use color_swap::{ColorSwap, MAX_SWAPS, SwapArea};
 pub use controls::{CONTROLS, ControlSpec, Section, Track};
+pub use keep_color::KeepColor;
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups};
 pub use reflection_area::{Glare, GlareStroke, ReflectionArea, ReflectionMode};
 pub use residual_look::{LOOK_KNOTS, ResidualLook};
@@ -91,6 +93,7 @@ impl DevelopSettings {
             optics.insert("ai_defringe".into(), Value::from(self.optics.ai_defringe));
             optics.insert("ai_defringe_on".into(), serde_json::json!(self.optics.ai_defringe_on));
         }
+        keep_color::state_for_merge(&mut v, self);
         v
     }
 
@@ -196,7 +199,8 @@ impl DevelopSettings {
         let off = |section: &str| !self.section_enabled(section);
         let hidden = self.spots.iter().any(|s| s.hidden);
         let swaps_off = off(color_swap::SECTION) && !self.color_swaps.is_empty();
-        if !(off("light") || off("color") || off("detail") || hidden || swaps_off) {
+        let keep_off = off(keep_color::SECTION) && !self.keep_color.is_default();
+        if !(off("light") || off("color") || off("detail") || hidden || swaps_off || keep_off) {
             return std::borrow::Cow::Borrowed(self);
         }
         let mut d = self.clone();
@@ -218,6 +222,10 @@ impl DevelopSettings {
         // (fork, issue #460: Recolor's own eye)
         if swaps_off {
             d.color_swaps.clear();
+        }
+        // (fork, issue #492: Keep Color's own eye)
+        if keep_off {
+            d.keep_color = Default::default();
         }
         std::borrow::Cow::Owned(d)
     }
@@ -279,6 +287,8 @@ impl DevelopSettings {
             Section::Relight => self.relight = Default::default(),
             // (fork, issue #460: every entry, not just their sliders)
             Section::ColorSwap => self.color_swaps.clear(),
+            // (fork, issue #492: picked colours, tint, area and sliders)
+            Section::KeepColor => self.keep_color = Default::default(),
             _ => {}
         }
     }

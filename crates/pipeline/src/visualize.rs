@@ -41,6 +41,8 @@ pub enum Overlay {
     ColorSwapRange(u8),
     /// The photo without Recolor entry `i`'s change, the others as they are: its before (fork, issue #460).
     ColorSwapBefore(u8),
+    /// Keep Color's range, drawn instead of its change (fork, issue #492: ⌥ over its sliders or the photo).
+    KeepColorRange,
     /// Visualize Spots with a threshold 0..100 (higher = more sensitive).
     Spots(u8),
     /// The evaluated alpha of mask `id` (a [`lightcraft_develop::Mask`] id), drawn as `view` in
@@ -166,6 +168,7 @@ impl Overlay {
             Overlay::PointColorRange(i) => (1, i as f64),
             Overlay::ColorSwapRange(i) => (13, i as f64),
             Overlay::ColorSwapBefore(i) => (14, i as f64),
+            Overlay::KeepColorRange => (16, 0.0),
             Overlay::Spots(t) => (2, t as f64),
             Overlay::Mask { id, view, color, opacity } => (3, pack_mask(id, view, color, opacity) as f64),
             Overlay::MaskRange(id) => (15, id as f64),
@@ -188,6 +191,7 @@ impl Overlay {
             13 => Overlay::ColorSwapRange(v as u8),
             14 => Overlay::ColorSwapBefore(v as u8),
             15 if v.is_finite() && v >= 0.0 => Overlay::MaskRange(v.min(u16::MAX as f64) as u16),
+            16 => Overlay::KeepColorRange,
             2 => Overlay::Spots(v.clamp(0.0, 100.0) as u8),
             3 if v.is_finite() && v >= 0.0 => unpack_mask(v as u64),
             4 => Overlay::HdrRange,
@@ -220,6 +224,7 @@ impl Overlay {
             Overlay::PointColorRange(i) => 0x1000 + i as u64,
             Overlay::ColorSwapRange(i) => 0x1100 + i as u64,
             Overlay::ColorSwapBefore(i) => 0x1200 + i as u64,
+            Overlay::KeepColorRange => 0x1400_0000,
             Overlay::Spots(t) => 0x2000 + t as u64,
             Overlay::Mask { id, view, color, opacity } => 3 << 60 | pack_mask(id, view, color, opacity),
             Overlay::MaskRange(id) => 0x1300_0000 + id as u64,
@@ -271,6 +276,7 @@ impl Overlay {
             Overlay::None
                 | Overlay::ColorSwapRange(_)
                 | Overlay::ColorSwapBefore(_)
+                | Overlay::KeepColorRange
                 | Overlay::Mask { .. }
                 | Overlay::MaskRange(_)
                 | Overlay::ClipShadows
@@ -297,6 +303,7 @@ pub fn adjust_settings(o: Overlay, s: &mut Cow<'_, DevelopSettings>) {
     match o {
         Overlay::ColorSwapRange(i) if s.color_swaps.len() > i as usize => s.to_mut().color_swaps[i as usize].view = true,
         Overlay::ColorSwapBefore(i) if s.color_swaps.len() > i as usize => s.to_mut().color_swaps[i as usize].on = false,
+        Overlay::KeepColorRange if !s.keep_color.colors.is_empty() => s.to_mut().keep_color.view = true,
         Overlay::MaskRange(id) if s.masks.iter().any(|m| m.id == id as u32) => {
             if let Some(m) = s.to_mut().masks.iter_mut().find(|m| m.id == id as u32) {
                 m.adjust = lightcraft_develop::LocalAdjustments::default();
@@ -359,7 +366,7 @@ const DETAIL_GAIN: f32 = 320.0;
 pub fn apply(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, plane: Option<&Plane>, masks: Option<&[Plane]>) {
     match o {
         // drawn by the renderer from the HDR rendition ([`hdr_range`])
-        Overlay::None | Overlay::HdrRange | Overlay::ColorSwapRange(_) | Overlay::ColorSwapBefore(_) => {}
+        Overlay::None | Overlay::HdrRange | Overlay::ColorSwapRange(_) | Overlay::ColorSwapBefore(_) | Overlay::KeepColorRange => {}
         Overlay::PointColorRange(i) => {
             if let Some(p) = plan.settings.point_colors.get(i as usize) {
                 point_color_range(img, &PointK::new(&crate::bridge::to_craft_point_color(p)));
