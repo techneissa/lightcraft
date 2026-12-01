@@ -105,8 +105,8 @@ fn create_new_mask_tiles_follow_the_side_bars_width() {
         assert_eq!(tiles.len(), 11);
         let left = tiles.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
         let right = tiles.iter().map(|r| r.right()).fold(0.0, f32::max);
-        let content_right = width - 12.0;
-        assert!((left - 12.0).abs() < 0.5, "{width}: tiles start at {left}, expected 12.0");
+        let content_right = width - 6.0;
+        assert!((left - 6.0).abs() < 0.5, "{width}: tiles start at {left}, expected 6.0");
         assert!(content_right - right < 8.0 && right <= content_right + 0.5, "{width}: tiles end at {right}, the panel at {content_right}");
         let first_row = tiles.iter().filter(|r| (r.top() - tiles[0].top()).abs() < 1.0).count();
         assert!(11 % first_row != 1, "{width}: a tile alone on the last row");

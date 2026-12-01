@@ -110,8 +110,9 @@ fn subtract_brush_removes_sky_coverage_and_add_restores_it() {
     h.settle(SETTLE);
 }
 
-/// Issue #495: the icons-only view keeps every Create New Mask button under its widget id, spans the panel's
-/// content width, exposes each kind's button name to screen readers, and each still makes its mask.
+/// Issue #495: the icons-only view keeps every Create New Mask button under its widget id, fits all 11 in one row
+/// of square tiles spanning the panel's content width, exposes each kind's button name to screen readers, and each
+/// still makes its mask.
 #[test]
 fn icon_only_mask_buttons_keep_their_ids_and_create_their_masks() {
     let mut h = detail("panel.masking");
@@ -124,9 +125,14 @@ fn icon_only_mask_buttons_keep_their_ids_and_create_their_masks() {
     let panel = h.app.widgets.iter().find(|(id, _)| id == "panel:right_panel").unwrap().1;
     let tiles: Vec<egui::Rect> = h.app.widgets.iter().filter(|(id, _)| id.starts_with("maskNew:")).map(|(_, r)| *r).collect();
     assert_eq!(tiles.len(), 11);
+    let left = tiles.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
     let right = tiles.iter().map(|r| r.right()).fold(0.0, f32::max);
-    let content_right = panel.right() - 13.0;
+    let content_left = panel.left() + 7.0;
+    let content_right = panel.right() - 7.0;
+    assert!((left - content_left).abs() < 2.0, "compact tiles start at {left}, panel content at {content_left}");
     assert!((right - content_right).abs() < 2.0, "compact tiles end at {right}, panel content at {content_right}");
+    assert!(tiles.iter().all(|r| (r.top() - tiles[0].top()).abs() < 1.0), "compact tiles should stay on one row: {tiles:?}");
+    assert!(tiles.iter().all(|r| (r.width() - r.height()).abs() < 1.0), "compact tiles should be square: {tiles:?}");
     for name in ["Subject", "Background", "People", "Object", "Sky", "Describe", "Brush", "Linear", "Radial", "Luminance", "Color"] {
         assert!(h.view.a11y.iter().any(|n| n.role == "Button" && n.label == name), "a11y button missing: {name}");
     }

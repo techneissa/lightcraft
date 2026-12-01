@@ -109,7 +109,6 @@ const TILE_TOP: f32 = 5.0;
 const TILE_ICON: f32 = 18.0;
 const TILE_ICON_GAP: f32 = 2.0;
 const TILE_BOTTOM: f32 = 4.0;
-const COMPACT_TILE_H: f32 = 28.0;
 
 /// The Create New Mask buttons (`maskNew:{kind}` in both views): icon above label, or icons only with the name on
 /// hover (issue #495). Every tile is a filled rounded rect spanning the panel's content width; hover and press
@@ -118,18 +117,21 @@ const COMPACT_TILE_H: f32 = 28.0;
 fn new_mask_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, tiles: &[(&str, &str, Icon)]) {
     let t = Tokens::get(ui.ctx());
     let compact = app.ui.mask_tiles_compact;
-    let gap = super::mask_tiles::GAP;
     let avail = ui.available_width();
-    let (cols, size, labels) = if compact {
-        let (cols, w) = super::mask_tiles::icons(avail, tiles.len());
-        (cols, vec2(w, COMPACT_TILE_H), Vec::new())
+    let (cols, size, gap, labels) = if compact {
+        let (cols, w, gap) = super::mask_tiles::icons(avail, tiles.len());
+        (cols, vec2(w, w), gap, Vec::new())
     } else {
         let widest = |size: f32| {
             let font = t.font(size);
             tiles
                 .iter()
                 .flat_map(|(_, l, _)| crate::i18n::tr(l).split_whitespace())
-                .map(|word| ui.painter().layout_no_wrap(word.to_string(), font.clone(), t.text_label).size().x)
+                .map(|word| {
+                    let g = ui.painter().layout_no_wrap(word.to_string(), font.clone(), t.text_label);
+                    // (+1 pt for 1x glyph pixel-snapping overhang inside the padded tile)
+                    g.size().x.max(g.rect.width()) + 1.0
+                })
                 .fold(0.0, f32::max)
         };
         let (cols, w, font_size) = super::mask_tiles::layout(avail, tiles.len(), widest);
@@ -144,7 +146,7 @@ fn new_mask_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, ti
             .collect();
         // every tile as tall as the one with the most lines
         let text_h = labels.iter().map(|g| g.size().y).fold(0.0, f32::max);
-        (cols, vec2(w, TILE_TOP + TILE_ICON + TILE_ICON_GAP + text_h + TILE_BOTTOM), labels)
+        (cols, vec2(w, TILE_TOP + TILE_ICON + TILE_ICON_GAP + text_h + TILE_BOTTOM), super::mask_tiles::GAP, labels)
     };
     let rows = tiles.len().div_ceil(cols.max(1));
     let grid_h = rows as f32 * size.y + rows.saturating_sub(1) as f32 * gap;
@@ -182,7 +184,7 @@ fn new_mask_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, ti
         }
         let ink = if pressed || hovered { t.text } else { t.text_label };
         let icon_center = if compact { r.center() } else { pos2(r.center().x, r.top() + TILE_TOP + TILE_ICON / 2.0) };
-        let glyph = if compact { (r.width() - 8.0).clamp(14.0, 18.0) } else { TILE_ICON };
+        let glyph = if compact { (size.y * 0.70).clamp(11.0, 24.0) } else { TILE_ICON };
         paint(ui.painter(), Rect::from_center_size(icon_center, vec2(glyph, glyph)), *icon, ink);
         if let Some(g) = labels.get(i) {
             let at = pos2(r.center().x, r.top() + TILE_TOP + TILE_ICON + TILE_ICON_GAP);
@@ -240,9 +242,9 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let t = Tokens::get(ui.ctx());
     let d = app.session.develop_of(id).unwrap_or_default();
     super::mask_menus::confirm_window(app, ui.ctx());
-    // (room under the pinned list, which the title otherwise gives; tile margins match `remove_compact::margin()`)
+    // (room under the pinned list, which the title otherwise gives; tight edge margins so tiles use the full width)
     let top = if d.masks.is_empty() { 0 } else { 8 };
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 12, right: 12, top, bottom: 0 }).show(ui, |ui| {
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 6, right: 6, top, bottom: 0 }).show(ui, |ui| {
         heading(app, ui);
         ui.add_space(3.0);
         // (People: the fork's Select People, `fork/select-people.md`)
