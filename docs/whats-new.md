@@ -131,6 +131,22 @@
   process 5: new photos (and Reset) get it, photos you already edited keep their look until you choose Photo ▸ Update
   to Current Process. See [process versions](process-versions.md).
 
+## 2026-12-01
+
+### Copy Masks And Paste Masks
+- Edit ▸ Copy Masks keeps all of a photo's masks; Paste Masks puts them on the selected photos, replacing theirs, in one undo step. Both are also in the photo's right-click menu and in a mask's menu.
+- Subject, Sky, People and the other AI parts are found again on each photo. What Copy Settings copied stays as it was.
+
+### Grid Thumbnails Come First
+
+Opening a folder while LightCraft prepares previews in the background no longer slows its thumbnails down: the background work waits until the thumbnails on screen are in. macOS Colour thumbnails are made two at a time.
+
+### AI Masks Stay Quick While You Mask
+- A Subject or Background mask made a while after the last one no longer waits for the AI models to load again: they stay loaded while the Masking panel is open, and are let go a minute after you leave it.
+- When a mask does wait for the models (the first one after a start), the Masking panel says "Loading the AI models…".
+- Only the models the photo's AI masks use stay loaded: brush, gradient and range masks keep none.
+- Each AI mask has a Stop AI button in the Masks list: it stops the mask's AI work and frees its models at once. The mask stays as it is.
+
 ## 2026-11-21
 
 ### Progress in one place

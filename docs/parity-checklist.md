@@ -41,7 +41,7 @@ every PR would edit and conflict on. A row marked ✅ that is wrong or incomplet
 | H. Crop & rotate (CROP) | 10 | 1 | 0 | 1 | 8/8 (100%) | 2/3 (67%) |
 | I. Remove / healing (REM) | 9 | 2 | 1 | 2 | 4/4 (100%) | 3/4 (75%) |
 | J. Red eye (EYE) | 2 | 0 | 0 | 0 | — | 1/1 (100%) |
-| K. Masking (MASK) | 19 | 9 | 2 | 0 | 7/8 (88%) | 7/7 (100%) |
+| K. Masking (MASK) | 20 | 9 | 2 | 0 | 7/8 (88%) | 7/7 (100%) |
 | L. Presets (PRE) | 8 | 0 | 0 | 1 | 2/2 (100%) | 2/2 (100%) |
 | M. Versions & history (VER) | 5 | 0 | 0 | 0 | 1/1 (100%) | 3/3 (100%) |
 | N. Copy / paste / sync (SYNC) | 5 | 0 | 0 | 0 | 3/3 (100%) | 1/1 (100%) |
@@ -58,9 +58,9 @@ every PR would edit and conflict on. A row marked ✅ that is wrong or incomplet
 | Y. Menus | 85 | 0 | 4 | 8 | 47/47 (100%) | 23/23 (100%) |
 | Z. Keyboard shortcuts (desktop) | 77 | 5 | 2 | 1 | 49/52 (94%) | 24/26 (92%) |
 | Lightroom Classic extras | 41 | 26 | 21 | 8 | — | 24/27 (89%) |
-| **Total** | 429 | 85 | 51 | 35 | 193/203 (95%) | 148/164 (90%) |
+| **Total** | 430 | 85 | 51 | 35 | 193/203 (95%) | 148/164 (90%) |
 
-Weighted completion (✅ = 1, 🟡 = ½, 🚫 left out): **83.5%** of 565 in-scope rows — P0 97.5% of 203 · P1 94.2% of 164 · P2 59.9% of 187.
+Weighted completion (✅ = 1, 🟡 = ½, 🚫 left out): **83.5%** of 566 in-scope rows — P0 97.5% of 203 · P1 94.2% of 164 · P2 60.1% of 188.
 <!-- /parity:summary -->
 
 ## Top gaps and shortcut notes
@@ -338,6 +338,7 @@ differences and missing bindings are in [ui-parity.md](ui-parity.md#shortcuts).
 | LR-MASK-HAIR-EDGES | Hair-accurate edges for people and subject masks | P2 | 🟡 | `cmd:maskEdges.edge`, `cmd:maskEdges.status`, `cmd:maskEdges.download`, `cmd:maskEdges.cancel`, `crates/engine/src/hair_edges.rs` | fork: BiRefNet-matting redraws the edge of Entire Person / Background (people parsing) and Subject masks within a band around the mask's edge, per mask kind (default Current, unchanged); once per photo, cached by pixels, preview = export; not compared against Lightroom; Select People UI not built yet, so people masks are reached through `parsing.mask` |
 | LR-MASK-HAIR-EDGES-VISION | Apple Vision masks as a hair edge for people and subject masks | P2 | 🟡 | `cmd:maskEdges.edge`, `crates/engine/src/hair_edges/vision.rs`, `crates/coreml/src/vision.rs` | fork: Apple Vision's person segmentation, per-person masks and subject masks redraw the edge of Entire Person / Background and Subject masks within a band (macOS 14+, default Current); once per photo, cached, preview = export; not compared against Lightroom |
 | LR-MASK-DECONTAMINATE | Decontaminate colours at a mask's edge | P2 | 🟡 | `cmd:mask.decontaminate`, `crates/pipeline/src/decontam/mod.rs` | fork: blur-fusion foreground estimation at the mask's soft edge, the selected and unselected colours edited apart, the tone stage once on their composite; on by default for Background; CPU and GPU (within one level); preview, export and zoomed windows match; not compared against Lightroom |
+| LR-MASK-COPYALL | Copy all masks, paste them to other photos | P2 | ✅ | `cmd:mask.copyAll`, `cmd:mask.pasteAll`, `crates/engine/src/cmd/mask_clipboard.rs` | fork extra (issue #365): Edit ▸ Copy Masks / Paste Masks, also in the photo's right-click menu and a mask's menu; pastes to the selected photos, replacing their masks, one undo step, AI parts found again on each; its own clipboard, kept while the app runs |
 
 ## L. Presets (PRE)
 
