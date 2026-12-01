@@ -5,7 +5,7 @@
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{MaskShape, SegMask};
 
-use super::{MAX_CLICKS, clicks_of};
+use super::clicks_of;
 use crate::Session;
 
 /// What the model is asked (opaque outside the worker's module).
@@ -84,8 +84,8 @@ impl Session {
                     Ask::Classical
                 }
             }
-            MaskShape::Object { hint, exclude, .. } => {
-                if hint.is_empty() || hint.len() + exclude.len() > MAX_CLICKS {
+            MaskShape::Object { hint, exclude, boxes, .. } => {
+                if super::check_object_prompt(&clicks_of(hint, exclude), boxes).is_err() {
                     return Ask::Missing("the object has no clicks to find it by".into());
                 }
                 if let Err(e) = self.segmenter.model_dir() {
@@ -93,12 +93,12 @@ impl Session {
                 }
                 #[cfg(feature = "sam")]
                 {
-                    let kind = super::worker::Kind::Clicks(Self::model_clicks(&clicks_of(hint, exclude)));
+                    let kind = super::worker::Kind::Clicks(Self::model_clicks(&clicks_of(hint, exclude)), Self::model_boxes(boxes));
                     Ask::Model { request: Request { kind, region: None }, invert: false }
                 }
                 #[cfg(not(feature = "sam"))]
                 {
-                    let _ = clicks_of(hint, exclude);
+                    let _ = (clicks_of(hint, exclude), boxes);
                     Ask::Missing("AI masks are not available in this build".into())
                 }
             }

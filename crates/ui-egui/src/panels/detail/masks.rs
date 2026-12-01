@@ -244,7 +244,11 @@ pub(crate) fn component_pin(shape: &MaskShape) -> Option<Point> {
         MaskShape::Radial { center, .. } => Some(*center),
         MaskShape::Linear { start, end } => Some(Point::new((start.x + end.x) / 2.0, (start.y + end.y) / 2.0)),
         MaskShape::Brush { strokes } => strokes.iter().find(|s| !s.erase).and_then(|s| s.points.first()).copied(),
-        MaskShape::Object { hint, seg, .. } => hint.first().copied().or_else(|| seg.as_ref().and_then(seg_center)),
+        MaskShape::Object { hint, boxes, seg, .. } => hint
+            .first()
+            .copied()
+            .or_else(|| seg.as_ref().and_then(seg_center))
+            .or_else(|| boxes.first().map(|b| Point::new((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0))),
         MaskShape::Prompt { seg, .. } => seg.as_ref().and_then(seg_center),
         _ => None,
     }
@@ -764,7 +768,8 @@ fn own_pin_at(grips: &[(u32, usize, u8, Pos2)], active: Option<u32>, q: Pos2) ->
     active.is_some_and(|a| grips.iter().any(|g| g.0 == a && g.2 == 0 && g.3.distance(q) < PIN_HIT))
 }
 
-/// Object tool: a click includes what's under it, ⌥-click leaves it out. A click on another
+/// Object tool: a click includes what's under it, ⌥-click leaves it out; in Rectangle mode (issue #490) a drag draws a
+/// box and selects the object inside it, ⌥-drag takes that object away. A click on another
 /// mask's pin selects that mask instead of adding a click to the selected one (issue #3049);
 /// the tool then stays on only if the newly selected mask has an Object selection to refine. A
 /// click on the selected mask's own pin does nothing: its first click is already there, and a
@@ -779,6 +784,17 @@ fn object_tool(
 ) {
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    }
+    if !app.ui.object_click
+        && let Some((a, b)) = super::object_box::drag(ui, resp)
+    {
+        // (a box goes into the selected mask, or a new one: in its coordinates)
+        let exclude = ui.input(|i| i.modifiers.alt);
+        if let Some(bx) = super::object_box::drawn_box(&map.for_mask_id(d, app.session.active_mask), a, b, exclude) {
+            let r = app.run_typed("mask.objectPoint", json!({"box": {"x0": bx.x0, "y0": bx.y0, "x1": bx.x1, "y1": bx.y1}, "exclude": exclude}));
+            object_sent(app, ui, r);
+        }
+        return;
     }
     if resp.clicked()
         && let Some(q) = resp.interact_pointer_pos()
@@ -798,14 +814,20 @@ fn object_tool(
         // (a click goes into the selected mask, or a new one: in its coordinates)
         let n = map.for_mask_id(d, app.session.active_mask).norm(q);
         let exclude = ui.input(|i| i.modifiers.alt);
-        match app.run_typed("mask.objectPoint", json!({"x": n.x, "y": n.y, "exclude": exclude})) {
-            Ok(_) => {
-                if let Some(mid) = app.session.active_mask {
-                    app.ui.detail_due = Some((app.tick_now() + 1.0, mid));
-                }
+        let r = app.run_typed("mask.objectPoint", json!({"x": n.x, "y": n.y, "exclude": exclude}));
+        object_sent(app, ui, r);
+    }
+}
+
+/// After an Object click or box: the zoomed-in pass is due soon, or the error shows.
+fn object_sent(app: &mut LightcraftApp, ui: &egui::Ui, r: Result<serde_json::Value, crate::CommandError>) {
+    match r {
+        Ok(_) => {
+            if let Some(mid) = app.session.active_mask {
+                app.ui.detail_due = Some((app.tick_now() + 1.0, mid));
             }
-            Err(e) => app.ai_error(ui.ctx(), e, Some(("object", "new"))),
         }
+        Err(e) => app.ai_error(ui.ctx(), e, Some(("object", "new"))),
     }
 }
 

@@ -1310,11 +1310,14 @@ pub enum MaskShape {
         edge: f64,
     },
     /// One object picked by clicks (SAM 3 point prompts): `hint` holds the clicks that include,
-    /// `exclude` the ones that exclude; `seg` the segmentation computed from them.
+    /// `exclude` the ones that exclude, `boxes` the boxes drawn around objects (issue #490); `seg` the segmentation
+    /// computed from them.
     Object {
         hint: Vec<Point>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         exclude: Vec<Point>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        boxes: Vec<ObjectBox>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         seg: Option<crate::SegMask>,
         /// Zoomed-in passes over parts of the image (higher resolution than `seg`), used
@@ -1362,6 +1365,42 @@ pub enum MaskShape {
     Landscape {
         class: String,
     },
+}
+
+/// A box drawn around an object of an Object selection (issue #490), in the mask's coordinates like its clicks
+/// (`x0 ≤ x1`, `y0 ≤ y1`): the object inside is added, or taken away with `exclude`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ObjectBox {
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub exclude: bool,
+}
+
+impl ObjectBox {
+    /// The box around `points` (any order), `None` when they hold no area or a number that isn't finite.
+    pub fn around(points: impl IntoIterator<Item = Point>, exclude: bool) -> Option<ObjectBox> {
+        let mut b = ObjectBox { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY, exclude };
+        for p in points {
+            if !(p.x.is_finite() && p.y.is_finite()) {
+                return None;
+            }
+            (b.x0, b.y0, b.x1, b.y1) = (b.x0.min(p.x), b.y0.min(p.y), b.x1.max(p.x), b.y1.max(p.y));
+        }
+        (b.x0 < b.x1 && b.y0 < b.y1).then_some(b)
+    }
+
+    /// Its four corners.
+    pub fn corners(&self) -> [Point; 4] {
+        [Point::new(self.x0, self.y0), Point::new(self.x1, self.y0), Point::new(self.x1, self.y1), Point::new(self.x0, self.y1)]
+    }
+
+    /// The part inside the unit square, `None` when nothing is.
+    pub fn clipped(&self) -> Option<ObjectBox> {
+        ObjectBox::around(self.corners().map(|p| Point::new(p.x.clamp(0.0, 1.0), p.y.clamp(0.0, 1.0))), self.exclude)
+    }
 }
 
 impl MaskShape {

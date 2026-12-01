@@ -53,7 +53,8 @@ pub const IDLE_UNLOAD: Duration = crate::idle::MODEL_IDLE;
 pub enum Kind {
     /// Load the model and encode the photo (so the first click is fast).
     Prepare,
-    Clicks(Vec<lightcraft_segment::Click>),
+    /// An Object selection: its clicks and boxes (issue #490).
+    Clicks(Vec<lightcraft_segment::Click>, Vec<lightcraft_segment::BoxPrompt>),
     /// Clicks that remove an object (fork, `fork/object-remove.md`): one click takes the whole object.
     ObjectClicks(Vec<lightcraft_segment::Click>),
     Text(String),
@@ -243,6 +244,10 @@ pub struct Shared {
     pub gpu_failed: Mutex<Option<String>>,
     /// Where the model runs and how long the last photo took.
     pub backend: Mutex<Backend>,
+    /// Tests: a stub segmenter. When set, each request is kept here as the model would get it and answered with
+    /// everything selected; no model loads.
+    #[cfg(test)]
+    pub stub: Mutex<Option<Vec<Kind>>>,
 }
 
 /// Where the model runs, and how long the last photo took (`segment.model.status` → `backend`,
@@ -851,9 +856,8 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
         Kind::Concept(text, main) => Operation::Concept(text, main),
         Kind::BiRefNet { .. } => return Err("BiRefNet runs on this Mac, not on a remote worker".into()),
         Kind::Release(_) => return Ok(None),
-        Kind::Clicks(clicks) | Kind::ObjectClicks(clicks) => {
-            Operation::Clicks(clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect())
-        }
+        Kind::Clicks(clicks, boxes) if !boxes.is_empty() => Operation::Boxes(remote_clicks(&clicks), remote_boxes(&boxes)),
+        Kind::Clicks(clicks, _) | Kind::ObjectClicks(clicks) => Operation::Clicks(remote_clicks(&clicks)),
         Kind::Subject { focus } => Operation::Subject(focus.map(|(x, y)| [x, y])),
         Kind::Detail { prompt, region: r } => {
             region = Some(r);
@@ -864,16 +868,13 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
             match prompt {
                 Prompt::Text(text) => Operation::Text(text),
                 Prompt::Concept(text, main) => Operation::Concept(text, main),
-                Prompt::Clicks(clicks) => {
-                    let inside: Vec<_> = clicks
-                        .iter()
-                        .map(|c| [((c.at.x - r[0]) / rw) as f32, ((c.at.y - r[1]) / rh) as f32, if c.include { 1.0 } else { 0.0 }])
-                        .filter(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]))
-                        .collect();
-                    if !inside.iter().any(|p| p[2] == 1.0) {
-                        return Ok(None);
+                Prompt::Clicks(clicks, boxes) => {
+                    let Some((clicks, boxes)) = in_region(&clicks, &boxes, r) else { return Ok(None) };
+                    if boxes.is_empty() {
+                        Operation::Clicks(remote_clicks(&clicks))
+                    } else {
+                        Operation::Boxes(remote_clicks(&clicks), remote_boxes(&boxes))
                     }
-                    Operation::Clicks(inside)
                 }
             }
         }
@@ -892,9 +893,44 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
     }))
 }
 
+fn remote_clicks(clicks: &[lightcraft_segment::Click]) -> Vec<[f32; 3]> {
+    clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect()
+}
+
+fn remote_boxes(boxes: &[lightcraft_segment::BoxPrompt]) -> Vec<[f32; 5]> {
+    boxes.iter().map(|b| [b.x0, b.y0, b.x1, b.y1, if b.positive { 1.0 } else { 0.0 }]).collect()
+}
+
+/// An Object selection's clicks and boxes in `region` (normalized, `[x0, y0, x1, y1]`) of the photo, in the region's
+/// own coordinates for a zoomed-in pass: clicks outside it are left out, boxes cut to it. `None`: nothing in it adds.
+fn in_region(
+    clicks: &[super::Click],
+    boxes: &[lightcraft_develop::ObjectBox],
+    region: [f64; 4],
+) -> Option<(Vec<lightcraft_segment::Click>, Vec<lightcraft_segment::BoxPrompt>)> {
+    let (rw, rh) = (region[2] - region[0], region[3] - region[1]);
+    let local = |p: lightcraft_geom::Point| lightcraft_geom::Point::new((p.x - region[0]) / rw, (p.y - region[1]) / rh);
+    let clicks: Vec<lightcraft_segment::Click> = clicks
+        .iter()
+        .map(|c| (local(c.at), c.include))
+        .filter(|(p, _)| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y))
+        .map(|(p, positive)| lightcraft_segment::Click { x: p.x as f32, y: p.y as f32, positive })
+        .collect();
+    let boxes: Vec<lightcraft_develop::ObjectBox> =
+        boxes.iter().filter_map(|b| lightcraft_develop::ObjectBox::around(b.corners().map(local), b.exclude)).collect();
+    let boxes = crate::Session::model_boxes(&boxes);
+    (clicks.iter().any(|c| c.positive) || boxes.iter().any(|b| b.positive)).then_some((clicks, boxes))
+}
+
 fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placement) -> Result<Option<SegMask>, Failure> {
     if job.cancel.load(Ordering::Relaxed) {
         return Err(Failure::Cancelled);
+    }
+    #[cfg(test)]
+    if let Some(seen) = shared.stub.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
+        seen.push(job.kind.clone());
+        let side = lightcraft_segment::MASK_SIDE;
+        return Ok(Some(SegMask::from_logits(side, &vec![1.0; side * side])));
     }
     // BiRefNet runs here, whatever worker SAM 3 would use
     if let Kind::BiRefNet { model, text, main, dir, matting, activity, runtime } = job.kind.clone() {
@@ -915,10 +951,9 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placeme
             encoded(state, shared, job, placement)?;
             Ok(None)
         }
-        Kind::Clicks(clicks) => {
+        Kind::Clicks(clicks, boxes) => {
             let (m, enc) = encoded(state, shared, job, placement)?;
-            let p = m.segment_clicks(enc, &clicks)?;
-            Ok(Some(SegMask::from_logits(side, &p.logits)))
+            Ok(m.segment_prompt(enc, &clicks, &boxes)?.map(|l| SegMask::from_logits(side, &l)))
         }
         Kind::ObjectClicks(clicks) => {
             let (m, enc) = encoded(state, shared, job, placement)?;
@@ -972,17 +1007,9 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placeme
                 return Ok(None);
             }
             let logits = match prompt {
-                Prompt::Clicks(clicks) => {
-                    let inside: Vec<lightcraft_segment::Click> = clicks
-                        .iter()
-                        .map(|c| ((c.at.x - region[0]) / rw, (c.at.y - region[1]) / rh, c.include))
-                        .filter(|(x, y, _)| (0.0..=1.0).contains(x) && (0.0..=1.0).contains(y))
-                        .map(|(x, y, positive)| lightcraft_segment::Click { x: x as f32, y: y as f32, positive })
-                        .collect();
-                    if !inside.iter().any(|c| c.positive) {
-                        return Ok(None);
-                    }
-                    Some(m.segment_clicks(&mut enc, &inside)?.logits)
+                Prompt::Clicks(clicks, boxes) => {
+                    let Some((clicks, boxes)) = in_region(&clicks, &boxes, region) else { return Ok(None) };
+                    m.segment_prompt(&mut enc, &clicks, &boxes)?
                 }
                 Prompt::Text(text) => text_logits(m, &mut enc, &text, TEXT_THRESHOLD, false)?,
                 Prompt::Concept(text, main) => concept_logits(m, &mut enc, &text, main)?,
@@ -1150,6 +1177,7 @@ mod tests {
             comp: 0,
             hint: vec![lightcraft_geom::Point::new(0.5, 0.5); n],
             exclude: vec![],
+            boxes: vec![],
         };
         for n in 1..=3 {
             jtx.send(job(clicks(n), &tx)).unwrap();

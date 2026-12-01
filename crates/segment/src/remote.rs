@@ -4,7 +4,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::Duration;
 
-use crate::{Click, Encoded, INPUT, MASK_SIDE, Sam3};
+use crate::{BoxPrompt, Click, Encoded, INPUT, MASK_SIDE, MAX_BOXES, Sam3};
 use serde::{Deserialize, Serialize};
 
 const CONTROL_LIMIT: usize = 16 * 1024;
@@ -21,6 +21,9 @@ pub const ENV: &str = "LIGHTCRAFT_SAM3_REMOTE";
 pub enum Operation {
     Prepare,
     Clicks(Vec<[f32; 3]>),
+    /// An Object selection with boxes (issue #490): its clicks `[x, y, include]` and boxes `[x0, y0, x1, y1, add]`
+    /// ([`Sam3::segment_prompt`]).
+    Boxes(Vec<[f32; 3]>, Vec<[f32; 5]>),
     Text(String),
     /// Like `Text`, with the looser score of Subject, Sky and Background ([`CONCEPT_THRESHOLD`]); `true`: only the
     /// main subject's instances (Subject and Background).
@@ -57,6 +60,15 @@ impl Request {
                         c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&c[0]) && (0.0..=1.0).contains(&c[1]) && (c[2] == 0.0 || c[2] == 1.0)
                     })
                     && clicks.iter().any(|c| c[2] == 1.0) => {}
+            Operation::Boxes(clicks, boxes)
+                if clicks.len() <= 64
+                    && clicks.iter().all(|c| {
+                        c.iter().all(|v| v.is_finite()) && (0.0..=1.0).contains(&c[0]) && (0.0..=1.0).contains(&c[1]) && (c[2] == 0.0 || c[2] == 1.0)
+                    })
+                    && !boxes.is_empty()
+                    && boxes.len() <= MAX_BOXES
+                    && boxes.iter().all(|b| b[..4].iter().all(|v| (0.0..=1.0).contains(v)) && to_box(b).valid() && (b[4] == 0.0 || b[4] == 1.0))
+                    && (clicks.iter().any(|c| c[2] == 1.0) || boxes.iter().any(|b| b[4] == 1.0)) => {}
             _ => return Err("invalid SAM prompt".into()),
         }
         Ok(())
@@ -178,6 +190,10 @@ fn groups_logits(model: &mut Sam3, enc: &mut Encoded, text: &str, threshold: f32
     Ok(best_group.map(|(_, m)| m))
 }
 
+fn to_box(b: &[f32; 5]) -> BoxPrompt {
+    BoxPrompt { x0: b[0], y0: b[1], x1: b[2], y1: b[3], positive: b[4] == 1.0 }
+}
+
 fn predict(model: &mut Sam3, enc: &mut Encoded, operation: Operation) -> Result<Option<Vec<f32>>, String> {
     match operation {
         Operation::Prepare => {
@@ -194,6 +210,11 @@ fn predict(model: &mut Sam3, enc: &mut Encoded, operation: Operation) -> Result<
         Operation::Clicks(points) => {
             let clicks: Vec<_> = points.into_iter().map(|p| Click { x: p[0], y: p[1], positive: p[2] == 1.0 }).collect();
             Ok(Some(model.segment_clicks(enc, &clicks).map_err(|e| e.to_string())?.logits))
+        }
+        Operation::Boxes(points, boxes) => {
+            let clicks: Vec<_> = points.into_iter().map(|p| Click { x: p[0], y: p[1], positive: p[2] == 1.0 }).collect();
+            let boxes: Vec<_> = boxes.iter().map(to_box).collect();
+            model.segment_prompt(enc, &clicks, &boxes).map_err(|e| e.to_string())
         }
     }
 }

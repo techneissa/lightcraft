@@ -32,6 +32,7 @@ fn settings_with_seg(seg: SegMask, exposure: f64) -> DevelopSettings {
             shape: MaskShape::Object {
                 hint: vec![lightcraft_geom::Point::new(0.5, 0.5)],
                 exclude: vec![],
+                boxes: Vec::new(),
                 seg: Some(seg),
                 detail: vec![],
                 edge: 0.0,
@@ -53,6 +54,7 @@ fn object_mask(id: u32, seg: SegMask) -> Mask {
             shape: MaskShape::Object {
                 hint: vec![lightcraft_geom::Point::new(0.5, 0.5)],
                 exclude: vec![],
+                boxes: Vec::new(),
                 seg: Some(seg),
                 detail: vec![],
                 edge: 0.0,

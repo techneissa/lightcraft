@@ -322,7 +322,14 @@ fn cpu_masks() -> Vec<(&'static str, DevelopSettings)> {
         make("subject (stored segmentation)", MaskShape::Subject { seg: Some(seg.clone()), detail: Vec::new(), edge: 0.0 }, 0.0),
         make(
             "object (stored segmentation)",
-            MaskShape::Object { hint: vec![Point::new(0.5, 0.33)], exclude: Vec::new(), seg: Some(seg.clone()), detail: Vec::new(), edge: 0.0 },
+            MaskShape::Object {
+                hint: vec![Point::new(0.5, 0.33)],
+                exclude: Vec::new(),
+                boxes: Vec::new(),
+                seg: Some(seg.clone()),
+                detail: Vec::new(),
+                edge: 0.0,
+            },
             0.0,
         ),
         make("sky (stored segmentation)", MaskShape::Sky { seg: Some(seg), detail: Vec::new(), edge: 0.0 }, 0.0),

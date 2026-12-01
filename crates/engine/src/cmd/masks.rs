@@ -1,14 +1,15 @@
 //! Masking and Remove (spot) commands on the active photo.
 
 use lightcraft_develop::{
-    BrushStroke, LocalAdjustments, MAX_COLOR_RANGE_SAMPLES, MAX_RED_EYES, Mask, MaskComponent, MaskOp, MaskShape, RedEye, Spot, SpotFill, SpotMode,
+    BrushStroke, LocalAdjustments, MAX_COLOR_RANGE_SAMPLES, MAX_RED_EYES, Mask, MaskComponent, MaskOp, MaskShape, ObjectBox, RedEye, Spot, SpotFill,
+    SpotMode,
 };
 use lightcraft_geom::Point;
 use serde_json::{Value, json};
 
 use super::lama::{check_fill, describe, fill_param};
 use super::{CommandSpec, bad, bool_or, cmd, f64_or, has_active, ok, point, str_param};
-use crate::segment::{Click, MAX_CLICKS};
+use crate::segment::{Click, MAX_BOXES, MAX_CLICKS};
 use crate::{Result, Session};
 
 /// How many colours `mask.sampleColor` keeps in a colour range (clicks and boxes together; ⇧ adds until then).
@@ -67,7 +68,14 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
             .sanitized();
             MaskShape::ColorRange { samples, refine, tuning: Some(tuning) }
         }
-        "object" => MaskShape::Object { hint: points(p, "points"), exclude: points(p, "exclude"), seg: seg_param(p), detail: vec![], edge: 0.0 },
+        "object" => MaskShape::Object {
+            hint: points(p, "points"),
+            exclude: points(p, "exclude"),
+            boxes: boxes_param(p, c)?,
+            seg: seg_param(p),
+            detail: vec![],
+            edge: 0.0,
+        },
         "prompt" => MaskShape::Prompt {
             text: str_param(p, "text").unwrap_or_default().trim().to_string(),
             seg: seg_param(p),
@@ -92,6 +100,23 @@ fn points(p: &Value, key: &str) -> Vec<Point> {
         .unwrap_or_default()
 }
 
+const BOX_SHAPE: &str = "a box must be {x0, y0, x1, y1, exclude?}, normalized 0..1, with an inside";
+
+/// An Object box `{x0, y0, x1, y1, exclude?}` (normalized, corners in any order; issue #490); `exclude` from `exclude`
+/// when the value has none. `None` when malformed or without an inside.
+fn box_param(v: &Value, exclude: bool) -> Option<ObjectBox> {
+    let n = |k: &str| v.get(k).and_then(Value::as_f64);
+    let exclude = v.get("exclude").and_then(Value::as_bool).unwrap_or(exclude);
+    ObjectBox::around([Point::new(n("x0")?, n("y0")?), Point::new(n("x1")?, n("y1")?)], exclude)
+}
+
+/// An Object's boxes (`boxes: [{x0, y0, x1, y1, exclude?}, …]`); a malformed one is an error.
+fn boxes_param(p: &Value, c: &str) -> Result<Vec<ObjectBox>> {
+    let Some(a) = p.get("boxes").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
+    let a = a.as_array().ok_or_else(|| bad(c, BOX_SHAPE))?;
+    a.iter().map(|v| box_param(v, false).and_then(|b| b.clipped()).ok_or_else(|| bad(c, BOX_SHAPE))).collect()
+}
+
 /// The part of the photo a Describe looks in (`region: [x0, y0, x1, y1]`, normalized; issue #281), cleaned by
 /// [`lightcraft_develop::prompt_region`]: `None` when absent, or when it is (nearly) the whole photo. Malformed is an
 /// error.
@@ -112,8 +137,8 @@ fn seg_param(p: &Value) -> Option<lightcraft_develop::SegMask> {
 /// What a new AI shape still needs once it is added.
 enum Later {
     Nothing,
-    /// Background mode: these Object clicks are segmented on the worker.
-    Clicks(Vec<Point>, Vec<Point>),
+    /// Background mode: these Object clicks and boxes are segmented on the worker.
+    Clicks(Vec<Point>, Vec<Point>, Vec<ObjectBox>),
     /// Background mode: the Describe selection (in that part of the photo) is computed first; the mask is added when
     /// found.
     Text(String, Option<[f64; 4]>),
@@ -135,16 +160,14 @@ fn resolve_ai(s: &mut Session, shape: &mut MaskShape, c: &str) -> Result<Later> 
         | MaskShape::Subject { seg: Some(_), .. }
         | MaskShape::Sky { seg: Some(_), .. }
         | MaskShape::Background { seg: Some(_), .. } => {}
-        MaskShape::Object { hint, exclude, .. } if !hint.is_empty() && background => {
+        MaskShape::Object { hint, exclude, boxes, .. } if (!hint.is_empty() || !boxes.is_empty()) && background => {
             // refused here, not when the worker later fails at the model's limit after "pending"
-            if hint.len() + exclude.len() > crate::segment::MAX_CLICKS {
-                return Err(ai_err(format!("an Object selection takes at most {} clicks", crate::segment::MAX_CLICKS)));
-            }
+            crate::segment::check_object_prompt(&clicks_of(hint, exclude), boxes).map_err(ai_err)?;
             s.segmenter.require_model()?;
-            return Ok(Later::Clicks(std::mem::take(hint), std::mem::take(exclude)));
+            return Ok(Later::Clicks(std::mem::take(hint), std::mem::take(exclude), std::mem::take(boxes)));
         }
-        MaskShape::Object { hint, exclude, seg, .. } if !hint.is_empty() => {
-            *seg = Some(segment(s, |s| s.segment_clicks(id, &clicks_of(hint, exclude)))?);
+        MaskShape::Object { hint, exclude, boxes, seg, .. } if !hint.is_empty() || !boxes.is_empty() => {
+            *seg = Some(segment(s, |s| s.segment_object_prompt(id, &clicks_of(hint, exclude), boxes))?);
         }
         MaskShape::Object { .. } => {
             // the clicks come later: refuse an Object mask that could never be computed (no
@@ -189,9 +212,9 @@ fn queue_later(s: &mut Session, later: Later, mask: u32, comp: usize, mut out: V
     out["id"] = json!(mask);
     match later {
         Later::Nothing | Later::Text(..) | Later::Concept(_) => {}
-        Later::Clicks(hint, exclude) => {
+        Later::Clicks(hint, exclude, boxes) => {
             let id = s.active().ok_or_else(|| ai_err("no active photo"))?;
-            segment(s, |s| s.segment_clicks_later(id, mask, comp, hint, exclude))?;
+            segment(s, |s| s.segment_clicks_later(id, mask, comp, hint, exclude, boxes))?;
             out["pending"] = json!(true);
         }
     }
@@ -320,7 +343,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…]; prompt: text, region? [x0,y0,x1,y1] normalized, looked in only; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
+            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…], boxes [{x0,y0,x1,y1,exclude?},…] (the object inside each box; exclude: taken away); prompt: text, region? [x0,y0,x1,y1] normalized, looked in only; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();
@@ -572,32 +595,49 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Object Click",
             [],
             None,
-            "{x, y: normalized image point, exclude?: bool (⌥-click: leave this part out), id?: maskId} — a click on the selected mask's Object selection (its last Object component); SAM 3 re-segments the object → {include, exclude}",
+            "{x, y: normalized image point | box: {x0, y0, x1, y1} normalized (the object inside it, issue #490), exclude?: bool (⌥-click or ⌥-drag: leave this part or object out), id?: maskId} — a click or a box on the selected mask's Object selection (its last Object component); SAM 3 re-segments the object → {include, exclude, boxes}",
             has_active,
             |s, p| {
                 let c = "mask.objectPoint";
-                let at = Point::new(super::f64_req(p, "x", c)?, super::f64_req(p, "y", c)?);
-                if !(0.0..=1.0).contains(&at.x) || !(0.0..=1.0).contains(&at.y) {
-                    return Err(bad(c, "the point is outside the photo"));
-                }
                 let exclude = bool_or(p, "exclude", false);
+                // a click, or a box drawn around an object
+                let (mut at, mut drawn) = match p.get("box").filter(|v| !v.is_null()) {
+                    Some(v) => {
+                        let b = box_param(v, exclude).ok_or_else(|| bad(c, BOX_SHAPE))?;
+                        (None, Some(b.clipped().ok_or_else(|| bad(c, "the box is outside the photo"))?))
+                    }
+                    None => {
+                        let at = Point::new(super::f64_req(p, "x", c)?, super::f64_req(p, "y", c)?);
+                        if !(0.0..=1.0).contains(&at.x) || !(0.0..=1.0).contains(&at.y) {
+                            return Err(bad(c, "the point is outside the photo"));
+                        }
+                        (Some(at), None)
+                    }
+                };
                 let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
                 let mid = mask_id(p, s.active_mask, c)?;
                 // an old mask (on the corrected frame, as the click then is) goes onto the photo
                 // first, and the click with it: the model works on the photo before lens
                 // corrections, Upright and Transform, and reads every click there
-                let mut at = at;
                 if let Some(cur) = s.develop_of(id).filter(|d| d.masks.iter().any(|m| m.id == mid && !m.on_photo)) {
                     if let Some(f) = s.mask_frame(id, &cur) {
+                        let to_photo = |q: Point| f.for_mask(true).norm_to_mask(q);
                         // a click on the corrected frame's blank space is off the photo, not on
                         // its edge (a hair past it, from rounding, is on the edge)
                         const EDGE: f64 = 1e-6;
-                        let n = f.for_mask(true).norm_to_mask(at);
-                        let on = |v: f64| v.is_finite() && (-EDGE..=1.0 + EDGE).contains(&v);
-                        if !(on(n.x) && on(n.y)) {
-                            return Err(bad(c, "the point is outside the photo"));
+                        if let Some(q) = at {
+                            let n = to_photo(q);
+                            let on = |v: f64| v.is_finite() && (-EDGE..=1.0 + EDGE).contains(&v);
+                            if !(on(n.x) && on(n.y)) {
+                                return Err(bad(c, "the point is outside the photo"));
+                            }
+                            at = Some(Point::new(n.x.clamp(0.0, 1.0), n.y.clamp(0.0, 1.0)));
                         }
-                        at = Point::new(n.x.clamp(0.0, 1.0), n.y.clamp(0.0, 1.0));
+                        // a box on a turned or cropped frame: the box on the photo around all of it
+                        if let Some(b) = drawn {
+                            drawn =
+                                Some(lightcraft_pipeline::mask_space::map_box(b, &to_photo).ok_or_else(|| bad(c, "the box is outside the photo"))?);
+                        }
                     }
                     let mut on = (*cur).clone();
                     s.attach_masks(id, &cur, &mut on);
@@ -615,33 +655,41 @@ pub fn specs() -> Vec<CommandSpec> {
                     .iter()
                     .rposition(|x| matches!(x.shape, MaskShape::Object { .. }))
                     .ok_or_else(|| bad(c, "the mask has no Object selection (add one first)"))?;
-                let Some(MaskShape::Object { hint, exclude: ex, edge, .. }) = m.components.get(k).map(|x| &x.shape) else {
+                let Some(MaskShape::Object { hint, exclude: ex, boxes, edge, .. }) = m.components.get(k).map(|x| &x.shape) else {
                     return Err(bad(c, "not an Object component"));
                 };
-                let (mut hint, mut ex, edge) = (hint.clone(), ex.clone(), *edge);
+                let (mut hint, mut ex, mut boxes, edge) = (hint.clone(), ex.clone(), boxes.clone(), *edge);
                 // clicks still on their way to the model count too
                 if let Some(pending) = s.segmenter.pending_clicks().filter(|q| (q.photo, q.mask, q.comp) == (id, mid, k)) {
-                    (hint, ex) = (pending.hint.clone(), pending.exclude.clone());
+                    (hint, ex, boxes) = (pending.hint.clone(), pending.exclude.clone(), pending.boxes.clone());
                 }
-                if hint.len() + ex.len() >= MAX_CLICKS {
-                    return Err(ai_err(format!("an Object selection takes at most {MAX_CLICKS} clicks; start a new one")));
+                match (at, drawn) {
+                    (Some(at), _) => {
+                        if hint.len() + ex.len() >= MAX_CLICKS {
+                            return Err(ai_err(format!("an Object selection takes at most {MAX_CLICKS} clicks; start a new one")));
+                        }
+                        if exclude { ex.push(at) } else { hint.push(at) }
+                    }
+                    (None, Some(b)) => {
+                        if boxes.len() >= MAX_BOXES {
+                            return Err(ai_err(format!("an Object selection takes at most {MAX_BOXES} boxes; start a new one")));
+                        }
+                        boxes.push(b);
+                    }
+                    (None, None) => return Err(bad(c, "give x and y, or a box")),
                 }
-                if exclude {
-                    ex.push(at)
-                } else {
-                    hint.push(at)
-                }
-                if s.segmenter.background && !hint.is_empty() {
-                    let out = json!({"include": hint.len(), "exclude": ex.len(), "pending": true});
-                    segment(s, |s| s.segment_clicks_later(id, mid, k, hint, ex))?;
+                let adds = !hint.is_empty() || boxes.iter().any(|b| !b.exclude);
+                if s.segmenter.background && adds {
+                    let out = json!({"include": hint.len(), "exclude": ex.len(), "boxes": boxes.len(), "pending": true});
+                    segment(s, |s| s.segment_clicks_later(id, mid, k, hint, ex, boxes))?;
                     return Ok(out);
                 }
-                let seg = if hint.is_empty() { None } else { Some(segment(s, |s| s.segment_clicks(id, &clicks_of(&hint, &ex)))?) };
-                let out = json!({"include": hint.len(), "exclude": ex.len()});
+                let seg = if adds { Some(segment(s, |s| s.segment_object_prompt(id, &clicks_of(&hint, &ex), &boxes))?) } else { None };
+                let out = json!({"include": hint.len(), "exclude": ex.len(), "boxes": boxes.len()});
                 masks_edit(s, c, "Object Mask", |masks, _| {
                     let i = find(masks, mid, c)?;
                     if let Some(comp) = masks[i].components.get_mut(k) {
-                        comp.shape = MaskShape::Object { hint, exclude: ex, seg, detail: vec![], edge };
+                        comp.shape = MaskShape::Object { hint, exclude: ex, boxes, seg, detail: vec![], edge };
                     }
                     Ok(())
                 })?;

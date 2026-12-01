@@ -165,8 +165,16 @@ fn remap(m: &mut Mask, fwd: &dyn Fn(Point) -> Point, back: &dyn Fn(Point) -> Poi
                     s.points = s.points.iter().map(|p| fwd(*p)).collect();
                 }
             }
-            MaskShape::Object { hint, exclude, seg, detail, .. } => {
+            MaskShape::Object { hint, exclude, boxes, seg, detail, .. } => {
                 hint.iter_mut().chain(exclude.iter_mut()).for_each(|p| *p = fwd(*p));
+                // (a box moves as the box around what it held, issue #490)
+                boxes.retain_mut(|b| match map_box(*b, fwd) {
+                    Some(m) => {
+                        *b = m;
+                        true
+                    }
+                    None => false,
+                });
                 remap_segs(seg, detail, fwd, back);
             }
             // (its region, issue #281, moves as a box around what it covered)
@@ -210,6 +218,13 @@ fn remap_segs(seg: &mut Option<SegMask>, detail: &mut [SegMask], fwd: &dyn Fn(Po
 const RECT_EDGE_SAMPLES: usize = 16;
 
 /// The box around `r` mapped by `f` (points along its edges), inside 0..1.
+/// An Object box mapped by `f` (issue #490): the box around its mapped edges, inside the photo (a rotation turns a
+/// box: this one holds all of it); `None` when nothing of it is left.
+pub fn map_box(b: lightcraft_develop::ObjectBox, f: &dyn Fn(Point) -> Point) -> Option<lightcraft_develop::ObjectBox> {
+    let r = map_rect([b.x0, b.y0, b.x1, b.y1], f);
+    lightcraft_develop::ObjectBox { x0: r[0], y0: r[1], x1: r[2], y1: r[3], exclude: b.exclude }.clipped()
+}
+
 fn map_rect(r: [f64; 4], f: &dyn Fn(Point) -> Point) -> [f64; 4] {
     let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for i in 0..=RECT_EDGE_SAMPLES {
@@ -280,7 +295,7 @@ mod tests {
     }
 
     fn object_at(p: Point) -> MaskShape {
-        MaskShape::Object { hint: vec![p], exclude: Vec::new(), seg: Some(seg_at(p)), detail: Vec::new(), edge: 0.0 }
+        MaskShape::Object { hint: vec![p], exclude: Vec::new(), boxes: Vec::new(), seg: Some(seg_at(p)), detail: Vec::new(), edge: 0.0 }
     }
 
     /// The centre of what `s` selects (sampled on a fine grid).
@@ -360,6 +375,7 @@ mod tests {
         m.components.push(comp(MaskShape::Object {
             hint: vec![Point::new(1e300, -1e300)],
             exclude: Vec::new(),
+            boxes: Vec::new(),
             seg: Some(SegMask { side: 1024, data: "not base64".into(), rect: Some([f64::NAN, 0.0, 2.0, -1.0]), model: None, grid: None }),
             detail: vec![SegMask { side: 0, data: String::new(), rect: None, model: None, grid: None }],
             edge: 0.0,
@@ -435,8 +451,14 @@ mod tests {
         for whole in [8.0f32, -8.0] {
             let detail = SegMask::from_logits_in(SIDE, &[8.0; SIDE * SIDE], [0.4, 0.4, 0.6, 0.6]);
             let coarse = SegMask::from_logits(SIDE, &[whole; SIDE * SIDE]);
-            let mut m =
-                mask(MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: Vec::new(), seg: Some(coarse), detail: vec![detail], edge: 0.0 });
+            let mut m = mask(MaskShape::Object {
+                hint: vec![Point::new(0.5, 0.5)],
+                exclude: Vec::new(),
+                boxes: Vec::new(),
+                seg: Some(coarse),
+                detail: vec![detail],
+                edge: 0.0,
+            });
             m.on_photo = false;
             attach(&mut m, &frame);
             let MaskShape::Object { detail, .. } = &m.components[0].shape else { panic!() };

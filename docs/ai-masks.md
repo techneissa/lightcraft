@@ -311,10 +311,10 @@ Therefore:
 
 | Command | Params | |
 |---|---|---|
-| `mask.add` | `{kind: "object", points?: [[x,y],…], exclude?: [[x,y],…], seg?}` | an Object mask (empty until clicked) |
+| `mask.add` | `{kind: "object", points?: [[x,y],…], exclude?: [[x,y],…], boxes?: [{x0,y0,x1,y1,exclude?},…], seg?}` | an Object mask (empty until clicked) |
 | `mask.add` | `{kind: "prompt", text, seg?}` | a Describe mask |
 | `mask.addComponent` | `{op: add\|subtract\|intersect, kind: "object"\|"prompt", …}` | the same as a component |
-| `mask.objectPoint` | `{x, y, exclude?: bool, id?}` | one click on the selected mask's Object selection (≤ 64 clicks) |
+| `mask.objectPoint` | `{x, y, exclude?: bool, id?}` or `{box: {x0,y0,x1,y1}, exclude?, id?}` | one click (≤ 64) or one box (≤ 16) on the selected mask's Object selection |
 | `mask.refineDetail` | `{id?, component?}` | the zoomed-in detail pass → `{started}` |
 | `segment.prepare` | `{}` | load the model and analyze the active photo → `{busy}` |
 | `segment.model.status` | `{}` | `{available, installed, remote, dir, loaded, busy, analyzing, runOn, backend, sizeBytes, license, licenseUrl, mirrors, download}` |
@@ -331,7 +331,16 @@ the model is not installed (or still downloading) fails with an error that start
 not installed"; inside LightCraft it is `ErrorKind::ModelMissing(Sam3)`, which is what the app offers the
 download on.
 
-Coordinates are normalized to the uncropped, oriented photo, like every mask shape. `seg` passes
+Coordinates are normalized to the uncropped, oriented photo, like every mask shape.
+
+A box (fork, issue #490) selects the object inside it; with `exclude` it takes that object away. The panel's
+Object tool draws one by a drag in its Rectangle mode (the default; Click mode takes clicks only), ⌥-drag for
+`exclude`. Each box is a run of SAM 3's click decoder with the box's corners as its prompt: a box that adds gets the
+include clicks inside it and every exclude click, include clicks outside every box make their own run, and the runs
+are joined (the union of what adds, less what each excluding box finds). The boxes are saved with the mask
+(`boxes`, left out when there are none) and run again for a zoomed-in pass. Core ML's converted click decoder
+takes no box (its prompt encoder adds only the include and exclude labels), so on a Mac a box runs candle's
+decoder on Core ML's click features: the photo is not analysed again. `seg` passes
 a stored segmentation (as `mask.list` / the develop settings hold it): the mask is made without
 the model. Without the model, the AI kinds fail with an error starting "The SAM 3 model is not
 installed" that says how to get it.
