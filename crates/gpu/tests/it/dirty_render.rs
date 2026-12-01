@@ -560,3 +560,61 @@ fn shared_readonly_render_keeps_zero_extra_stages_and_preserves_last() {
     let (n, _) = v.render(&s, "main stroke after shared target");
     assert!(n > 0 && n * 4 < all, "stroke after BrushFull rendered {n} of {all} tiles");
 }
+
+fn brush_mask(id: u32, stroke: lightcraft_develop::BrushStroke, adjust: lightcraft_develop::LocalAdjustments) -> Mask {
+    Mask {
+        id,
+        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Brush { strokes: vec![stroke] } }],
+        adjust,
+        ..Default::default()
+    }
+}
+
+/// Issue #416: a slider tick on a brush mask finishes only the tiles its strokes cover, with a whole render's pixels.
+#[test]
+fn a_brush_masks_slider_renders_only_its_strokes_tiles() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(1600, 1067, 1600);
+    let mut s = DevelopSettings::default();
+    planes(&mut s);
+    let adjust = lightcraft_develop::LocalAdjustments { exposure: 0.8, clarity: 20.0, ..Default::default() };
+    s.masks.push(brush_mask(7, brush_stroke(0.3, 0.3, 0.4, 0.33, 0.025, false), adjust));
+    let (all, _) = v.render(&s, "first render");
+    if let Some(m) = s.masks.last_mut() {
+        m.adjust.exposure = 1.1;
+    }
+    let (n, _) = v.render(&s, "brush mask exposure tick");
+    assert!(n > 0 && n * 4 < all, "slider tick rendered {n} of {all} tiles");
+}
+
+/// Issue #416: a brush mask's Highlights or Shadows switches the tone base on, which global Clarity then weighs by
+/// across the whole frame: painting such a mask, moving its Shadows to 0 and back, and undoing it each give a whole
+/// render's pixels.
+#[test]
+fn a_mask_that_switches_the_tone_base_matches_a_whole_render() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(1600, 1067, 1600);
+    let mut s = DevelopSettings::default();
+    s.effects.clarity = 40.0;
+    s.masks.push(brush_mask(
+        1,
+        brush_stroke(0.2, 0.2, 0.3, 0.22, 0.02, false),
+        lightcraft_develop::LocalAdjustments { exposure: 0.6, ..Default::default() },
+    ));
+    v.render(&s, "first render");
+    let shadows = lightcraft_develop::LocalAdjustments { shadows: 40.0, ..Default::default() };
+    s.masks.push(brush_mask(2, brush_stroke(0.6, 0.6, 0.7, 0.62, 0.02, false), shadows));
+    v.render(&s, "paint a brush mask with Shadows");
+    for (shadows, what) in [(0.0, "its Shadows to 0"), (55.0, "its Shadows back on"), (30.0, "its Shadows moved")] {
+        if let Some(m) = s.masks.last_mut() {
+            m.adjust.shadows = shadows;
+        }
+        v.render(&s, what);
+    }
+    s.masks.pop();
+    v.render(&s, "undo the brush mask");
+}

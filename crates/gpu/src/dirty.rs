@@ -251,17 +251,24 @@ pub(crate) struct Rest {
     info: SourceInfo,
     tables: [usize; 3],
     plan: String,
+    /// The spatial planes the render needs. The visible masks' sliders decide some of them (a mask's Highlights or Shadows
+    /// makes Clarity weigh by the tone base instead of the log luminance), and a plane switched on or off changes the
+    /// whole frame, so a mask edit that switches one renders whole (issue #416).
+    planes: local::PlaneSigmas,
 }
 
 impl Rest {
-    pub(crate) fn of(info: &SourceInfo, plan: &Plan<'_>, req: &RenderRequest) -> Rest {
+    /// With the visible masks (`Mask::renders`), in order, for [`Last::masks`]: taken out of the settings' copy, so a
+    /// render copies its masks once.
+    pub(crate) fn of(info: &SourceInfo, plan: &Plan<'_>, req: &RenderRequest) -> (Rest, Arc<[lightcraft_develop::Mask]>) {
         let mut settings = (*plan.settings).clone();
         settings.spots.clear();
         // (fork, `fork/perf-portrait-draft.md`: the linear stage says where the portrait retouching changed; Face
         // Reshape and the window the retouching reads are in the plan's frame, size and window below)
         settings.retouch = Default::default();
         // (issue #416: `dirty::masks::diff` says where the masks changed)
-        settings.masks.clear();
+        let mut masks = std::mem::take(&mut settings.masks);
+        masks.retain(|m| m.renders());
         let mut light = info.clone();
         light.mattes = None;
         light.local_tone = None;
@@ -286,7 +293,8 @@ impl Rest {
             p.native_long,
             p.draft
         );
-        Rest { settings, info: light, tables, plan }
+        let planes = local::plane_sigmas(&p.settings, p.px_per_long, p.detail_scale, req.quality);
+        (Rest { settings, info: light, tables, plan, planes }, masks.into())
     }
 }
 
@@ -300,7 +308,7 @@ pub(crate) struct Last {
     pub(crate) frame: u64,
     pub(crate) air: u32,
     /// Visible masks (`m.renders()`) that `out` was rendered with, in order (issue #416).
-    pub(crate) masks: Vec<lightcraft_develop::Mask>,
+    pub(crate) masks: Arc<[lightcraft_develop::Mask]>,
 }
 
 /// Why a render does or does not start from the view's last one (`LIGHTCRAFT_PROFILE`).

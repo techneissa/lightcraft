@@ -400,7 +400,7 @@ pub(crate) fn want_planes(
     plan: &Plan<'_>,
     host: &mut Host,
     store: Option<(&AlphaStore, &Arc<Rgb32f>)>,
-    source: usize,
+    (source, keep): (usize, bool),
     ask: &PlanesAsk,
 ) -> PlanesOut {
     let (w, h) = (plan.w, plan.h);
@@ -435,6 +435,7 @@ pub(crate) fn want_planes(
     let mut comp: Option<Buf> = None;
     let mut cpu_host: Option<(Rgb32f, Plane)> = None;
     let mut unkept = Inner::default();
+    let mut new_kept: Vec<Kept> = Vec::new();
 
     for m in wanted(&plan.settings.masks, ask.want) {
         let mut plane = if m.renders() {
@@ -453,12 +454,14 @@ pub(crate) fn want_planes(
                 let tmp = cx.zeroed(n);
                 let c = comp.get_or_insert_with(|| cx.gpu.buffer(n));
                 let reach = evaluate(cx, img, plan, host, (&mut unkept, false), m, Target { cut: Cut::whole(h), dst: &tmp, at: 0, comp: c });
-                if reach == Reach::Cheap {
-                    note_pass();
-                } else {
-                    note_evaluation();
+                let p = cx.read_plane(&tmp, w, h);
+                // a costly mask (Refine Edges, a range, an AI part) is kept, so the view's render after this overlay job
+                // reads it instead of evaluating it again
+                if let Some(r) = note_and_rows(reach, h).filter(|_| keep && !new_kept.iter().any(|k| k.key == key)) {
+                    let buf = if r.y0 == 0 && r.y1 == h { Arc::new(tmp) } else { Arc::new(r.cut(cx, &tmp, 0, w)) };
+                    new_kept.push(Kept { key, geo: plan.geo, plane: n, at: r.y0 * w, buf });
                 }
-                cx.read_plane(&tmp, w, h)
+                p
             }
         } else {
             let (limg, llog) = cpu_host.get_or_insert_with(|| (cx.read_rgb(img.lin, w, h), cx.read_plane(&img.prep.log_l, w, h)));
@@ -474,6 +477,18 @@ pub(crate) fn want_planes(
             None => plane,
         };
         out.push((m.id, out_plane));
+    }
+
+    if let Some((st, src)) = store.filter(|_| !new_kept.is_empty() && !crate::ctx::failed()) {
+        let mut g = st.lock();
+        let same_src = g.source.as_ref().is_some_and(|wk| std::ptr::eq(wk.as_ptr(), Arc::as_ptr(src)));
+        if same_src && same_mattes(&g.mattes, &plan.mattes) {
+            // (this frame's other alphas stay: the overlay job evaluated only the masks it shows)
+            let (mut used, earlier): (Vec<Kept>, Vec<Kept>) =
+                std::mem::take(&mut g.slots).into_iter().filter(|k| !new_kept.iter().any(|f| f.key == k.key)).partition(|k| k.geo == plan.geo);
+            new_kept.append(&mut used);
+            g.slots = with_earlier(new_kept, earlier, plan.geo);
+        }
     }
 
     PlanesOut { signature, planes: Some(out) }

@@ -1188,7 +1188,8 @@ pub fn render(
         // must catch them)
         .filter(|_| fault.is_none_or(|f| matches!(f, crate::Fault::DropWork | crate::Fault::BrokenElsewhere)))
         .filter(|_| !matches!(want, Want::MaskPlanes(_)))
-        .map(|_| Arc::new(crate::dirty::Rest::of(info, &plan, req)));
+        .map(|_| crate::dirty::Rest::of(info, &plan, req));
+    let (rest, rest_masks) = rest.map(|(r, m)| (Arc::new(r), m)).unzip();
     let start = cached.as_ref().and_then(|e| e.last.clone()).filter(|l| rest.as_deref() == Some(&*l.rest));
     if profiling() {
         eprintln!("  gpu dirty: {}", crate::dirty::why(rest.as_deref(), cached.as_ref().and_then(|e| e.last.as_ref())));
@@ -1257,8 +1258,15 @@ pub fn render(
     // 4. masks
     let images = crate::masks::Images { lin: &lin, sampled: &sampled, prep: &prep };
     if let Want::MaskPlanes(ask) = want {
-        let out =
-            crate::masks::cut::want_planes(&mut cx, &images, &plan, &mut host, read_stages.map(|c| (&c.alphas, src)), Arc::as_ptr(src) as usize, ask);
+        let out = crate::masks::cut::want_planes(
+            &mut cx,
+            &images,
+            &plan,
+            &mut host,
+            read_stages.map(|c| (&c.alphas, src)),
+            (Arc::as_ptr(src) as usize, !read_only),
+            ask,
+        );
         lap("masks", &mut t, &mut cx);
         return Some(Output::Masks(out));
     }
@@ -1385,10 +1393,9 @@ pub fn render(
     }
     // what to keep for the next render, once this one is known to be good
     let keep_last = || {
-        let (Some(c), Some(rest)) = (write_stages, rest.clone()) else { return };
+        let (Some(c), Some(rest), Some(masks)) = (write_stages, rest.clone(), rest_masks.clone()) else { return };
         let frame = crate::dirty::next_frame();
         let air = prep.air.to_bits();
-        let masks: Vec<lightcraft_develop::Mask> = visible_masks.iter().map(|m| (*m).clone()).collect();
         c.set_last(src, plan.geo, crate::dirty::Last { rest, lin_key: plan.lin_key, out: out.clone(), frame, air, masks });
         let changed =
             from.filter(|_| plan.keep.is_none() && req.overlay == lightcraft_pipeline::Overlay::None).map(|(l, _)| (l.frame, rects.clone()));
