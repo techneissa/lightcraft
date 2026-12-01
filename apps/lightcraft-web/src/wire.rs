@@ -99,7 +99,7 @@ impl WireJob {
             apply_crop: job.request.apply_crop,
             thumb: job.cache.as_ref().map(|(_, k)| k.to_string()),
             thumb_cached,
-            stages: job.stages.is_some().then(|| view.to_string()),
+            stages: (job.stages.is_some() && !job.stages_readonly).then(|| view.to_string()),
             overlay: job.request.overlay.to_parts(),
             window: job.request.window.map(|w| [w.x, w.y, w.w, w.h]),
         }

@@ -9,8 +9,7 @@ use lightcraft_pipeline::finish::{MASK_TERMS, effect_terms_with};
 use lightcraft_pipeline::geometry::Frame;
 use lightcraft_pipeline::masks::grid::{PosGrid, Ramp};
 use lightcraft_pipeline::masks::{
-    AlphaKeys, BRUSH_ENTRIES, BrushCache, BrushCtx, MaskAlpha, Mattes, alpha_key, brush_base, brush_chain, brush_dabs, held_brush, note_evaluation,
-    note_pass, note_stroke, rasterize_brush,
+    AlphaKeys, BRUSH_ENTRIES, BrushCache, BrushCtx, MaskAlpha, Mattes, brush_base, brush_chain, brush_dabs, held_brush, note_stroke, rasterize_brush,
 };
 use lightcraft_raster::Rgb32f;
 
@@ -18,6 +17,7 @@ use crate::ctx::{Buf, groups1, groups2};
 use crate::render::{Cx, Host, Prep, gaussian_at, map};
 
 pub(crate) mod bands;
+pub(crate) mod cut;
 
 /// The alphas of the last render's masks and the brush parts they were built from, on the device: the
 /// GPU twin of `lightcraft_pipeline::masks::AlphaCache`, kept next to the view's other stages. An
@@ -64,6 +64,16 @@ struct Kept {
     buf: Arc<Buf>,
 }
 
+impl Kept {
+    fn rows(&self, w: usize) -> Rows {
+        if w == 0 || self.buf.len == 0 {
+            return Rows::default();
+        }
+        let y0 = self.at / w;
+        Rows { y0, y1: y0 + self.buf.len / w }
+    }
+}
+
 /// A brush part's plane and the strokes it holds (`masks::brush_chain`): its rows `rows` (zero elsewhere).
 #[derive(Clone)]
 struct BrushPart {
@@ -77,22 +87,28 @@ struct BrushPart {
 
 /// Rows `y0..y1` of a frame; empty when `y0 >= y1`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Rows {
-    y0: usize,
-    y1: usize,
+pub(crate) struct Rows {
+    pub y0: usize,
+    pub y1: usize,
 }
 
 impl Rows {
-    fn len(self) -> usize {
+    pub(crate) fn len(self) -> usize {
         self.y1.saturating_sub(self.y0)
     }
 
-    fn union(self, o: Rows) -> Rows {
+    pub(crate) fn union(self, o: Rows) -> Rows {
         match (self.len(), o.len()) {
             (0, _) => o,
             (_, 0) => self,
             _ => Rows { y0: self.y0.min(o.y0), y1: self.y1.max(o.y1) },
         }
+    }
+
+    pub(crate) fn overlap(self, cut: Cut) -> Rows {
+        let y0 = self.y0.max(cut.y0);
+        let y1 = self.y1.min(cut.end());
+        if y0 < y1 { Rows { y0, y1 } } else { Rows::default() }
     }
 
     /// These rows of plane `at` (values) of `src`, a `w`-wide frame, as a buffer of their own (recorded).
@@ -101,6 +117,17 @@ impl Rows {
             0 => cx.gpu.buffer(0),
             len => cx.slice(src, at + self.y0 * w, len),
         }
+    }
+}
+
+/// Copy the rows of `src` (holding `src_rows` of a `w`-wide frame) that overlap `dst_cut` into
+/// `dst` (whose plane starting at `dst_plane_off` holds `dst_cut`).
+pub(crate) fn copy_rows_into_cut(cx: &mut Cx<'_>, src: &Buf, src_rows: Rows, dst: &Buf, dst_plane_off: usize, dst_cut: Cut, w: usize) {
+    let ov = src_rows.overlap(dst_cut);
+    if ov.len() > 0 && src.len > 0 {
+        let src_off = (ov.y0 - src_rows.y0) * w;
+        let dst_off = dst_plane_off + (ov.y0 - dst_cut.y0) * w;
+        cx.copy_range(src, src_off, dst, dst_off, ov.len() * w);
     }
 }
 
@@ -202,6 +229,10 @@ impl Cut {
         self.y0 + self.rows
     }
 
+    pub(crate) fn to_rows(self) -> Rows {
+        Rows { y0: self.y0, y1: self.end() }
+    }
+
     /// Its rows of a plane of the whole frame, `w` wide.
     fn of(self, data: &[f32], w: usize) -> &[f32] {
         data.get(self.y0 * w..self.end() * w).unwrap_or(&[])
@@ -226,6 +257,78 @@ struct BrushEnv<'a> {
     keys: AlphaKeys,
 }
 
+/// Stamp the un-inverted brush strokes `strokes` into a buffer holding ONLY the frame rows they
+/// touch (`Rows`), extending any held prefix in `parts` without allocating a whole-frame plane.
+/// Returns `None` when Auto Mask is present or a stroke's dabs exceed the device buffer limit.
+fn brush_part_rows(cx: &mut Cx<'_>, env: &BrushEnv<'_>, strokes: &[BrushStroke], parts: &mut Vec<BrushPart>, keep: bool) -> Option<(Arc<Buf>, Rows)> {
+    if strokes.iter().any(|s| s.auto_mask) {
+        return None;
+    }
+    let base = brush_base(env.keys.geo, env.keys.image, false, env.w, env.h);
+    let chain = brush_chain(strokes);
+    let hit = parts
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.base == base && !e.chain.is_empty() && e.chain.len() <= chain.len() && chain.starts_with(&e.chain))
+        .max_by_key(|(_, e)| e.chain.len())
+        .map(|(i, _)| i);
+    let (old, from) = match hit {
+        Some(i) => {
+            let e = parts.remove(i);
+            parts.push(e.clone());
+            if e.chain.len() == chain.len() {
+                return Some((e.plane, e.rows));
+            }
+            let len = e.chain.len();
+            (Some(e), len)
+        }
+        None => (None, 0),
+    };
+    // Pre-compute the row span of the strokes to stamp (and check dab buffer limits before allocating).
+    let mut final_rows = old.as_ref().map_or(Rows::default(), |e| e.rows);
+    for s in strokes.iter().skip(from) {
+        let bd = brush_dabs(s, env.frame, env.w, env.h);
+        if !dabs_fit(cx, bd.dabs.len()) {
+            return None;
+        }
+        if let Some(r) = crate::dirty::masks::stroke_box(s, env.frame, env.w, env.h) {
+            final_rows = final_rows.union(Rows { y0: r[1], y1: r[3] });
+        }
+    }
+    if final_rows.len() == 0 {
+        let empty = Arc::new(cx.gpu.buffer(0));
+        if keep && !strokes.is_empty() && from < strokes.len() {
+            parts.push(BrushPart { base, geo: env.keys.geo, chain, rows: final_rows, plane: empty.clone() });
+            while parts.len() > BRUSH_ENTRIES {
+                parts.remove(0);
+            }
+        }
+        return Some((empty, final_rows));
+    }
+    let plane = cx.zeroed(env.w * final_rows.len());
+    let mut rows = Rows::default();
+    if let Some(e) = &old {
+        if e.plane.len > 0 && e.rows.len() > 0 {
+            cx.copy_range(&e.plane, 0, &plane, (e.rows.y0 - final_rows.y0) * env.w, e.plane.len);
+        }
+        rows = e.rows;
+    }
+    let row_env = BrushEnv { cut: Cut { y0: final_rows.y0, rows: final_rows.len() }, ..*env };
+    for s in strokes.iter().skip(from) {
+        if !stamp_stroke(cx, &row_env, s, &plane, &mut rows) {
+            return None;
+        }
+    }
+    let plane = Arc::new(plane);
+    if keep && !strokes.is_empty() && from < strokes.len() {
+        parts.push(BrushPart { base, geo: env.keys.geo, chain, rows: final_rows, plane: plane.clone() });
+        while parts.len() > BRUSH_ENTRIES {
+            parts.remove(0);
+        }
+    }
+    Some((plane, final_rows))
+}
+
 /// The plane of brush strokes `strokes` on the device (`masks::brush`) over the rows `env.cut`, and the frame's rows
 /// outside which it is zero before `inverted` turns it around, or `None` when the device can't hold their dabs (the CPU
 /// rasterizes the part). Strokes that extend a part held in `parts` are stamped over a copy of its plane; the result is
@@ -243,42 +346,24 @@ fn brush_part(
     if strokes.iter().any(|s| s.auto_mask) {
         return None;
     }
-    // (a part held is the whole frame's: a band's is never held nor stamped over one)
     let whole = env.cut == Cut::whole(env.h);
-    let base = brush_base(env.keys.geo, env.keys.image, false, env.w, env.h);
-    let chain = brush_chain(strokes);
-    // the part this one extends (the longest held prefix of its strokes)
-    let hit = parts
-        .iter()
-        .enumerate()
-        .filter(|(_, e)| whole && e.base == base && !e.chain.is_empty() && e.chain.len() <= chain.len() && chain.starts_with(&e.chain))
-        .max_by_key(|(_, e)| e.chain.len())
-        .map(|(i, _)| i);
-    let plane = cx.zeroed(n);
-    let (mut rows, from) = match hit {
-        Some(i) => {
-            // (the most recently used goes last)
-            let e = parts.remove(i);
-            parts.push(e.clone());
-            if e.plane.len > 0 {
-                cx.copy_range(&e.plane, 0, &plane, e.rows.y0 * env.w, e.plane.len);
+    let (plane, rows) = if keep || whole {
+        let (full, rows) = brush_part_rows(cx, env, strokes, parts, keep)?;
+        let out = cx.zeroed(n);
+        copy_rows_into_cut(cx, &full, rows, &out, 0, env.cut, env.w);
+        (out, rows)
+    } else {
+        // Banded export / full-size render (keeps nothing): stamp only `env.cut` directly.
+        let plane = cx.zeroed(n);
+        let mut rows = Rows::default();
+        for s in strokes {
+            if !stamp_stroke(cx, env, s, &plane, &mut rows) {
+                return None;
             }
-            (e.rows, e.chain.len())
         }
-        None => (Rows::default(), 0),
+        (plane, rows)
     };
-    for s in strokes.iter().skip(from) {
-        if !stamp_stroke(cx, env, s, &plane, &mut rows) {
-            return None;
-        }
-    }
-    if keep && whole && !strokes.is_empty() && from < strokes.len() {
-        parts.push(BrushPart { base, geo: env.keys.geo, chain, rows, plane: Arc::new(rows.cut(cx, &plane, 0, env.w)) });
-        while parts.len() > BRUSH_ENTRIES {
-            parts.remove(0);
-        }
-    }
-    if inverted {
+    if inverted && n > 0 {
         // (the kernel's unused `c` binding is writable, so it can't be the unused read-only dummy as well)
         let unused = cx.gpu.buffer(1);
         cx.run("finalize", &[n as u32, 0, 0, 1, 1f32.to_bits()], &[None, None, None, Some(&unused), Some(&plane)], groups1(n));
@@ -436,24 +521,6 @@ fn gradient(p: &mut Vec<u32>, aux: &mut Vec<f32>, grid: Option<&PosGrid>, ramp: 
     true
 }
 
-/// Fork (issue #288): Relight's planes (`relit`, each `n` texels) into the stack `alpha` after its first `from`; one the
-/// last render had (`kept`) is copied on the device.
-fn upload_relit(cx: &mut Cx<'_>, relit: &[lightcraft_pipeline::masks::Evaluated], alpha: &Buf, from: usize, n: usize, kept: &[Relit]) {
-    for (k, e) in relit.iter().enumerate() {
-        if let Some((_, stack, at)) = kept.iter().find(|(a, ..)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(&e.alpha))) {
-            cx.copy_range(stack, *at, alpha, (from + k) * n, n);
-            continue;
-        }
-        #[cfg(test)]
-        tests::UPLOADS.with(|c| c.set(c.get() + 1));
-        let plane = e.alpha.to_plane();
-        if plane.data.len() == n {
-            let buf = cx.gpu.upload(&plane.data);
-            cx.copy_into(&buf, alpha, (from + k) * n);
-        }
-    }
-}
-
 /// The alphas a render of frame `geo` kept, and after them the ones of earlier windows and scales in `old` (most recent
 /// first) up to [`lightcraft_pipeline::masks::KEPT_ALPHAS`] and [`lightcraft_pipeline::masks::KEPT_ALPHA_BYTES`]: a pan
 /// back or a zoom to a scale seen before finds its masks (issue #175). Of this frame only the alphas the render used are
@@ -480,7 +547,7 @@ fn with_earlier(used: Vec<Kept>, old: Vec<Kept>, geo: u64) -> Vec<Kept> {
 }
 
 /// Refine Edges' sigma (px) at setting `refine` (0..100) on a `w × h` frame.
-fn refine_sigma(frame: &Frame, (w, h): (usize, usize), refine: f64) -> f32 {
+pub(crate) fn refine_sigma(frame: &Frame, (w, h): (usize, usize), refine: f64) -> f32 {
     let k = (refine / 100.0).clamp(0.0, 1.0) as f32;
     (0.04 * frame.output_long(w, h) as f32 * k).max(1.0)
 }
@@ -689,98 +756,6 @@ fn evaluate(
         cx.copy_into(&refined, dst, at * n);
     }
     reach
-}
-
-/// Evaluate the masks (`lightcraft_pipeline::masks::evaluate`) over the whole frame: their alpha planes (concatenated,
-/// followed by the blurred chromaticity when local Moiré / Noise need it) and their adjustment terms. Shapes without a
-/// kernel (Sky, Subject, …) run on the CPU. (A render that keeps nothing evaluates them band by band instead when they
-/// are large: [`bands`].)
-///
-/// `store`: the view's alphas of the last render (see [`AlphaStore`]); without one every mask is evaluated.
-pub(crate) fn masks(
-    cx: &mut Cx<'_>,
-    img: &Images<'_>,
-    plan: &Plan<'_>,
-    host: &mut Host,
-    store: Option<(&AlphaStore, &Arc<Rgb32f>)>,
-) -> (Option<Arc<Buf>>, Vec<[f32; MASK_TERMS]>) {
-    let s = &*plan.settings;
-    let list: Vec<_> = s.masks.iter().filter(|m| m.renders()).collect();
-    // (fork, issue #288: Relight's light, as local adjustments after the masks, `lightcraft_pipeline::relight`)
-    let relit = lightcraft_pipeline::relight::masks(plan);
-    if list.is_empty() && relit.is_empty() {
-        return (None, Vec::new());
-    }
-    let (w, h) = (plan.w, plan.h);
-    let n = w * h;
-    let stack = list.len() + relit.len();
-    let ev = s.light.exposure as f32;
-    let planes = Arc::new(cx.zeroed(n * stack + if img.prep.chroma.is_some() { 3 * n } else { 0 }));
-    let alpha: &Buf = &planes;
-    if let Some(ch) = &img.prep.chroma {
-        cx.copy_into(ch, alpha, n * stack);
-    }
-    let comp = cx.gpu.buffer(n);
-    let mut guard = store.map(|(s, _)| s.lock());
-    let mut unkept = Inner::default();
-    let held: &mut Inner = guard.as_deref_mut().unwrap_or(&mut unkept);
-    // another picture (the next photo, a sharper level, the Denoise mix): nothing held was made from this one
-    if let Some((_, src)) = store
-        && !held.source.as_ref().is_some_and(|w| std::ptr::eq(w.as_ptr(), Arc::as_ptr(src)))
-    {
-        *held = Inner { source: Some(Arc::downgrade(src)), ..Inner::default() };
-    }
-    // the alphas of the last render, when it had the same segmentation mattes (taken out: hand back the ones used)
-    let same = match (&held.mattes, &plan.mattes) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        _ => false,
-    };
-    let old = if same { std::mem::take(&mut held.slots) } else { Vec::new() };
-    upload_relit(cx, &relit, alpha, list.len(), n, &std::mem::take(&mut held.relit));
-    // (each copied out of this render's stack, which goes with the render; only with a store)
-    let mut used: Vec<Kept> = Vec::new();
-    let keys = AlphaKeys { geo: plan.geo, image: plan.lin_key };
-    for (mi, m) in list.iter().enumerate() {
-        let key = alpha_key(m, keys, ev);
-        // (the mask's Amount scales its effect terms, not its alpha: see `effect_terms`)
-        let fresh = !used.iter().any(|u| u.key == key);
-        if let Some(k) = old.iter().find(|k| k.key == key && k.plane == n) {
-            // (the stack is zeroed: only the rows kept are copied)
-            if k.buf.len > 0 {
-                cx.copy_range(&k.buf, 0, alpha, mi * n + k.at, k.buf.len);
-            }
-            if fresh {
-                used.push(Kept { geo: plan.geo, ..k.clone() });
-            }
-        } else {
-            let reach = evaluate(cx, img, plan, host, (held, store.is_some()), m, Target { cut: Cut::whole(h), dst: alpha, at: mi, comp: &comp });
-            // (a one-pass mask is evaluated on every render: counted apart from the alphas built)
-            if reach == Reach::Cheap {
-                note_pass()
-            } else {
-                note_evaluation()
-            }
-            let rows = match reach {
-                Reach::Cheap => None,
-                Reach::Rows(r) => Some(r),
-                Reach::Whole => Some(Rows { y0: 0, y1: h }),
-            };
-            if let Some(r) = rows.filter(|_| fresh && store.is_some()) {
-                used.push(Kept { key, geo: plan.geo, plane: n, at: r.y0 * w, buf: Arc::new(r.cut(cx, alpha, mi * n, w)) });
-            }
-        }
-    }
-    // (a render that failed is redone on the CPU: what it left on the device is not kept)
-    if !crate::ctx::failed() {
-        held.mattes = plan.mattes.clone();
-        held.slots = with_earlier(used, old, plan.geo);
-        // (a stack past the kept alphas' bound, a very large view, is let go whole)
-        if store.is_some() && planes.len.saturating_mul(4) <= lightcraft_pipeline::masks::KEPT_ALPHA_BYTES {
-            held.relit = relit.iter().enumerate().map(|(k, e)| (Arc::downgrade(&e.alpha), planes.clone(), (list.len() + k) * n)).collect();
-        }
-    }
-    (Some(planes), terms(plan, &list, &relit))
 }
 
 /// The adjustment terms of the masks `list` and Relight's `relit`, in the order of their planes.

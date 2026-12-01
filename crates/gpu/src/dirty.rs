@@ -13,6 +13,7 @@
 //! image, red eye, LaMa spots and the camera's local tone map (the linear stage on the CPU).
 
 pub(crate) mod cut;
+pub(crate) mod masks;
 
 use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,6 +182,27 @@ impl Tiles {
         }
     }
 
+    pub(crate) fn set(&mut self, tx: usize, ty: usize) {
+        if let Some(v) = self.on.get_mut(ty * self.cols + tx) {
+            *v = true;
+        }
+    }
+
+    /// Row span `[y0, y1)` covering every active tile (clamped to the image height); empty (`rows = 0`)
+    /// when no tile is active.
+    pub(crate) fn row_cut(&self) -> crate::masks::Cut {
+        let (_, h) = self.size;
+        let (mut lo, mut hi) = (usize::MAX, 0usize);
+        for ty in 0..self.rows() {
+            let row = self.on.get(ty * self.cols..(ty + 1) * self.cols).unwrap_or(&[]);
+            if row.iter().any(|v| *v) {
+                lo = lo.min(ty * TILE);
+                hi = hi.max(((ty + 1) * TILE).min(h));
+            }
+        }
+        if lo < hi { crate::masks::Cut { y0: lo, rows: hi - lo } } else { crate::masks::Cut { y0: 0, rows: 0 } }
+    }
+
     /// The tiles as few rectangles (in pixels, inside the output): each row's runs, a run that continues one of the row
     /// above with the same columns joining it.
     pub(crate) fn rects(&self) -> Vec<Rect> {
@@ -220,8 +242,8 @@ impl Tiles {
     }
 }
 
-/// Everything a render depends on but the spots and the portrait retouching: when it is the same, a render differs from
-/// the last one only where its spots or its retouching drew differently.
+/// Everything a render depends on but the spots, the portrait retouching and the masks: when it is the same, a render
+/// differs from the last one only where its spots, retouching or masks drew differently.
 #[derive(Debug, PartialEq)]
 pub(crate) struct Rest {
     settings: DevelopSettings,
@@ -238,6 +260,8 @@ impl Rest {
         // (fork, `fork/perf-portrait-draft.md`: the linear stage says where the portrait retouching changed; Face
         // Reshape and the window the retouching reads are in the plan's frame, size and window below)
         settings.retouch = Default::default();
+        // (issue #416: `dirty::masks::diff` says where the masks changed)
+        settings.masks.clear();
         let mut light = info.clone();
         light.mattes = None;
         light.local_tone = None;
@@ -275,6 +299,8 @@ pub(crate) struct Last {
     pub(crate) out: Arc<Buf>,
     pub(crate) frame: u64,
     pub(crate) air: u32,
+    /// Visible masks (`m.renders()`) that `out` was rendered with, in order (issue #416).
+    pub(crate) masks: Vec<lightcraft_develop::Mask>,
 }
 
 /// Why a render does or does not start from the view's last one (`LIGHTCRAFT_PROFILE`).
@@ -282,7 +308,7 @@ pub(crate) fn why(rest: Option<&Rest>, last: Option<&Last>) -> &'static str {
     match (rest, last) {
         (None, _) => "not eligible",
         (_, None) => "no last render",
-        (Some(r), Some(l)) if *r != *l.rest => "more than the spots and the retouching changed",
+        (Some(r), Some(l)) if *r != *l.rest => "more than the spots, retouching and masks changed",
         _ => "from the last render",
     }
 }
@@ -293,9 +319,11 @@ pub(crate) struct Redone {
     pub(crate) rects: Vec<Rect>,
 }
 
-/// Whether a render may start from the view's last one: no fault asked for, nothing on the CPU before the planes
-/// (spots drawn on the CPU, the camera's local tone map, a lens blur), no red eye, and no visible mask that reads the image.
-pub(crate) fn eligible(info: &SourceInfo, plan: &Plan<'_>) -> bool {
+/// Whether a linear-stage edit (spots / portrait retouching, where `plan.lin_key != last.lin_key`) may redo only its
+/// dirty tiles: nothing on the CPU before the planes (spots drawn on the CPU, the camera's local tone map, a lens
+/// blur), no red eye, and no visible mask that reads the image (a mask-only edit with `plan.lin_key == last.lin_key`
+/// leaves `lin` untouched, so it does not require this).
+pub(crate) fn eligible_linear(info: &SourceInfo, plan: &Plan<'_>) -> bool {
     let s = &*plan.settings;
     !lightcraft_pipeline::local_tone::enabled(info, s)
         && !lightcraft_pipeline::lens_blur::renders(s)
