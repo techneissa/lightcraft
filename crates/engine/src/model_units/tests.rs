@@ -122,23 +122,66 @@ fn the_fastest_option_whose_output_matches_is_chosen() {
     assert_eq!(outcome(Unit::CoreMlAll), Some((Outcome::Ok, Some(3_000), Some(400.0))));
     // faster, but not the reference's output: skipped
     assert_eq!(outcome(Unit::CoreMlNeuralEngine), Some((Outcome::Mismatch, Some(5_000), Some(300.0))));
-    assert_eq!(chosen(&t), Some((Unit::CoreMlAll, 400.0)));
+    assert_eq!(chosen(&t, false), Some((Unit::CoreMlAll, 400.0)));
     // a fast run is timed over several runs: the mean of one run
     let fast = run(vec![fake(Unit::CoreMlGpu, 10, 3, &REF)]);
     assert_eq!(fast[0].run_ms, Some(3.0));
     let record = super::Record { key: "k".into(), options: t, complete: true };
     assert_eq!(
-        order(Some(&record), "k", Unit::CoreMlGpu),
+        order(Some(&record), "k", Unit::CoreMlGpu, false),
         [Unit::CoreMlAll, Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu],
         "matching options fastest first, the mismatched one never, candle last"
     );
+}
+
+/// #402: with Automatic, Core ML on the CPU alone (no GPU memory) goes first while it is at most
+/// `LOW_MEMORY_SLOWER` times slower than the fastest; much slower, or with Core ML chosen in Settings, the fastest.
+#[test]
+fn automatic_takes_the_cpu_alone_unless_it_is_much_slower() {
+    let close = run(vec![fake(Unit::CoreMlCpu, 10, 1_200, &REF), fake(Unit::CoreMlGpu, 10, 700, &REF)]);
+    assert_eq!(chosen(&close, true).map(|c| c.0), Some(Unit::CoreMlCpu));
+    assert_eq!(chosen(&close, false).map(|c| c.0), Some(Unit::CoreMlGpu));
+    let record = super::Record { key: "k".into(), options: close, complete: true };
+    assert_eq!(order(Some(&record), "k", Unit::CoreMlCpu, true)[..2], [Unit::CoreMlCpu, Unit::CoreMlGpu]);
+    let slow = run(vec![fake(Unit::CoreMlCpu, 10, 700 * 3, &REF), fake(Unit::CoreMlGpu, 10, 700, &REF)]);
+    assert_eq!(chosen(&slow, true).map(|c| c.0), Some(Unit::CoreMlGpu));
+}
+
+/// #402: a measurement made before the CPU alone became the reference goes on from there, once the app is idle: only
+/// the new reference loads, not the options already measured (the Neural Engine ones went over the load cap).
+#[test]
+fn a_new_reference_is_measured_alone() {
+    let cap = LOAD_CAP.as_millis() as u64;
+    let old = run(vec![fake(Unit::CoreMlGpu, 10, 700, &REF), fake(Unit::CoreMlAll, cap + 1, 1, &REF), fake(Unit::CandleGpu, 10, 6_000, &REF)]);
+    let clock = Arc::new(FakeClock::default());
+    let probe = FakeProbe::new(
+        &clock,
+        vec![
+            fake(Unit::CoreMlCpu, 10, 1_200, &REF),
+            fake(Unit::CoreMlGpu, 10, 700, &REF),
+            fake(Unit::CoreMlAll, cap + 1, 1, &REF),
+            fake(Unit::CandleGpu, 10, 6_000, &REF),
+        ],
+    );
+    // (timed on the CPU, it waits until the app is idle, like the Neural Engine; Automatic loads on it meanwhile)
+    let busy = Rules { neural_now: Arc::new(|| false), ..rules() };
+    let (end, waiting, _) = measure_with(&probe, &clock, &busy, old.clone());
+    assert_eq!(end, End::Later);
+    assert!(probe.loaded().is_empty());
+    let record = super::Record { key: "k".into(), options: waiting, complete: false };
+    assert_eq!(order(Some(&record), "k", Unit::CoreMlCpu, true)[0], Unit::CoreMlCpu);
+    assert_eq!(order(Some(&record), "k", Unit::CoreMlCpu, false)[0], Unit::CoreMlGpu);
+    let (end, saved, complete) = measure_with(&probe, &clock, &rules(), old);
+    assert_eq!((end, complete), (End::Complete, true));
+    assert_eq!(probe.loaded(), [Unit::CoreMlCpu]);
+    assert_eq!(chosen(&saved, true).map(|c| c.0), Some(Unit::CoreMlCpu));
 }
 
 #[test]
 fn a_failing_chosen_option_hands_over_to_the_next() {
     let t = run(vec![fake(Unit::CoreMlGpu, 10, 650, &REF), fake(Unit::CoreMlNeuralEngine, 10, 300, &REF)]);
     let record = super::Record { key: "k".into(), options: t, complete: true };
-    let plan = Plan::from_order(&order(Some(&record), "k", Unit::CoreMlGpu), ComputeUnits::CpuAndGpu);
+    let plan = Plan::from_order(&order(Some(&record), "k", Unit::CoreMlGpu, false), ComputeUnits::CpuAndGpu);
     assert!(!plan.candle_first);
     assert_eq!(plan.coreml.first(), ComputeUnits::CpuAndNeuralEngine);
     // the chosen units fail to load: the next ones run the model
@@ -148,11 +191,11 @@ fn a_failing_chosen_option_hands_over_to_the_next() {
     let t = run(vec![fake(Unit::CoreMlGpu, 10, 650, &REF), Fake { loads: false, ..fake(Unit::CoreMlAll, 10, 1, &REF) }]);
     assert_eq!(t[1].outcome, Outcome::Failed);
     let record = super::Record { key: "k".into(), options: t, complete: true };
-    assert_eq!(order(Some(&record), "k", Unit::CoreMlGpu), [Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu]);
+    assert_eq!(order(Some(&record), "k", Unit::CoreMlGpu, false), [Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu]);
     // candle on the GPU measured fastest: candle first
     let t = run(vec![fake(Unit::CoreMlGpu, 10, 650, &REF), fake(Unit::CandleGpu, 10, 100, &REF)]);
     let record = super::Record { key: "k".into(), options: t, complete: true };
-    let plan = Plan::from_order(&order(Some(&record), "k", Unit::CoreMlGpu), ComputeUnits::CpuAndGpu);
+    let plan = Plan::from_order(&order(Some(&record), "k", Unit::CoreMlGpu, false), ComputeUnits::CpuAndGpu);
     assert!(plan.candle_first);
     assert_eq!(plan.runtime(lightcraft_coreml::Runtime::Automatic), lightcraft_coreml::Runtime::Candle);
     assert_eq!(plan.runtime(lightcraft_coreml::Runtime::CoreMl), lightcraft_coreml::Runtime::CoreMl);
@@ -164,12 +207,12 @@ fn a_new_key_is_measured_again_and_old_measurements_are_not_used() {
     let t = run(vec![fake(Unit::CoreMlGpu, 10, 650, &REF), fake(Unit::CoreMlAll, 10, 100, &REF)]);
     units.store("m", "files-1 shape mac", t, true);
     assert!(units.measured("m", "files-1 shape mac"));
-    assert_eq!(units.order("m", "files-1 shape mac", Unit::CoreMlGpu)[0], Unit::CoreMlAll);
+    assert_eq!(units.order("m", "files-1 shape mac", Unit::CoreMlGpu, false)[0], Unit::CoreMlAll);
     // new model files, another macOS or another chip: not measured, and loads as before until it is
     assert!(!units.measured("m", "files-2 shape mac"));
-    assert_eq!(units.order("m", "files-2 shape mac", Unit::CoreMlGpu), [Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu]);
+    assert_eq!(units.order("m", "files-2 shape mac", Unit::CoreMlGpu, false), [Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu]);
     // and a model never measured loads on its unit of old
-    assert_eq!(units.order("other", "k", Unit::CoreMlAll), [Unit::CoreMlAll, Unit::CandleGpu, Unit::CandleCpu]);
+    assert_eq!(units.order("other", "k", Unit::CoreMlAll, false), [Unit::CoreMlAll, Unit::CandleGpu, Unit::CandleCpu]);
     units.forget("m");
     assert!(!units.measured("m", "files-1 shape mac"));
 }
@@ -197,13 +240,13 @@ fn an_option_over_the_load_cap_is_remembered_and_dropped() {
     again.open(Some(file.clone()));
     assert_eq!(again.record("m").map(|r| r.options[1].outcome), Some(Outcome::LoadCap));
     assert!(again.measured("m", "k"));
-    assert_eq!(again.order("m", "k", Unit::CoreMlGpu), [Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu]);
+    assert_eq!(again.order("m", "k", Unit::CoreMlGpu, false), [Unit::CoreMlGpu, Unit::CandleGpu, Unit::CandleCpu]);
     // the reference itself over the cap: nothing to compare with, and its units are not tried either
     let t = run(vec![fake(Unit::CoreMlAll, cap + 1, 10, &REF), fake(Unit::CoreMlGpu, 10, 650, &REF)]);
     assert_eq!(t[0].outcome, Outcome::LoadCap);
     assert_eq!(t[1].outcome, Outcome::Mismatch);
     let record = super::Record { key: "k".into(), options: t, complete: true };
-    let order = order(Some(&record), "k", Unit::CoreMlAll);
+    let order = order(Some(&record), "k", Unit::CoreMlAll, false);
     assert_eq!(order, [Unit::CandleGpu, Unit::CandleCpu]);
     // and a load never tries Core ML, also with Core ML chosen in Settings (the load's own plan for it included)
     let plan = Plan::from_order(&order, ComputeUnits::All);
@@ -239,7 +282,7 @@ fn a_stopped_measurement_keeps_the_options_it_finished() {
     let (end, saved, complete) = measure_with(&probe, &clock, &rules(), saved);
     assert_eq!((end, complete), (End::Complete, true));
     assert_eq!(probe.loaded(), [Unit::CoreMlGpu, Unit::CoreMlAll, Unit::CandleGpu]);
-    assert_eq!(chosen(&saved), Some((Unit::CoreMlAll, 400.0)));
+    assert_eq!(chosen(&saved, false), Some((Unit::CoreMlAll, 400.0)));
     // a measurement that stops before anything finished files nothing
     let probe = FakeProbe::new(&clock, vec![fake(Unit::CoreMlGpu, 10, 10, &REF)]);
     let (end, saved, _) = measure_with(&probe, &clock, &Rules { wait: Arc::new(|| true), ..rules() }, Vec::new());
@@ -264,7 +307,7 @@ fn neural_engine_options_wait_while_a_load_is_left_behind() {
         assert_eq!((end, complete), (End::Later, false));
         assert_eq!(probe.loaded(), [Unit::CoreMlGpu, Unit::CandleGpu]);
         let record = super::Record { key: "k".into(), options: saved.clone(), complete };
-        assert_eq!(order(Some(&record), "k", Unit::CoreMlGpu)[0], Unit::CoreMlGpu, "what was measured is used meanwhile");
+        assert_eq!(order(Some(&record), "k", Unit::CoreMlGpu, false)[0], Unit::CoreMlGpu, "what was measured is used meanwhile");
         // the next launch while they still wait loads nothing, not even the reference (a second copy of a model in use)
         let probe = FakeProbe::new(&clock, options.clone());
         let (end, again, complete) = measure_with(&probe, &clock, &held, saved.clone());
@@ -276,7 +319,7 @@ fn neural_engine_options_wait_while_a_load_is_left_behind() {
         let (end, saved, complete) = measure_with(&probe, &clock, &rules(), saved);
         assert_eq!((end, complete), (End::Complete, true));
         assert_eq!(probe.loaded(), [Unit::CoreMlGpu, Unit::CoreMlAll, Unit::CoreMlNeuralEngine]);
-        assert_eq!(chosen(&saved), Some((Unit::CoreMlNeuralEngine, 300.0)));
+        assert_eq!(chosen(&saved, false), Some((Unit::CoreMlNeuralEngine, 300.0)));
     }
 }
 
@@ -339,7 +382,7 @@ fn a_neural_engine_reference_waits_while_a_load_is_left_behind() {
     let (end, saved, complete) = measure_with(&probe, &clock, &rules(), saved);
     assert_eq!((end, complete), (End::Complete, true));
     assert_eq!(probe.loaded(), [Unit::CoreMlAll, Unit::CoreMlGpu]);
-    assert_eq!(chosen(&saved), Some((Unit::CoreMlAll, 400.0)));
+    assert_eq!(chosen(&saved, false), Some((Unit::CoreMlAll, 400.0)));
 }
 
 /// F2: time a run spends waiting for the app (a long Learn My Edits batch) is not the run's: on the measurement's

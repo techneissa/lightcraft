@@ -2,9 +2,22 @@
 //! ([`lightcraft_engine::memory::set_release_hook`]). The platform call lives in
 //! `lightcraft-sysmem`, the workspace's only crate allowed `unsafe`.
 
-/// Install the hook.
+/// Install the allocator release hook and the OS memory-pressure listener.
 pub fn install() {
     lightcraft_engine::memory::set_release_hook(release);
+    lightcraft_sysmem::watch_memory_pressure(on_memory_pressure);
+}
+
+/// Warn: give back the GPU's recycled buffers and the allocator's free pages, which cost nothing to make again.
+/// Critical: also let go of every AI model and cache not in use; the next mask loads its models again.
+fn on_memory_pressure(level: lightcraft_sysmem::Pressure) {
+    let freed = match level {
+        lightcraft_sysmem::Pressure::Critical => lightcraft_engine::idle::release_all(),
+        lightcraft_sysmem::Pressure::Warn => Vec::new(),
+    };
+    lightcraft_engine::gpu::trim_pool(0);
+    release();
+    log::info!("memory pressure ({level:?}): GPU pool and free pages given back; models released: {}", freed.join(", "));
 }
 
 fn release() {

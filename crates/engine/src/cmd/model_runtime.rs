@@ -72,18 +72,19 @@ fn rows(s: &Session) -> Value {
                 "coremlBytes": published(model).map(|(b, _)| b),
                 "license": published(model).map(|(_, l)| l),
                 "download": download_json(s.model_runtimes.download_state(model)),
-                "units": units_json(model),
+                "units": units_json(model, s.model_runtimes.get(model)),
             })
         })
         .collect();
     json!({"models": models})
 }
 
-/// `model`'s measured units (issue #267): the chosen one and its time, each option's, and whether it is being measured.
-fn units_json(model: &str) -> Value {
+/// `model`'s measured units (issue #267): the one a load with `runtime` takes first and its time, each option's, and
+/// whether it is being measured.
+fn units_json(model: &str, runtime: Runtime) -> Value {
     let units = crate::model_units::shared();
     let record = units.record(model);
-    let chosen = record.as_ref().and_then(|r| crate::model_units::chosen(&r.options));
+    let chosen = record.as_ref().and_then(|r| crate::model_units::chosen(&r.options, runtime == Runtime::Automatic));
     json!({
         "chosen": chosen.map(|(u, _)| u.id()),
         "runMs": chosen.map(|(_, ms)| ms),

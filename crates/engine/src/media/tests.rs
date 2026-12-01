@@ -811,3 +811,31 @@ fn a_thumbnail_is_cut_from_the_decoded_full_source() {
     let cached = s.media.get(p.id, SourceLevel::Thumb).unwrap();
     assert_eq!((cached.width, cached.height), (512, 341), "a thumbnail-sized source is kept, not the full source");
 }
+
+/// Issue #436: resting at Fit drops the originals and trims rendered previews, but keeps the decoded previews and
+/// thumbnails the read-ahead prepared for the neighbours (it does not prepare them again: the next step would decode
+/// while the user waits).
+#[test]
+fn a_rest_keeps_the_neighbours_previews() {
+    let mut cache = MediaCache::default();
+    let (active, neighbour) = (PhotoId(1), PhotoId(2));
+    cache.set_on_screen(Some(active));
+    let small = Arc::new(Rgb32f::from_fn(32, 32, |_, _| [0.5, 0.5, 0.5]));
+    cache.insert(active, SourceLevel::Full, small.clone());
+    cache.insert(active, SourceLevel::Preview, small.clone());
+    cache.insert(neighbour, SourceLevel::Preview, small.clone());
+    cache.insert(neighbour, SourceLevel::Thumb, small);
+    for i in 0..4u128 {
+        let img = Arc::new(Rgba8 { width: 2048, height: 1024, data: vec![[1, 2, 3, 255]; 2048 * 1024] });
+        cache.rendered.put(lightcraft_preview::Hash128(i + 1), img);
+    }
+    let rendered = cache.rendered.mem_usage().1;
+
+    cache.release_at_rest();
+
+    assert!(!cache.has_source(active, SourceLevel::Full), "original dropped at rest");
+    assert!(cache.rendered.mem_usage().1 < rendered, "rendered previews trimmed");
+    assert!(cache.has_source(active, SourceLevel::Preview));
+    assert!(cache.has_source(neighbour, SourceLevel::Preview), "the read-ahead's preview kept");
+    assert!(cache.has_source(neighbour, SourceLevel::Thumb), "thumbnail kept");
+}

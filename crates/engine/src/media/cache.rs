@@ -85,6 +85,10 @@ pub(crate) fn rendered_budget(share: usize) -> usize {
     (share / 4).max(RENDERED_MEM_BYTES.min(share / 2))
 }
 
+/// Most bytes of rendered previews kept in memory when the loupe rests at Fit (issue #436); the disk cache still holds
+/// them and the active view's texture is already on the GPU.
+pub const REST_RENDERED_BYTES: usize = 16 << 20;
+
 impl MediaCache {
     /// Keep rendered thumbnails on disk in `dir` as well. The cache this replaces is retired
     /// (its files stay): render jobs still holding it can't write through it any more, even
@@ -145,6 +149,23 @@ impl MediaCache {
     /// background: nobody pans it; the next window render decodes it again).
     pub fn release_originals(&mut self) {
         self.full.clear();
+    }
+
+    /// The loupe has rested at Fit (issue #436): drop the full-size originals and keep at most [`REST_RENDERED_BYTES`]
+    /// of rendered previews in memory (the rest stay on disk). The decoded previews and thumbnails stay: the read-ahead
+    /// prepared the neighbours' and does not prepare them again, so dropping them would make the next step decode
+    /// while the user waits.
+    pub fn release_at_rest(&mut self) {
+        let before = self.held();
+        self.full.clear();
+        while self.rendered.mem_usage().1 > REST_RENDERED_BYTES {
+            if self.rendered.evict_oldest().is_none() {
+                break;
+            }
+        }
+        if self.held() < before {
+            crate::idle::note_work();
+        }
     }
 
     fn trim_full(&mut self) {

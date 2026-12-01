@@ -27,8 +27,17 @@ use objc2_foundation::{NSArray, NSDictionary, NSError, NSInteger, NSNumber, NSOp
 use crate::layout::{Elem, contiguous, gather};
 use crate::{ComputeUnits, Data, Error, Output, Result, Tensor};
 
-/// A loaded `MLModel`.
-pub(crate) struct Handle(Retained<MLModel>);
+/// A loaded `MLModel`. Dropped inside an autorelease pool so any Objective-C objects autoreleased during
+/// `-[MLModel dealloc]` are drained even on plain Rust worker threads.
+pub(crate) struct Handle(Option<Retained<MLModel>>);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        if let Some(model) = self.0.take() {
+            autoreleasepool(|_| drop(model));
+        }
+    }
+}
 
 // SAFETY: an `MLModel` has no thread affinity (Apple documents loading and predicting off the main thread), and its
 // reference count is atomic. `Model` keeps the handle behind a `Mutex`, so only one thread uses it at a time.
@@ -155,7 +164,7 @@ pub(crate) fn load(compiled: &Path, units: ComputeUnits, function: Option<&str>)
         if inputs.is_empty() || outputs.is_empty() {
             return Err(Error::Load("the model lists no inputs or no outputs".into()));
         }
-        Ok((Handle(model), inputs, outputs))
+        Ok((Handle(Some(model)), inputs, outputs))
     })
 }
 
@@ -255,11 +264,14 @@ pub(crate) fn predict(handle: &Handle, inputs: &[Tensor<'_>], outputs: &[&str]) 
             unsafe { msg_send![MLDictionaryFeatureProvider::alloc(), initWithDictionary: &*dict, error: &mut err] };
         let provider = provider.ok_or_else(|| Error::Input(describe(err)))?;
         let provider: &ProtocolObject<dyn MLFeatureProvider> = ProtocolObject::from_ref(&*provider);
+        let Some(model) = handle.0.as_deref() else {
+            return Err(Error::Unavailable);
+        };
         let mut err: Option<Retained<NSError>> = None;
         // SAFETY: checked in `available`; the input names were checked against the model's description; received as
         // optional with an NSError out-parameter.
         let result: Option<Retained<ProtocolObject<dyn MLFeatureProvider>>> =
-            unsafe { msg_send![&*handle.0, predictionFromFeatures: provider, error: &mut err] };
+            unsafe { msg_send![model, predictionFromFeatures: provider, error: &mut err] };
         let result = result.ok_or_else(|| Error::Predict(describe(err)))?;
         outputs.iter().map(|output| read_named(&result, output)).collect()
     })

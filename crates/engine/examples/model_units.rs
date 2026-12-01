@@ -33,7 +33,7 @@ fn main() {
                 continue;
             }
         };
-        let best = chosen(&options).map(|(u, _)| u.id());
+        let best = chosen(&options, true).map(|(u, _)| u.id());
         for t in &options {
             let secs = |v: Option<u64>| v.map_or("–".to_string(), |ms| format!("{:.2} s", ms as f64 / 1000.0));
             let ms = |v: Option<f64>| v.map_or("–".to_string(), |ms| format!("{ms:.1} ms"));

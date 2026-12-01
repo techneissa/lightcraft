@@ -278,10 +278,14 @@ fn one(probe: &Arc<dyn Probe>, clock: &Arc<dyn Clock>, unit: Unit, rules: &Rules
 
 /// What happens to option `unit` before it is measured: `Some` skips it (with the timing to add, if any).
 fn before_option(out: &[Timing], unit: Unit, rules: &Rules, later: &mut bool) -> Option<Option<Timing>> {
-    if !unit.neural_engine() {
+    // (Core ML on the CPU alone waits for the same moment: the app's own work on the CPU slowed BiRefNet's run from
+    // 1.2 s to 16.6 s, and the measured time decides whether Automatic takes it; issue #402)
+    if !unit.neural_engine() && unit != Unit::CoreMlCpu {
         return None;
     }
-    if let Some(c) = out.iter().find(|t| t.outcome == Outcome::LoadCap && t.unit().is_some_and(Unit::neural_engine)) {
+    if unit.neural_engine()
+        && let Some(c) = out.iter().find(|t| t.outcome == Outcome::LoadCap && t.unit().is_some_and(Unit::neural_engine))
+    {
         let error = format!("not loaded: the load on {} went over the cap", c.unit);
         return Some(Some(timing(unit, Outcome::LoadCap, None, None, Some(error))));
     }
@@ -296,8 +300,8 @@ fn before_option(out: &[Timing], unit: Unit, rules: &Rules, later: &mut bool) ->
 /// not finish: its options are kept, and only the reference runs again, for its output, when another option loads now). `save` gets the options so
 /// far after each one, and whether all are in, so a quit loses at most the option under way.
 ///
-/// Without a reference output the others are still timed but none can match. A Neural Engine option is left for later
-/// while a load is left behind or [`Rules::neural_now`] says no; once one went over the cap, the other is not loaded
+/// Without a reference output the others are still timed but none can match. A Neural Engine option, and Core ML on
+/// the CPU alone, is left for later while a load is left behind or [`Rules::neural_now`] says no; once one went over the cap, the other is not loaded
 /// (it compiles the same way).
 pub fn measure(probe: Arc<dyn Probe>, clock: Arc<dyn Clock>, rules: &Rules, done: Vec<Timing>, save: &dyn Fn(&[Timing], bool)) -> End {
     let mut out = done;

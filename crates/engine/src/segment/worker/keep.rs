@@ -24,16 +24,23 @@ pub(super) fn unload_at(last: Instant, idle: Duration, loaded: MaskModels) -> Op
 /// Let `models`' SAM 3 (with its encoded photo and warm-up) and BiRefNet go.
 pub(super) fn let_go(state: &mut State, shared: &Shared, models: MaskModels) {
     let had = loaded(state);
+    let mut freed = false;
     if models.sam3 && had.sam3 {
         shared.warm.pause();
         (state.model, state.warm, state.cache, state.remote) = (None, None, None, None);
         log::info!("SAM 3 unloaded");
+        freed = true;
     }
     if models.birefnet && had.birefnet {
         state.birefnet = None;
         log::info!("BiRefNet unloaded");
+        freed = true;
     }
     state.publish(shared);
+    if freed {
+        // Ask the allocator to return freed pages once quiet (#436).
+        crate::idle::note_work();
+    }
 }
 
 /// The message that makes the worker let `models` go after the requests queued before it.

@@ -24,13 +24,72 @@ pub fn release_free_memory() -> usize {
     }
 }
 
+/// How short of memory the system says it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pressure {
+    /// Memory is getting short: let go of what is cheap to make again.
+    Warn,
+    /// Memory is critically short: let go of everything idle.
+    Critical,
+}
+
+/// Install a process-wide listener that calls `on_pressure` when the OS reports memory pressure
+/// (warning or critical). Only the first call takes effect; returns `true` when a listener is
+/// active on this platform (`false` on platforms without one, or if already installed).
+pub fn watch_memory_pressure(on_pressure: fn(Pressure)) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::watch_memory_pressure(on_pressure)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on_pressure;
+        false
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[allow(unsafe_code)]
 mod macos {
+    use std::ffi::c_void;
+    use std::sync::OnceLock;
+
+    const DISPATCH_MEMORYPRESSURE_WARN: usize = 0x02;
+    const DISPATCH_MEMORYPRESSURE_CRITICAL: usize = 0x04;
+    const DISPATCH_QUEUE_PRIORITY_DEFAULT: isize = 0;
+
+    static HANDLER: OnceLock<fn(super::Pressure)> = OnceLock::new();
+
     unsafe extern "C" {
         /// libSystem malloc: release free memory of `zone` (all zones when null) back to the
         /// system, up to `goal` bytes (0 = as much as possible). Returns the bytes released.
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        fn malloc_zone_pressure_relief(zone: *mut c_void, goal: usize) -> usize;
+
+        static _dispatch_source_type_memorypressure: c_void;
+        fn dispatch_get_global_queue(identifier: isize, flags: usize) -> *mut c_void;
+        fn dispatch_source_create(kind: *const c_void, handle: usize, mask: usize, queue: *mut c_void) -> *mut c_void;
+        fn dispatch_source_set_event_handler_f(source: *mut c_void, handler: extern "C" fn(*mut c_void));
+        fn dispatch_resume(object: *mut c_void);
+        fn dispatch_set_context(object: *mut c_void, context: *mut c_void);
+        fn dispatch_source_get_data(source: *mut c_void) -> usize;
+    }
+
+    /// `source`: the memory-pressure source itself (its context, set when it was made).
+    extern "C" fn handle_pressure(source: *mut c_void) {
+        // SAFETY: `source` is the dispatch source this handler was set on (its context is itself, set before
+        // `dispatch_resume`, and it lives for the process), so reading its pending data is valid here.
+        let flags = unsafe { dispatch_source_get_data(source) };
+        let level = if flags & DISPATCH_MEMORYPRESSURE_CRITICAL != 0 {
+            super::Pressure::Critical
+        } else if flags & DISPATCH_MEMORYPRESSURE_WARN != 0 {
+            super::Pressure::Warn
+        } else {
+            return;
+        };
+        if let Some(f) = HANDLER.get() {
+            let f = *f;
+            let _ = std::panic::catch_unwind(move || f(level));
+        }
     }
 
     pub fn release() -> usize {
@@ -40,6 +99,35 @@ mod macos {
         // memory we own, takes no pointers we must keep alive, and has no failure mode beyond
         // releasing 0 bytes.
         unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) }
+    }
+
+    pub fn watch_memory_pressure(on_pressure: fn(super::Pressure)) -> bool {
+        if HANDLER.set(on_pressure).is_err() {
+            return false;
+        }
+        // SAFETY: GCD's memory-pressure dispatch source is a documented libSystem API
+        // (<dispatch/source.h>, macOS 10.9+). `dispatch_get_global_queue` returns a static
+        // process-wide concurrent queue; `dispatch_source_create` with
+        // `_dispatch_source_type_memorypressure` returns a retained source (or null on failure,
+        // checked below). Its context is the source itself, which `handle_pressure` (an
+        // `extern "C"` function that catches panics) reads the pressure level from. The source is
+        // intentionally kept alive for the process's lifetime via `dispatch_resume`.
+        unsafe {
+            let queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+            let source = dispatch_source_create(
+                std::ptr::addr_of!(_dispatch_source_type_memorypressure),
+                0,
+                DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+                queue,
+            );
+            if source.is_null() {
+                return false;
+            }
+            dispatch_set_context(source, source);
+            dispatch_source_set_event_handler_f(source, handle_pressure);
+            dispatch_resume(source);
+        }
+        true
     }
 }
 

@@ -210,6 +210,8 @@ pub struct Parts {
     split: bool,
     /// The key of the text encoder's numbers ([`Parts::text_key`]).
     text_key: Option<String>,
+    /// Set by [`Parts::release_all`] when `Sam3` unloads so any warm-up in progress stops and drops its part.
+    released: AtomicBool,
     slots: [Slot; 8],
 }
 
@@ -268,8 +270,9 @@ pub fn slots(clicks: &[Click]) -> Result<(Vec<f32>, Vec<i32>), Error> {
 }
 
 impl Parts {
-    /// The parts in the Core ML folder of `model_dir`, on `units`. The encoder and the click parts load now (compiled
-    /// first when needed, a broken one is an error here); the prompt parts load when first needed or warmed up.
+    /// The parts in the Core ML folder of `model_dir`, on `units`. Only the small click decoder loads now (compiled
+    /// first when needed, a broken folder is an error here); the others load when first needed and stay until SAM 3
+    /// unloads ([`Parts::release_all`]), so the next photo's analysis does not load them again.
     pub fn load(model_dir: &Path, units: ComputeUnits) -> Result<Self, Error> {
         if !lightcraft_coreml::available() {
             return Err(Error::Unavailable);
@@ -293,11 +296,17 @@ impl Parts {
         let (package, compiled) = paths(&dir, Part::TextEnc);
         let key = lightcraft_coreml::package_key(&package).ok().or_else(|| std::fs::read_to_string(format!("{}.key", compiled.display())).ok());
         let text_key = key.map(|k| format!("{units:?}-{k}"));
-        let parts = Self { dir, units, split, text_key, slots: std::array::from_fn(|_| Slot { state: Mutex::new(SlotState::default()) }) };
-        for part in [Part::Encoder, Part::ClickFeat, Part::ClickDec] {
-            let mut held = parts.lock(part);
-            parts.model(&mut held, part)?;
-        }
+        let parts = Self {
+            dir,
+            units,
+            split,
+            text_key,
+            released: AtomicBool::new(false),
+            slots: std::array::from_fn(|_| Slot { state: Mutex::new(SlotState::default()) }),
+        };
+        let mut held = parts.lock(Part::ClickDec);
+        parts.model(&mut held, Part::ClickDec)?;
+        drop(held);
         Ok(parts)
     }
 
@@ -348,15 +357,36 @@ impl Parts {
         Ok(state.model.insert(model))
     }
 
+    /// Let `part` go now; it loads again on its next use.
+    pub fn release_part(&self, part: Part) {
+        *self.lock(part) = SlotState::default();
+    }
+
+    /// Drop every loaded part immediately and stop any warm-up in progress from keeping new ones (issues #402, #436).
+    /// Unlocked parts free their Core ML models at once; a part mid-load or mid-run drops as soon as its call returns.
+    pub fn release_all(&self) {
+        self.released.store(true, Ordering::Release);
+        for part in Part::ALL {
+            if let Ok(mut state) = self.slot(part).state.try_lock() {
+                *state = SlotState::default();
+            }
+        }
+    }
+
+    /// Whether `part` currently holds a loaded Core ML model.
+    pub fn part_loaded(&self, part: Part) -> bool {
+        self.lock(part).model.is_some()
+    }
+
     /// Let the text encoder go (after a fixed phrase's features are stored); it loads again for the next prompt that
     /// needs it.
     pub fn release_text_encoder(&self) {
-        *self.lock(Part::TextEnc) = SlotState::default();
+        self.release_part(Part::TextEnc);
     }
 
     /// Whether the text encoder is in memory (tests).
     pub fn text_encoder_loaded(&self) -> bool {
-        self.lock(Part::TextEnc).model.is_some()
+        self.part_loaded(Part::TextEnc)
     }
 
     /// Run `part` on `data` (its inputs in order) and read its outputs, each checked for its size and for numbers that
@@ -441,24 +471,32 @@ impl Parts {
         Ok(Masks { masks: take(&mut out)?, semantic: take(&mut out)? })
     }
 
-    /// The order the parts are warmed up in: the click decoder first (the user's next step after a photo is ready),
-    /// then the prompt parts; the encoder and the click features run when a photo is analysed. The split prompt
-    /// model's text encoder is never warmed: it loads only for a prompt without stored text features.
-    fn warm_order(&self) -> [Part; 6] {
-        let score = if self.split { Part::TextDet } else { Part::TextScore };
-        [Part::ClickDec, Part::TextFeat, score, Part::TextMask, Part::Encoder, Part::ClickFeat]
+    /// The parts warmed up in the background: only the small click decoder (the user's next step after a photo is
+    /// ready). The encoder and the click features run when a photo is analysed; the prompt parts load when Describe,
+    /// Sky or Subject first needs them, so Object clicks never pull about 1.6 GB of prompt parts into memory (issues
+    /// #402, #436).
+    fn warm_order(&self) -> [Part; 1] {
+        [Part::ClickDec]
     }
 
-    /// Whether every part warmed up has run once since loading. A part running right now counts as not run yet.
+    /// Whether every part warmed up has run once since loading (or the model was released). A part running right now
+    /// counts as not run yet.
     pub fn warmed(&self) -> bool {
-        self.warm_order().iter().all(|p| self.slot(*p).state.try_lock().is_ok_and(|s| s.warm))
+        self.released.load(Ordering::Acquire) || self.warm_order().iter().all(|p| self.slot(*p).state.try_lock().is_ok_and(|s| s.warm))
     }
 
     /// Run the next part that has not run yet on made-up inputs, so Core ML plans it on the GPU now and not in the
-    /// user's first click or prompt. Never waits for a user's run: a part running right now is skipped (that run
-    /// plans it), and so is a part that has run. One prediction at most; `Ok(false)` when no part was left to run.
+    /// user's first click. Never waits for a user's run: a part running right now is skipped (that run plans it), and
+    /// so is a part that has run. Stops immediately when [`Parts::release_all`] has been called, dropping any model
+    /// loaded during the race. One prediction at most; `Ok(false)` when no part was left to run.
     pub fn warm_next(&self) -> Result<bool, Error> {
+        if self.released.load(Ordering::Acquire) {
+            return Ok(false);
+        }
         for part in self.warm_order() {
+            if self.released.load(Ordering::Acquire) {
+                return Ok(false);
+            }
             let mut state = match self.slot(part).state.try_lock() {
                 Ok(w) => w,
                 Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
@@ -468,6 +506,10 @@ impl Parts {
                 continue;
             }
             let model = self.model(&mut state, part)?;
+            if self.released.load(Ordering::Acquire) {
+                *state = SlotState::default();
+                return Ok(false);
+            }
             let made_up: Vec<(Vec<f32>, Vec<i32>)> = part
                 .inputs()
                 .iter()
@@ -488,7 +530,12 @@ impl Parts {
                 .map(|((name, shape, whole), (f, i))| if *whole { Tensor::i32(name, shape, i) } else { Tensor::f32(name, shape, f) })
                 .collect();
             let names: Vec<&str> = part.outputs().iter().map(|(n, _)| *n).collect();
-            model.predict_many(&inputs, &names)?;
+            let res = model.predict_many(&inputs, &names);
+            if self.released.load(Ordering::Acquire) {
+                *state = SlotState::default();
+                return Ok(false);
+            }
+            res?;
             state.warm = true;
             return Ok(true);
         }
@@ -602,5 +649,44 @@ mod tests {
         std::fs::remove_dir_all(paths(&dir, Part::TextScore).0).unwrap();
         assert!(installed(&model) && split_in(&dir), "a new conversion");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Issue #436: once SAM 3 lets its parts go, a warm-up still under way stops and loads nothing again.
+    #[test]
+    fn release_all_stops_warm_up() {
+        let parts = Parts {
+            dir: PathBuf::new(),
+            units: DEFAULT_UNITS,
+            split: true,
+            text_key: None,
+            released: AtomicBool::new(false),
+            slots: std::array::from_fn(|_| Slot { state: Mutex::new(SlotState::default()) }),
+        };
+        assert!(!parts.warmed());
+        parts.release_all();
+        assert!(parts.warmed(), "released parts report done so no warm-up continues");
+        assert_eq!(parts.warm_next(), Ok(false));
+    }
+
+    /// Issue #402: the encoder and click features stay loaded after a photo's analysis (the next photo does not load
+    /// them again) until SAM 3 lets its parts go, which drops every one.
+    #[test]
+    fn parts_stay_loaded_until_release_all() {
+        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ArtCraft/models/sam3"));
+        let compiled = |d: &PathBuf| folder(d).is_some_and(|f| used(&f).iter().all(|p| paths(&f, *p).1.is_dir()));
+        let Some(dir) = dir.filter(|d| lightcraft_coreml::available() && installed(d) && compiled(d)) else {
+            lightcraft_testkit::skip!(Model, "SAM 3's compiled Core ML parts not installed in the shared models folder");
+            return;
+        };
+        let parts = Parts::load(&dir, DEFAULT_UNITS).unwrap();
+        let backbone = parts.encode(&vec![0.0; 3 * INPUT * INPUT]).unwrap();
+        let _ = parts.click_features(&backbone).unwrap();
+        for part in [Part::Encoder, Part::ClickFeat, Part::ClickDec] {
+            assert!(parts.part_loaded(part), "{part:?} kept after the analysis");
+        }
+        parts.release_all();
+        for part in [Part::Encoder, Part::ClickFeat, Part::ClickDec] {
+            assert!(!parts.part_loaded(part), "{part:?} let go with SAM 3");
+        }
     }
 }

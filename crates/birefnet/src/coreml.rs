@@ -18,8 +18,13 @@ use crate::Variant;
 pub const COREML_DIR: &str = "coreml";
 const INPUT: &str = "pixels";
 const OUTPUT: &str = "logits";
-/// Where the models run unless a caller picks other units: the GPU (the Neural Engine took 11 s a run and minutes to
-/// load, #115). Issue #267 picks the units per Mac.
+/// Where the models run until the app has measured this Mac (issue #267), and the measurement's reference: on Apple
+/// Silicon the CPU alone, about 1.2 s a run with 0.1–0.16 GB kept and no GPU memory, against 0.7 s and about 3.4 GB
+/// of GPU memory on `CpuAndGpu` (issue #402); elsewhere `CpuAndGpu` (the Neural Engine took 11 s a run and minutes to
+/// load, #115).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const DEFAULT_UNITS: ComputeUnits = ComputeUnits::CpuOnly;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub const DEFAULT_UNITS: ComputeUnits = ComputeUnits::CpuAndGpu;
 
 /// Where `variant`'s Core ML package and compiled model are in its folder `dir`.
@@ -46,6 +51,7 @@ pub fn sample(dir: &Path, variant: Variant) -> lightcraft_coreml::Sample {
 pub(crate) struct CoreMlNet {
     model: Model,
     side: usize,
+    units: ComputeUnits,
 }
 
 impl CoreMlNet {
@@ -66,7 +72,12 @@ impl CoreMlNet {
                 model.outputs()
             )));
         }
-        Ok(Self { model, side: variant.input() })
+        Ok(Self { model, side: variant.input(), units })
+    }
+
+    /// The compute units this Core ML model loaded on.
+    pub(crate) fn units(&self) -> ComputeUnits {
+        self.units
     }
 
     /// The side of the square input the package takes.

@@ -145,6 +145,14 @@ impl BiRefNet {
         }
     }
 
+    /// The Core ML compute units the model loaded on (`None` on candle).
+    pub fn coreml_units(&self) -> Option<crate::coreml::ComputeUnits> {
+        match &self.engine {
+            Engine::CoreMl(net) => Some(net.units()),
+            Engine::Candle(_) => None,
+        }
+    }
+
     /// Side of the square the photo is stretched to.
     pub fn side(&self) -> usize {
         self.side
