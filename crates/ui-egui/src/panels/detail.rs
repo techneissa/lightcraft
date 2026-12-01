@@ -1248,7 +1248,11 @@ pub(super) fn request_planes(
     let Some(tint) = tint.filter(|_| app.ui.dragging_control.is_none()) else { return };
     // (asked once the photo's render is in: the ask finds the alphas and stages it kept. Asked beside it, the two ran at
     // once and each made everything, the noise model and every mask included: 2 s for a window at 100 %, issue #175)
-    if app.renderer.is_pending(shown) {
+    // A drag on a mask (a grip, or its feather) asks for a new render on every frame, so there is no such moment until the
+    // pointer rests (#482): then it is asked beside the render, one ask at a time (a newer one would throw away the answer
+    // on its way), each for the shape of its own frame.
+    let dragging_mask = app.session.interaction.as_ref().is_some_and(|i| i.label == "Edit Mask");
+    if app.renderer.is_pending(if dragging_mask { ask_slot } else { shown }) {
         return;
     }
     let Some(ask) = app.renderer.tints.ask(shown, job.photo, job.key, tint.pick) else { return };
