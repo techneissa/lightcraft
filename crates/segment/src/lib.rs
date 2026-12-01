@@ -917,8 +917,9 @@ impl Sam3 {
         if keep && let Some(v) = self.candle_store().get(phrase) {
             return Ok(Tensor::from_vec(v, (1, tokenizer::CONTEXT, neck::FPN), &self.device)?);
         }
-        // the same tensor again when the prompt was among the last [`TEXT_CACHE`]
-        if let Some(seen) = self.texts.iter().position(|(i, v, _)| i == ids && v == valid).and_then(|at| self.texts.remove(at)) {
+        // the same tensor again when the prompt was among the last [`TEXT_CACHE`] (a typed prompt's: a fixed phrase's
+        // features are stored beside the model instead, and its encoder let go)
+        if !keep && let Some(seen) = self.texts.iter().position(|(i, v, _)| i == ids && v == valid).and_then(|at| self.texts.remove(at)) {
             let t = seen.2.clone();
             self.texts.push_back(seen);
             return Ok(t);
@@ -929,10 +930,12 @@ impl Sam3 {
             self.text_encoder = Some(clip::TextEncoder::new(vb.pp("text_encoder.text_model"), vb.pp("text_projection"))?);
         }
         let t = self.text_encoder.as_ref().ok_or_else(|| Error::Model("the text encoder did not load".into()))?.forward(ids, valid)?;
-        if self.texts.len() >= TEXT_CACHE {
-            self.texts.pop_front();
+        if !keep {
+            if self.texts.len() >= TEXT_CACHE {
+                self.texts.pop_front();
+            }
+            self.texts.push_back((ids.to_vec(), valid.to_vec(), t.clone()));
         }
-        self.texts.push_back((ids.to_vec(), valid.to_vec(), t.clone()));
         self.note_encoder_use(had, keep);
         if keep {
             let v = nn::to_vec(&t)?;
