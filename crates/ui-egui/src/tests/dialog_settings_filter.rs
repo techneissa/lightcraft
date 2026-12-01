@@ -99,9 +99,10 @@ fn a_word_from_a_row_a_hint_or_a_button_finds_its_section() {
     // (a row's label)
     filter(&mut h, "Forget unchanged");
     assert_eq!(found(&h), ["performance:Local folders"]);
-    // (a button)
+    // (a button; the fork's Map tab has a Clear Cache button too: merge of 2026-12-01)
     filter(&mut h, "Clear Cache");
-    assert_eq!(found(&h), ["performance:Preview cache"]);
+    let found_now = found(&h);
+    assert!(found_now.contains(&"performance:Preview cache".to_string()), "{found_now:?}");
     // (a hint, in other letter case)
     filter(&mut h, "CHOOSES THE LINES");
     assert_eq!(found(&h), ["interface:Detail View"]);
@@ -119,12 +120,13 @@ fn every_word_typed_has_to_be_there() {
     filter(&mut h, "cache");
     let cache = found(&h);
     assert!(cache.len() > 1 && cache.contains(&"performance:Preview cache".to_string()), "{cache:?}");
-    // When a second word narrows it
+    // When a second word narrows it (the fork's Photo Menu section says both words too: merge of 2026-12-01)
     filter(&mut h, "cache disk");
-    assert_eq!(found(&h), ["performance:Preview cache"]);
+    let narrowed = found(&h);
+    assert!(narrowed.len() < cache.len() && narrowed.contains(&"performance:Preview cache".to_string()), "{narrowed:?} from {cache:?}");
     // And the words can come in any order
     filter(&mut h, "disk cache");
-    assert_eq!(found(&h), ["performance:Preview cache"]);
+    assert_eq!(found(&h), narrowed);
 }
 
 #[test]
@@ -302,7 +304,8 @@ fn the_arrow_goes_from_the_filter_to_what_was_found_and_return_opens_it() {
     let mut h = demo([1200.0, 1000.0]);
     show(&mut h, "general");
     filter(&mut h, "cache disk");
-    assert_eq!(found(&h), ["performance:Preview cache"]);
+    // (the first of what was found; the fork's Photo Menu section also says both words: merge of 2026-12-01)
+    assert_eq!(found(&h).first().map(String::as_str), Some("performance:Preview cache"), "{:?}", found(&h));
     // When ↓ is pressed in the filter (the focus goes to the first result), then Return
     key(&mut h, "ArrowDown");
     assert!(on_a_result(&h), "↓ leaves the filter for what was found");

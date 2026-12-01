@@ -22,7 +22,7 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![cmd!(
         "mask.updateAi",
         "Update AI Masks",
-        ["Photo"],
+        ["Photo", "AI Tools"],
         None,
         "{ids?} → {photos, parts} — finds each AI mask part (Subject, Sky, Background, Object, Describe, Select People) of the photos (`ids`, else the selection) again on that photo, in the background in the app (one undo step); a part no model on this computer can find keeps what it has",
         has_selection,

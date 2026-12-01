@@ -96,9 +96,6 @@ pub enum Gesture {
         /// Pen pressure (0..1) at each point; empty when no pen pressure was reported (a mouse) or the
         /// brush's Pen Pressure switch is off.
         pressure: Vec<f32>,
-        /// A stroke whose effect shows while painting: when (app time) it last went to the photo and
-        /// how many points it had then; `None` until it first does (its undo step is open meanwhile).
-        live: Option<(f64, usize)>,
     },
     Spot {
         points: Vec<Point>,
@@ -1606,23 +1603,14 @@ pub(crate) fn overlay_mask<'a>(app: &LightcraftApp, d: &'a DevelopSettings) -> O
         return Some(m);
     }
     let m = app.session.active_mask.and_then(|id| d.masks.iter().find(|m| m.id == id))?;
-    overlay_shown(app, m).then_some(m)
+    overlay_shown(app).then_some(m)
 }
 
-/// Whether the selected mask `m`'s overlay shows (without hovering): O / Always, or Auto and `m`
-/// has no settings ([`overlay_mask`] has the whole rule).
-pub(crate) fn overlay_shown(app: &LightcraftApp, m: &lightcraft_develop::Mask) -> bool {
-    // (a mask O hid stays hidden though O showed another since)
-    if app.session.active().is_some_and(|photo| app.ui.mask_overlay_hidden.contains(&(photo, m.id))) {
-        return false;
-    }
-    app.ui.mask_overlay || !mask_has_settings(m)
-}
-
-/// Whether mask `m` changes the photo by itself: any adjustment off its default. (Its shape, Refine
-/// Edges included, is not a setting: it is what the overlay is for.)
-pub(crate) fn mask_has_settings(m: &lightcraft_develop::Mask) -> bool {
-    m.adjust != lightcraft_develop::LocalAdjustments::default()
+/// Whether the selected mask's overlay shows (without hovering). Fork (merge of 2026-12-01): the one overlay
+/// switch decides, as before upstream's per-mask rule: a new or picked mask switches it on, a mask slider off, O
+/// toggles it (`LightcraftApp::run`).
+pub(crate) fn overlay_shown(app: &LightcraftApp) -> bool {
+    app.ui.mask_overlay
 }
 
 /// Whether a mask is being shaped on the photo right now: a handle or the gradient dragged, a brush

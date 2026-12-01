@@ -84,6 +84,7 @@ pub fn start_brush(app: &mut LightcraftApp, p: &Value) -> Result<(), String> {
         result?;
         // a Subtract part starts on Erase (it takes away from the mask), any other on Add
         app.ui.brush_erase = p.get("op").and_then(Value::as_str) == Some("subtract");
+        app.ui.mask_overlay = true;
         select_last_part(app);
     }
     if let Some(k) = component {

@@ -120,9 +120,7 @@ fn new_brush_starts_a_separate_mask_in_paint_mode() {
     click(&mut h, "maskNew:brush");
     assert_eq!(h.app.session.active_mask, Some(2));
     assert!(!h.app.ui.brush_erase);
-    // a new mask has no settings: its overlay shows by itself (O stays as it was)
-    assert!(!h.app.ui.mask_overlay);
-    assert_eq!(crate::panels::detail::overlay_mask(&h.app, &develop(&h)).map(|m| m.id), Some(2));
+    assert!(h.app.ui.mask_overlay);
     let r = h.request("ui.set", json!({"brushSize": 0.15, "brushFeather": 0.0, "brushFlow": 100.0}), T);
     assert_eq!(r["ok"], true, "{r}");
     brush_at(&mut h, 0.5, 0.5);
@@ -141,15 +139,11 @@ fn mask_adjustments_hide_overlay_without_disabling_the_mask() {
     use lightcraft_pipeline::Overlay;
     let mut h = detail("panel.masking");
     exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
-    let shown =
-        |h: &Headless| matches!(crate::panels::detail::shown_overlay(&h.app, &develop(h), h.view.ctx.cumulative_frame_nr()), Overlay::Mask { .. });
-    // a mask without settings shows what it selects, by itself (O is off)
-    assert!(!h.app.ui.mask_overlay);
-    assert!(shown(&h), "a new mask shows its overlay");
+    assert!(h.app.ui.mask_overlay);
 
     // Changing the shape needs the overlay; changing the image needs an unobscured preview.
     exec(&mut h, "mask.refine", json!({"value": 10.0}));
-    assert!(shown(&h), "Refine Edges is the mask's shape, not a setting");
+    assert!(h.app.ui.mask_overlay);
     // Exercise the actual visible slider rather than sending a synthetic click outside its clipped
     // body. Whether the slider starts below the fold depends on the panel's height (the masking
     // panel changes with the app), so scroll only when it is not already in view.
@@ -164,36 +158,21 @@ fn mask_adjustments_hide_overlay_without_disabling_the_mask() {
     assert!(panel.contains_rect(slider), "exposure is visible before clicking: {slider:?} in {panel:?}");
     let r = h.request("ui.clickWidget", json!({"id": "slider:exposure", "fx": 0.7}), T);
     assert_eq!(r["ok"], true, "{r}");
+    assert!(!h.app.ui.mask_overlay, "the exposure slider hides the overlay after release");
     let d = develop(&h);
     assert!(d.masks[0].adjust.exposure > 0.0);
     assert!(d.masks[0].visible, "hiding the overlay must not disable the mask");
-    // the pointer is off the row and the pin: a mask with settings shows its effect, not the overlay
-    h.app.ui.mask_hover = None;
-    h.app.ui.mask_hover_prev = None;
-    assert_eq!(
-        crate::panels::detail::shown_overlay(&h.app, &d, h.view.ctx.cumulative_frame_nr()),
-        Overlay::None,
-        "a mask with settings never shows by itself"
-    );
+    assert_eq!(crate::panels::detail::shown_overlay(&h.app, &d, h.view.ctx.cumulative_frame_nr()), Overlay::None);
     let mask = d.masks[0].clone();
 
     let r = h.request("ui.key", json!({"key": "o"}), T);
     assert_eq!(r["ok"], true, "{r}");
-    assert!(h.app.ui.mask_overlay, "O shows the overlay on request");
+    assert!(h.app.ui.mask_overlay, "O can restore the overlay");
     assert_eq!(develop(&h).masks[0], mask, "toggling the overlay leaves the mask and its effect unchanged");
-    assert!(shown(&h));
-    // a slider at work hides even an overlay switched on with O; it comes back when let go
-    h.app.ui.dragging_control = Some("exposure".into());
-    assert_eq!(
-        crate::panels::detail::shown_overlay(&h.app, &develop(&h), h.view.ctx.cumulative_frame_nr()),
-        Overlay::None,
-        "nothing shows while a slider is at work"
-    );
-    h.app.ui.dragging_control = None;
-    assert!(shown(&h));
+    assert!(matches!(crate::panels::detail::shown_overlay(&h.app, &develop(&h), h.view.ctx.cumulative_frame_nr()), Overlay::Mask { .. }));
 
     // Ctrl+Shift+O / Cmd+Shift+O shows every visible mask's region at once (the new command), ahead of the selected
-    // mask overlay so it is not shadowed by the single-mask overlay.
+    // mask overlay so it is not shadowed by the always-on single-mask overlay.
     exec(&mut h, "view.maskOverlayAll", json!({}));
     assert!(h.app.ui.mask_overlay_all, "the all-masks overlay command turns it on");
     assert!(matches!(crate::panels::detail::shown_overlay(&h.app, &develop(&h), h.view.ctx.cumulative_frame_nr()), Overlay::AllMasks { .. }));
@@ -201,86 +180,18 @@ fn mask_adjustments_hide_overlay_without_disabling_the_mask() {
     assert!(!h.app.ui.mask_overlay_all, "the all-masks overlay command toggles it off");
     assert!(!matches!(crate::panels::detail::shown_overlay(&h.app, &develop(&h), h.view.ctx.cumulative_frame_nr()), Overlay::AllMasks { .. }));
 
-    // O stays on through edits: failed ones, global adjustments and the mask's own values
+    // Failed edits and global adjustments must not hide the mask overlay.
     assert!(h.app.run("mask.adjust", json!({"id": 999, "values": {"exposure": 1.0}})).is_err());
     assert!(h.app.ui.mask_overlay);
     exec(&mut h, "develop.set", json!({"control": "light.exposure", "value": 0.5}));
     assert!(h.app.ui.mask_overlay);
+
+    // Numeric edits/resets and Amount use the same command path as the sliders.
     for values in [json!({"exposure": 0.0}), json!({"saturation": 20.0}), json!({"amount": 50.0})] {
+        exec(&mut h, "view.maskOverlay", json!({"show": true}));
         exec(&mut h, "mask.adjust", json!({"values": values}));
-        assert!(h.app.ui.mask_overlay && shown(&h), "{values}");
+        assert!(!h.app.ui.mask_overlay);
     }
-    h.settle(SETTLE);
-}
-
-/// One overlay rule replaces showing the overlay again on every new, picked, duplicated or extended
-/// mask (issue #1800): a mask without settings shows what it selects by itself; picking a mask that
-/// has settings, adding a part to it or duplicating it shows its effect, so it can be judged; the
-/// pointer on one of its component rows (or its pin), or O, shows its overlay on request.
-#[test]
-fn a_mask_shows_its_overlay_by_itself_only_without_settings() {
-    use lightcraft_pipeline::Overlay;
-    let mut h = detail("panel.masking");
-    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
-    let first = h.app.session.active_mask.unwrap();
-    let off_rows = |h: &mut Headless| {
-        h.app.ui.mask_hover = None;
-        h.app.ui.mask_hover_prev = None;
-    };
-    let shown =
-        |h: &Headless| matches!(crate::panels::detail::shown_overlay(&h.app, &develop(h), h.view.ctx.cumulative_frame_nr()), Overlay::Mask { .. });
-    assert!(shown(&h), "a new mask without settings shows its overlay");
-    exec(&mut h, "mask.adjust", json!({"values": {"exposure": 0.5}}));
-    off_rows(&mut h);
-    assert!(!shown(&h), "with settings it shows its effect");
-    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.4, 0.5], "rx": 0.2, "ry": 0.2}));
-    off_rows(&mut h);
-    assert!(shown(&h), "a new mask shows its overlay");
-    let r = h.request("ui.clickWidget", json!({"id": format!("mask:{first}")}), T);
-    assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(h.app.session.active_mask, Some(first));
-    off_rows(&mut h);
-    assert!(!shown(&h), "picking a mask with settings shows its effect, not the overlay");
-    for (cmd, params) in
-        [("mask.addComponent", json!({"kind": "radial", "op": "add", "center": [0.6, 0.5], "rx": 0.1, "ry": 0.1})), ("mask.duplicate", json!({}))]
-    {
-        exec(&mut h, cmd, params);
-        off_rows(&mut h);
-        assert!(!shown(&h), "{cmd} on a mask with settings shows its effect");
-    }
-    // on request: the pointer on one of its component rows (or its pin), or O
-    h.app.ui.mask_hover = h.app.session.active().zip(h.app.session.active_mask);
-    assert!(shown(&h), "the pointer on a component row shows the overlay");
-    off_rows(&mut h);
-    h.request("ui.key", json!({"key": "o"}), T);
-    assert!(shown(&h), "O shows it");
-    h.settle(SETTLE);
-}
-
-/// O hides a mask's automatic overlay until O shows it again: hiding another mask's doesn't bring
-/// the first one's back.
-#[test]
-fn each_mask_hidden_with_o_stays_hidden() {
-    use lightcraft_pipeline::Overlay;
-    let mut h = detail("panel.masking");
-    let shown =
-        |h: &Headless| matches!(crate::panels::detail::shown_overlay(&h.app, &develop(h), h.view.ctx.cumulative_frame_nr()), Overlay::Mask { .. });
-    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
-    let a = h.app.session.active_mask.unwrap();
-    h.request("ui.key", json!({"key": "o"}), T);
-    assert!(!shown(&h), "A hidden");
-    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.4, 0.5], "rx": 0.2, "ry": 0.2}));
-    h.app.ui.mask_hover = None;
-    h.app.ui.mask_hover_prev = None;
-    assert!(shown(&h), "B, new, shows");
-    h.request("ui.key", json!({"key": "o"}), T);
-    assert!(!shown(&h), "B hidden");
-    exec(&mut h, "mask.select", json!({"id": a}));
-    h.app.ui.mask_hover = None;
-    h.app.ui.mask_hover_prev = None;
-    assert!(!shown(&h), "A is still hidden");
-    h.request("ui.key", json!({"key": "o"}), T);
-    assert!(shown(&h), "O shows A again");
     h.settle(SETTLE);
 }
 
@@ -326,6 +237,9 @@ fn the_mask_row_shows_no_overlay_and_a_component_row_does() {
     assert!(visible(&h, mid) && !shown(&h), "and on again, still with no overlay");
     // a component row: the whole mask's overlay
     exec(&mut h, "mask.addComponent", json!({"op": "subtract", "kind": "linear", "start": [0.5, 0.0], "end": [0.5, 0.3]}));
+    // (fork, merge of 2026-12-01: adding a part switches the one overlay switch on, as a new mask does; O
+    // switches it off again, so what follows is the hover alone)
+    exec(&mut h, "view.maskOverlay", json!({"show": false}));
     steps(&mut h);
     for i in 0..2 {
         ask(&mut h, "ui.hoverWidget", json!({"id": format!("component:{i}")}));
@@ -361,8 +275,9 @@ fn the_mask_row_shows_no_overlay_and_a_component_row_does() {
     assert!(!shown(&h), "and hides it");
 }
 
-/// The pointer on a mask's row, and O hiding a mask's automatic overlay, belong to that photo: on
-/// another photo a mask with the same id is another mask.
+/// The pointer on a mask's row belongs to that photo: on another photo a mask with the same id is another
+/// mask. (Fork, merge of 2026-12-01: O is one switch for every mask, so a new mask on the other photo shows its
+/// overlay because a new mask switches it on, not because O hid it on the first photo only.)
 #[test]
 fn a_mask_hovered_or_hidden_on_one_photo_says_nothing_about_another() {
     use lightcraft_pipeline::Overlay;
@@ -375,7 +290,6 @@ fn a_mask_hovered_or_hidden_on_one_photo_says_nothing_about_another() {
     // O hides the fresh mask's overlay on this photo
     h.request("ui.key", json!({"key": "o"}), T);
     assert!(!shown(&h));
-    assert_eq!(h.app.ui.mask_overlay_hidden, vec![(first, mask)]);
     // another photo with a fresh mask of the same id still shows it
     let other = h.app.session.visible_cloned().into_iter().find(|p| *p != first).unwrap();
     exec(&mut h, "library.select", json!({"ids": [other.0]}));
@@ -384,7 +298,7 @@ fn a_mask_hovered_or_hidden_on_one_photo_says_nothing_about_another() {
     assert_eq!(h.app.session.active_mask, Some(mask), "the same id on the other photo");
     h.app.ui.mask_hover = None;
     h.app.ui.mask_hover_prev = None;
-    assert!(shown(&h), "hidden on the first photo only");
+    assert!(shown(&h), "a new mask shows its overlay on the other photo too");
     // a hover left over from the first photo doesn't count here
     exec(&mut h, "mask.adjust", json!({"values": {"exposure": 0.5}}));
     h.app.ui.mask_hover_prev = Some((first, mask));
@@ -2629,31 +2543,6 @@ fn effect_dropdown_applies_saves_and_shows_the_matching_effect() {
     assert_eq!(exec(&mut h, "mask.effects", json!({}))["current"], "Lift");
 }
 
-/// A mask O hid stays hidden after O shows another mask: selecting it again doesn't bring it back.
-#[test]
-fn a_mask_hidden_with_o_stays_hidden_after_o_shows_another() {
-    use lightcraft_pipeline::Overlay;
-    let mut h = detail("panel.masking");
-    let shown =
-        |h: &Headless| matches!(crate::panels::detail::shown_overlay(&h.app, &develop(h), h.view.ctx.cumulative_frame_nr()), Overlay::Mask { .. });
-    exec(&mut h, "mask.add", json!({"kind": "linear", "start": [0.5, 0.2], "end": [0.5, 0.7]}));
-    let a = h.app.session.active_mask.unwrap();
-    h.request("ui.key", json!({"key": "o"}), T);
-    assert!(!shown(&h), "A hidden");
-    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.4, 0.5], "rx": 0.2, "ry": 0.2}));
-    exec(&mut h, "mask.adjust", json!({"values": {"exposure": 0.5}}));
-    h.app.ui.mask_hover = None;
-    h.app.ui.mask_hover_prev = None;
-    assert!(!shown(&h), "B has settings: its effect shows");
-    h.request("ui.key", json!({"key": "o"}), T);
-    assert!(shown(&h), "O shows B's overlay");
-    exec(&mut h, "mask.select", json!({"id": a}));
-    h.app.ui.mask_hover = None;
-    h.app.ui.mask_hover_prev = None;
-    assert!(!shown(&h), "A is still hidden");
-    h.settle(SETTLE);
-}
-
 /// The all-masks overlay waits while an AI selection is computed: its stand-in would look like the
 /// result.
 #[test]
@@ -2684,7 +2573,6 @@ fn a_new_mask_with_a_deleted_masks_id_shows_its_overlay() {
     h.request("ui.key", json!({"key": "o"}), T);
     assert!(!shown(&h));
     crate::panels::masking::delete_mask(&mut h.app, None);
-    assert!(h.app.ui.mask_overlay_hidden.is_empty(), "forgotten with the mask");
     exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.4, 0.5], "rx": 0.2, "ry": 0.2}));
     assert_eq!(h.app.session.active_mask, Some(mask), "the same id again");
     h.app.ui.mask_hover = None;
@@ -2707,7 +2595,6 @@ fn a_new_mask_after_undoing_a_hidden_one_shows_its_overlay() {
     assert!(!shown(&h));
     exec(&mut h, "edit.undo", json!({}));
     assert!(develop(&h).masks.iter().all(|m| m.id != mask), "the mask is undone");
-    assert!(h.app.ui.mask_overlay_hidden.is_empty(), "forgotten with the mask");
     exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.4, 0.5], "rx": 0.2, "ry": 0.2}));
     assert_eq!(h.app.session.active_mask, Some(mask), "the same id again");
     h.app.ui.mask_hover = None;
@@ -2716,9 +2603,11 @@ fn a_new_mask_after_undoing_a_hidden_one_shows_its_overlay() {
     h.settle(SETTLE);
 }
 
-/// Painting on a mask that has settings shows its effect as it is painted (the stroke goes to the
-/// photo live, one undo step), never the red stroke; a mask without settings, or O, still shows the
-/// red stroke while painting (found in an evening of real editing).
+/// Painting on a mask that has settings shows its effect under the brush while it is painted (the fork's live
+/// adjustment, `brush_live`), and the stroke goes to the mask when let go, as one undo step; O shows the overlay
+/// colour while painting again. (Fork, merge of 2026-12-01: upstream sent the stroke to the photo every 0.12 s while
+/// painting and drew no stroke of its own; the fork's live adjustment does that job, so this test follows it. That
+/// the stroke is untinted while the overlay is hidden is `a_brush_stroke_is_not_tinted_while_the_mask_overlay_is_hidden`.)
 #[test]
 fn painting_a_mask_with_settings_shows_its_effect_not_red() {
     let mut h = detail("panel.masking");
@@ -2735,26 +2624,26 @@ fn painting_a_mask_with_settings_shows_its_effect_not_red() {
             })
             .unwrap_or_default()
     };
-    // no settings: the red stroke while painting
+    // no settings: the stroke being painted shows
     pointer(&mut h, json!([{"kind": "down", "x": 0.2, "y": 0.5}, {"kind": "drag", "x": 0.25, "y": 0.5}, {"kind": "drag", "x": 0.3, "y": 0.5}]));
-    assert!(h.app.brush_live.is_some(), "a mask without settings shows the red stroke");
+    assert!(h.app.brush_live.is_some(), "a mask without settings shows the stroke being painted");
     pointer(&mut h, json!([{"kind": "up", "x": 0.3, "y": 0.5}]));
     let mid = h.app.session.active_mask.expect("the brush mask");
     assert_eq!(strokes(&h, mid), vec![1]);
-    // with settings: no red; the stroke is on the photo while painted, one undo step
+    // with settings: a mask slider hid the overlay; the effect shows under the brush, the stroke lands when let go
     exec(&mut h, "mask.adjust", json!({"values": {"exposure": 1.0}}));
     assert_eq!(h.app.ui.tool, "brush", "the brush stays armed on its mask");
+    assert!(!h.app.ui.mask_overlay, "the mask slider hid the overlay");
     pointer(&mut h, json!([{"kind": "down", "x": 0.2, "y": 0.7}, {"kind": "drag", "x": 0.25, "y": 0.7}, {"kind": "drag", "x": 0.3, "y": 0.7}]));
-    assert!(h.app.brush_live.is_none(), "no red stroke on a mask with settings");
-    assert_eq!(strokes(&h, mid), vec![2], "the stroke shows its effect on the photo while painted");
-    assert!(h.app.session.interaction.is_some(), "one undo step stays open while painting");
+    assert!(h.app.brush_live.is_some(), "the live adjustment shows under the brush");
+    assert_eq!(strokes(&h, mid), vec![1], "the stroke goes to the mask when let go");
+    assert!(h.app.session.interaction.is_none(), "no undo step stays open while painting");
     pointer(&mut h, json!([{"kind": "up", "x": 0.3, "y": 0.7}]));
     h.step();
     assert_eq!(strokes(&h, mid), vec![2]);
-    assert!(h.app.session.interaction.is_none());
     exec(&mut h, "edit.undo", json!({}));
     assert_eq!(strokes(&h, mid), vec![1], "one undo removes the whole stroke");
-    // O shows the overlay on purpose: the red stroke again
+    // O shows the overlay on purpose: the stroke being painted shows again
     exec(&mut h, "view.maskOverlay", json!({"show": true}));
     pointer(&mut h, json!([{"kind": "down", "x": 0.2, "y": 0.3}, {"kind": "drag", "x": 0.25, "y": 0.3}, {"kind": "drag", "x": 0.3, "y": 0.3}]));
     assert!(h.app.brush_live.is_some(), "O: the overlay colour while painting");
@@ -2762,29 +2651,8 @@ fn painting_a_mask_with_settings_shows_its_effect_not_red() {
     h.settle(SETTLE);
 }
 
-/// A live stroke the photo refused (here: more pressure values than points) is not live: the release
-/// adds it as a new stroke instead of replacing the mask's previous one (CodeRabbit on #2920).
-#[test]
-fn a_refused_live_stroke_does_not_replace_the_previous_stroke() {
-    let mut h = detail("panel.masking");
-    h.settle(SETTLE);
-    exec(&mut h, "tool.brush", json!({"new": true}));
-    h.app.ui.brush_auto_mask = false;
-    brush_at(&mut h, 0.2, 0.5);
-    exec(&mut h, "mask.adjust", json!({"values": {"exposure": 1.0}}));
-    let before = develop(&h).masks.last().map(|m| m.components.clone());
-    let p = |x: f64| lightcraft_geom::Point::new(x, 0.7);
-    h.app.gesture = Some(crate::panels::detail::Gesture::Brush { points: vec![p(0.2), p(0.3)], pressure: vec![1.0; 3], live: None });
-    h.step();
-    assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { live: None, .. })), "a refused stroke must not count as live");
-    assert!(h.app.session.interaction.is_none(), "the refused stroke's undo step is closed");
-    assert_eq!(develop(&h).masks.last().map(|m| m.components.clone()), before, "the previous stroke is untouched");
-    h.app.gesture = None;
-    h.settle(SETTLE);
-}
-
-/// Another tool chosen while a live Brush stroke is open (a gradient's key mid-stroke) ends the stroke first: the
-/// new mask is a step of its own, not folded into the "Brush" step (CodeRabbit on #2920).
+/// Another tool chosen while a Brush stroke is being painted (a gradient's key mid-stroke) ends the stroke first: the
+/// new mask is a step of its own (CodeRabbit on #2920; the fork's strokes go to the photo only when let go).
 #[test]
 fn a_gradient_chosen_mid_stroke_is_its_own_undo_step() {
     let mut h = detail("panel.masking");
@@ -2794,7 +2662,7 @@ fn a_gradient_chosen_mid_stroke_is_its_own_undo_step() {
     brush_at(&mut h, 0.2, 0.5);
     exec(&mut h, "mask.adjust", json!({"values": {"exposure": 1.0}}));
     pointer(&mut h, json!([{"kind": "down", "x": 0.2, "y": 0.7}, {"kind": "drag", "x": 0.25, "y": 0.7}, {"kind": "drag", "x": 0.3, "y": 0.7}]));
-    assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { live: Some(_), .. })), "a live stroke");
+    assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { .. })), "a stroke being painted");
     let masks = develop(&h).masks.len();
     exec(&mut h, "tool.linear", json!({}));
     assert!(h.app.gesture.is_none(), "the stroke ended");
@@ -2806,8 +2674,7 @@ fn a_gradient_chosen_mid_stroke_is_its_own_undo_step() {
     h.settle(SETTLE);
 }
 
-/// A stroke that never went live (its mask has no settings) still ends when another tool is chosen
-/// mid-stroke: back on the brush, the next stroke starts afresh instead of carrying on from it
+/// A stroke being painted ends when another tool is chosen mid-stroke: back on the brush, the next stroke starts afresh instead of carrying on from it
 /// (CodeRabbit on #2920).
 #[test]
 fn a_tool_chosen_mid_stroke_drops_a_stroke_that_was_not_live() {
@@ -2816,7 +2683,7 @@ fn a_tool_chosen_mid_stroke_drops_a_stroke_that_was_not_live() {
     exec(&mut h, "tool.brush", json!({"new": true}));
     h.app.ui.brush_auto_mask = false;
     pointer(&mut h, json!([{"kind": "down", "x": 0.2, "y": 0.5}, {"kind": "drag", "x": 0.25, "y": 0.5}, {"kind": "drag", "x": 0.3, "y": 0.5}]));
-    assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { live: None, .. })), "a stroke, not live");
+    assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { .. })), "a stroke being painted");
     exec(&mut h, "tool.linear", json!({}));
     assert!(h.app.gesture.is_none(), "the stroke is dropped");
     assert!(h.app.brush_live.is_none());
@@ -2861,8 +2728,8 @@ fn a_frame_whose_hovered_mask_changed_asks_for_another() {
 }
 
 /// Picking another mask or another photo (also with the arrow keys), Undo, or a Brush request that makes a new mask
-/// while a live Brush stroke is held ends the stroke first: its next live update or its release can't replace the
-/// picked mask's strokes, the stroke before the undone one, or start a mask on the new photo, and the pointer
+/// while a Brush stroke is held ends the stroke first: its release can't land on the picked mask, on the mask whose
+/// step was undone, or start a mask on the new photo, and the pointer
 /// still held paints nothing more until it is let go (CodeRabbit on #2920).
 #[test]
 fn picking_another_mask_or_photo_mid_stroke_ends_the_stroke() {
@@ -2888,10 +2755,10 @@ fn picking_another_mask_or_photo_mid_stroke_ends_the_stroke() {
         let second = h.app.session.active_mask.expect("the second mask");
         assert_ne!(first, second);
         let second_before = develop(&h).masks.iter().find(|m| m.id == second).cloned();
-        // a live stroke on the second mask (it has settings: its effect shows while painting)
+        // a stroke being painted on the second mask
         pointer(&mut h, json!([{"kind": "down", "x": 0.6, "y": 0.7}, {"kind": "drag", "x": 0.65, "y": 0.7}, {"kind": "drag", "x": 0.7, "y": 0.7}]));
         h.step();
-        assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { live: Some(_), .. })), "{pick}: a live stroke");
+        assert!(matches!(h.app.gesture, Some(crate::panels::detail::Gesture::Brush { .. })), "{pick}: a stroke being painted");
         let photo = h.app.session.active().expect("a photo");
         let (first_strokes, masks) = (stroke_count(&h, first), develop(&h).masks.len());
         match pick {
@@ -2926,8 +2793,9 @@ fn picking_another_mask_or_photo_mid_stroke_ends_the_stroke() {
                 assert_eq!(develop(&h).masks.len(), masks, "no new mask");
             }
             "undo" => {
-                let second_after = develop(&h).masks.iter().find(|m| m.id == second).cloned();
-                assert_eq!(second_after, second_before, "the stroke before the undone one is kept as it was");
+                // (the undo takes back the second mask's slider: the stroke never reached the photo)
+                let second_after = develop(&h).masks.iter().find(|m| m.id == second).map(|m| m.components.clone());
+                assert_eq!(second_after, second_before.map(|m| m.components), "nothing of the stroke lands on the mask");
             }
             "new" => {
                 assert_ne!(third, Some(second), "a new mask");

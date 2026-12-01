@@ -1257,16 +1257,26 @@ mod tests {
         s.curve.red = vec![Point::new(0.0, 0.0), Point::new(0.4, 0.46), Point::new(1.0, 1.0)];
         s.curve.blue = vec![Point::new(0.0, 0.0), Point::new(0.6, 0.54), Point::new(1.0, 1.0)];
         s.curve.refine_saturation = 25.0;
-        s.detail.sharpen_amount = 40.0;
         s.vignette.amount = -20.0;
         s.grain.amount = 15.0;
-        let out = crate::render(&std::sync::Arc::new(src), &SourceInfo::default(), &s, &crate::RenderRequest::fit(8, 8)).image;
-        let px = |row: usize, col: usize| out.data[row * 8 + col];
-        let (hi, r_edge, g_edge, b_edge, neutral) = (px(0, 4), px(1, 4), px(2, 4), px(3, 4), px(5, 4));
+        // (fork, merge of 2026-12-01: the fork's sharpening has no overshoot limit (upstream's #757 left out), and on
+        // this 8-pixel image it lifts the 1-pixel green line between the red and blue ones to near white. The
+        // channel edges are pinned without sharpening; with it, the relations the fork's sharpening keeps.)
+        let src = std::sync::Arc::new(src);
+        let render = |s: &DevelopSettings| crate::render(&src, &SourceInfo::default(), s, &crate::RenderRequest::fit(8, 8)).image;
+        let rows = |out: &lightcraft_raster::Rgba8| [0, 1, 2, 3, 5].map(|row| out.data[row * 8 + 4]);
+        let [hi, r_edge, g_edge, b_edge, neutral] = rows(&render(&s));
         assert!(hi[0] > neutral[0] && hi[1] > neutral[1] && hi[2] > neutral[2]);
         assert!(r_edge[0] > r_edge[1] && r_edge[0] > r_edge[2]);
         assert!(g_edge[1] > g_edge[0] && g_edge[1] > g_edge[2]);
         assert!(b_edge[2] > b_edge[0] && b_edge[2] > b_edge[1]);
+        s.detail.sharpen_amount = 40.0;
+        let [hi_s, r_s, g_s, b_s, neutral_s] = rows(&render(&s));
+        let luma = |p: [u8; 4]| 0.2126 * f32::from(p[0]) + 0.7152 * f32::from(p[1]) + 0.0722 * f32::from(p[2]);
+        assert!(hi_s[0] > neutral_s[0] && hi_s[1] > neutral_s[1] && hi_s[2] > neutral_s[2]);
+        assert!(r_s[0] > r_s[1] && r_s[0] > r_s[2], "the red line stays red: {r_s:?}");
+        assert!(b_s[2] > b_s[0] && b_s[2] > b_s[1], "the blue line stays blue: {b_s:?}");
+        assert!(luma(g_s) > luma(g_edge), "sharpening brightens the bright line between darker ones: {g_s:?} vs {g_edge:?}");
     }
 
     #[test]

@@ -873,23 +873,10 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// Deletes mask `id` of the active photo (`None`: the active mask). A deleted mask's id is free for the next new
-/// one, so whether O hid its overlay goes with it.
+/// Deletes mask `id` of the active photo (`None`: the active mask).
 pub(crate) fn delete_mask(app: &mut LightcraftApp, id: Option<u32>) {
-    let (photo, target) = (app.session.active(), id.or(app.session.active_mask));
     let params = id.map_or_else(|| json!({}), |id| json!({"id": id}));
-    if app.run("mask.delete", params).is_ok()
-        && let (Some(photo), Some(target)) = (photo, target)
-    {
-        app.ui.mask_overlay_hidden.retain(|k| *k != (photo, target));
-    }
-}
-
-/// Forgets that O hid the overlay of a mask that no longer exists (undone, stepped back in the history, replaced by
-/// pasted settings): its id goes to the next new mask, which must not start hidden.
-pub(crate) fn forget_missing_overlays(app: &mut LightcraftApp) {
-    let session = &app.session;
-    app.ui.mask_overlay_hidden.retain(|(photo, id)| session.develop_of(*photo).is_some_and(|d| d.masks.iter().any(|m| m.id == *id)));
+    let _ = app.run("mask.delete", params);
 }
 
 #[cfg(test)]

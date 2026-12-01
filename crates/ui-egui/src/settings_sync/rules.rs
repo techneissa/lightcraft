@@ -68,6 +68,7 @@ pub const SYNCED: &[&str] = &[
     "singlePanel",
     "clipShadows",
     "clipHighlights",
+    "maskOverlay",
     "maskOverlayMode",
     "maskOverlayColor",
     "maskOverlayOpacity",

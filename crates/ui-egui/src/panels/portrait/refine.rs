@@ -318,7 +318,7 @@ pub(crate) fn canvas(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Re
             _ => {
                 let mut pressure = Vec::new();
                 crate::panels::detail::masks::record_pressure(&mut pressure, 0, force);
-                app.gesture = Some(Gesture::Brush { points: vec![n], pressure, live: None });
+                app.gesture = Some(Gesture::Brush { points: vec![n], pressure });
             }
         }
     }

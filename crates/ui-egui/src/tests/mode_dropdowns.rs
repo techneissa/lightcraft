@@ -1,5 +1,6 @@
-//! Headless tests of the mode dropdowns in the Crop and Remove panels: Overlay, Upright and the
-//! Remove mode are a label with a dropdown beside it (as White Balance is), not rows of buttons.
+//! Headless tests of the mode dropdowns in the Crop panel: Overlay and Upright are a label with a dropdown beside it
+//! (as White Balance is), not rows of buttons. The Remove tools are the fork's tiles (`fork/remove-panel-layout.md`,
+//! merge of 2026-12-01: upstream's Remove mode dropdown gave way to them); their tests here check the tiles.
 
 use std::time::Duration;
 
@@ -111,15 +112,12 @@ fn a_mode_dropdown_fits_the_chosen_item() {
         choose(&mut h, id, short);
         assert_eq!(rect(&h, &format!("dropdown:{id}")).width(), narrow, "{id}: back to {short}");
     }
-    let mut h = detail("panel.remove");
-    choose(&mut h, "removeMode", "none");
-    let narrow = rect(&h, "dropdown:removeMode").width();
-    choose(&mut h, "removeMode", "fill");
-    assert!(narrow < rect(&h, "dropdown:removeMode").width(), "None is narrower than Content-Aware");
 }
 
-/// The number of spots on the active photo.
-fn spots(h: &Headless) -> usize {
+/// The number of spots on the active photo, once a new spot's source search has landed (fork: it runs on a worker,
+/// `fork/remove-lag.md`).
+fn spots(h: &mut Headless) -> usize {
+    assert!(h.settle_spot_sources(), "a spot's source search never answered");
     let id = h.app.session.active().expect("active photo");
     h.app.session.develop_of(id).unwrap_or_default().spots.len()
 }
@@ -131,31 +129,25 @@ fn click_photo(h: &mut Headless, x: f64, y: f64) {
     h.step();
 }
 
-/// The Remove mode is a dropdown. None says no brush is chosen, and then a click on the photo adds
-/// no spot; the panel opens with Remove, which does.
+/// The Remove tools are tiles (the fork's Remove panel); a click on one chooses its tool, and the panel opens with
+/// Remove, whose click on the photo adds a spot.
 #[test]
-fn remove_mode_is_a_dropdown_with_none() {
+fn remove_tools_are_tiles_and_the_panel_opens_with_remove() {
     let mut h = detail("panel.remove");
     assert_eq!(h.app.ui.right, RightPanel::Remove);
-    assert!(has_widget(&h, "dropdown:removeMode"));
-    assert!(!has_widget(&h, "button:removeMode-"), "no row of mode buttons");
+    assert!(!has_widget(&h, "dropdown:removeMode"), "tiles, not a dropdown");
     assert_eq!(h.app.ui.tool, "remove", "the panel opens ready to paint");
-    assert!(shows(&h, "dropdown:removeMode", "Remove"));
-    for (key, tool) in [("heal", "heal"), ("fill", "fill"), ("clone", "clone"), ("none", ""), ("remove", "remove")] {
-        choose(&mut h, "removeMode", key);
-        assert_eq!(h.app.ui.tool, tool, "{key}");
+    for tool in ["heal", "fill", "clone", "remove"] {
+        click(&mut h, &format!("button:removeMode-{tool}"));
+        h.step();
+        assert_eq!(h.app.ui.tool, tool, "{tool}");
     }
     click_photo(&mut h, 0.3, 0.3);
-    assert_eq!(spots(&h), 1, "Remove paints a spot");
-    choose(&mut h, "removeMode", "none");
-    assert!(h.app.ui.tool.is_empty());
-    assert!(shows(&h, "dropdown:removeMode", "None"), "the dropdown says no brush is chosen");
-    click_photo(&mut h, 0.7, 0.7);
-    assert_eq!(spots(&h), 1, "None paints nothing");
+    assert_eq!(spots(&mut h), 1, "Remove paints a spot");
 }
 
 /// Visualize Spots (A) from another panel opens Remove ready to paint, as the Remove button does;
-/// in Remove it only toggles the view and keeps the Mode chosen there, None included.
+/// in Remove it only toggles the view and keeps the tool chosen there.
 #[test]
 fn visualize_spots_opens_remove_with_a_brush() {
     let mut h = detail("panel.crop");
@@ -165,12 +157,13 @@ fn visualize_spots_opens_remove_with_a_brush() {
     assert_eq!(h.app.ui.right, RightPanel::Remove);
     assert!(h.app.ui.visualize_spots);
     assert_eq!(h.app.ui.tool, "remove", "the panel opens ready to paint");
-    choose(&mut h, "removeMode", "none");
+    click(&mut h, "button:removeMode-heal");
+    h.step();
     let r = h.request("ui.menu.invoke", json!({"id": "view.visualizeSpots"}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.step();
     assert!(!h.app.ui.visualize_spots);
-    assert!(h.app.ui.tool.is_empty(), "None stays chosen");
+    assert_eq!(h.app.ui.tool, "heal", "Heal stays chosen");
 }
 
 /// The White Balance eyedropper stays on across panels; opening Remove after it still chooses the
@@ -187,7 +180,7 @@ fn remove_opens_with_a_brush_after_the_eyedropper() {
     h.step();
     assert_eq!(h.app.ui.right, RightPanel::Remove);
     assert_eq!(h.app.ui.tool, "remove");
-    assert!(shows(&h, "dropdown:removeMode", "Remove"));
+    assert!(has_widget(&h, "button:removeMode-remove"), "the Remove tile is on screen");
     click_photo(&mut h, 0.4, 0.4);
-    assert_eq!(spots(&h), 1, "the click paints a spot");
+    assert_eq!(spots(&mut h), 1, "the click paints a spot");
 }

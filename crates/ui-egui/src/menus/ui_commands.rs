@@ -71,7 +71,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.compare", "Compare", Some("Shift+C"), "View"),
     ("view.survey", "Survey", Some("N"), "View"),
     ("view.people", "People", None, "View"),
-    ("view.map", "Map", None, "View"),
+    ("view.map", "Map", None, "View>Map"),
     ("map.fit", "Fit Map to Photos", None, ""),
     ("map.setView", "Set Map View", None, ""),
     // the map's keys fire in the Map view only (`shortcuts::MAP_ONLY`); View ▸ Map lists them
@@ -124,9 +124,9 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.thumbSizeUp", "Increase Grid Thumbnail Size", Some("="), "View"),
     ("view.importThumbSize", "Import Thumbnail Size", None, ""),
     ("view.thumbSizeDown", "Decrease Grid Thumbnail Size", Some("-"), "View"),
-    ("view.clipping", "Clipping", Some("J"), "View"),
-    ("view.clippingShadows", "Shadow Clipping", None, "View"),
-    ("view.clippingHighlights", "Highlight Clipping", None, "View"),
+    ("view.clipping", "Clipping", Some("J"), "View>Clipping"),
+    ("view.clippingShadows", "Shadow Clipping", None, "View>Clipping"),
+    ("view.clippingHighlights", "Highlight Clipping", None, "View>Clipping"),
     ("view.visualizeHdr", "Visualize HDR", None, "View"),
     // in grids S expands/collapses stacks (the engine command it shadows)
     ("view.softProof", "Soft Proofing", Some("S"), "View"),
@@ -256,13 +256,13 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.focusSearch", "Find…", Some("Cmd+F"), "Edit"),
     ("dialog.export", "Export…", None, "File"),
     ("dialog.print", "Print…", None, "File"),
-    ("view.commandPalette", "Command Palette…", Some("Cmd+P"), "View"),
+    ("view.commandPalette", "Command Palette…", Some("Cmd+P"), "Edit"),
     ("app.print", "Print to PDF", None, ""),
     ("dialog.book", "Book…", None, "File"),
     ("view.book", "Book", None, ""),
     // {book?, page?, close?}: the open book (or `book`) full screen from `page` (0 is the first page; the page on show when
     // omitted), a spread at a time; `close: true` closes it. ⌘↩ in the Book view. Open already: says what it shows.
-    ("book.preview", "Book Preview", None, "View"),
+    ("book.preview", "Book Preview", None, "File"),
     // {page} or {to: next | previous | first | last}: turn the open preview to the spread with that page
     ("book.previewPage", "Book Preview Page", None, ""),
     ("app.bookPdf", "Export Book as PDF", None, ""),
@@ -273,7 +273,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("app.animatedGif", "Export Animated GIF", None, ""),
     ("photo.editInPhotoCraft", "Edit in PhotoCraft", Some("Cmd+Shift+E"), "Photo>Edit In"),
     ("photo.editInExternal", "Edit in Other Editor", Some("Cmd+Alt+E"), "Photo>Edit In"),
-    ("photo.removeReflections", "Remove Reflections", None, "Photo"),
+    ("photo.removeReflections", "Remove Reflections", None, "Photo>AI Tools"),
     ("reflection.apply", "Apply Reflection Removal", None, ""),
     ("reflection.reset", "Reset Reflection Removal", None, ""),
     ("reflection.toggle", "Reflection Visibility", None, ""),
@@ -345,7 +345,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("app.whatsNew", "What's New", None, "Help"),
     ("dialog.cull", "Assisted Culling…", None, "Photo"),
     // Learn My Edits (`fork/learn-my-edits.md`): the window, and its Export… / Import… with a file dialog
-    ("dialog.learnEdits", "Learn My Edits…", None, "Photo"),
+    ("dialog.learnEdits", "Learn My Edits…", None, "Photo>AI Tools"),
     ("learnEdits.export", "Export Learn My Edits Profile…", None, ""),
     ("learnEdits.import", "Import Learn My Edits Profile…", None, ""),
     ("app.help", "LightCraft Help", Some("F1"), "Help"),

@@ -819,15 +819,6 @@ fn brush_tool(
     clip: Rect,
     d: &DevelopSettings,
 ) {
-    // a live stroke cut short (no release seen): what went to the photo stays, in one step
-    if matches!(app.gesture, Some(Gesture::Brush { live: Some(_), .. }))
-        && !resp.drag_stopped()
-        && !resp.clicked()
-        && !ui.input(|i| i.pointer.any_down())
-    {
-        app.gesture = None;
-        let _ = app.run("develop.endInteraction", json!({}));
-    }
     let active = app.session.active_mask;
     // the stroke goes into the selected mask (or a new one): in its coordinates
     let map = &map.for_mask_id(d, active);
@@ -873,15 +864,15 @@ fn brush_tool(
             _ => {
                 let mut pressure = Vec::new();
                 record_pressure(&mut pressure, 0, force);
-                app.gesture = Some(Gesture::Brush { points: vec![n], pressure, live: None });
+                app.gesture = Some(Gesture::Brush { points: vec![n], pressure });
             }
         }
     }
-    // the overlay rule: a mask with settings shows its effect while painted (the stroke goes to the photo live),
-    // never tinted; the stroke is tinted only when the overlay will show it (O, or a mask without settings yet).
-    // With the all-masks overlay it follows the mask's visibility, and a colour overlay at opacity 0 tints nothing,
-    // so dodging and burning is judged on the photo (issue #2549). The tinted stroke has the committed stroke's dab
-    // spacing, feather and flow (issue #517); the render shows it once it's committed.
+    // the stroke being painted (the render shows it once it's committed), with the committed
+    // stroke's dab spacing, feather and flow (issue #517), tinted only when the overlay will
+    // show it: with the overlay hidden (O, or a mask slider hid it) or a colour overlay at
+    // opacity 0, the photo stays untinted while painting, so dodging and burning is judged on
+    // the photo (issue #2549). With the all-masks overlay it follows the mask's visibility.
     use lightcraft_pipeline::MaskView;
     let colored = matches!(MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(), MaskView::Color | MaskView::ColorOnBw);
     // the all-masks overlay ([`view_overlay`]) shows only visible masks, and gives way to the
@@ -889,12 +880,9 @@ fn brush_tool(
     let mask = active.and_then(|id| d.masks.iter().find(|m| m.id == id));
     let visible = mask.is_none_or(|m| m.visible);
     let all = app.ui.mask_overlay_all && (visible || d.masks.iter().any(|m| m.visible && !m.components.is_empty()));
-    // (the overlay rule: `overlay_shown`; the fork's live adjustment under the brush shows either way, and a mask
-    // with settings also sends its stroke to the photo live while the overlay is hidden)
-    let shown = if all { visible } else { mask.is_none_or(|m| overlay_shown(app, m)) } && !(colored && app.ui.mask_overlay_opacity <= 0.0);
-    if !shown {
-        live_stroke(app, ui);
-    }
+    // (fork, merge of 2026-12-01: the stroke goes to the photo when let go; the live adjustment under the brush,
+    // `brush_live`, shows its effect meanwhile, so upstream's stroke sent to the photo while painting is left out)
+    let shown = if all { visible } else { overlay_shown(app) } && !(colored && app.ui.mask_overlay_opacity <= 0.0);
     if let Some(Gesture::Brush { points, pressure, .. }) = &app.gesture {
         let screen: Vec<Pos2> = points.iter().map(|q| map.screen(*q)).collect();
         // opacity 0 only gets here in the image views, which ignore it: a fixed tint there
@@ -942,7 +930,7 @@ fn brush_tool(
         }
     }
     if (resp.drag_stopped() || resp.clicked())
-        && let Some(Gesture::Brush { points, pressure, live }) = app.gesture.take()
+        && let Some(Gesture::Brush { points, pressure }) = app.gesture.take()
     {
         let key = app.renderer.textures.get(&crate::render::Slot::Main).map(|t| t.key);
         crate::brush_live::hold(&mut app.brush_live, key, ui.input(|i| i.time));
@@ -957,54 +945,9 @@ fn brush_tool(
         let _ = app.run(
             "mask.brushStroke",
             json!({"points": pts, "size": app.ui.brush_size, "feather": app.ui.brush_feather, "flow": app.ui.brush_flow,
-                   "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "connect": connect && live.is_none(),
-                   "continue": live.is_some(), "component": part}),
+                   "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "connect": connect,
+                   "component": part}),
         );
-        if live.is_some() {
-            let _ = app.run("develop.endInteraction", json!({}));
-        }
-    }
-}
-
-/// A stroke on a mask with settings goes to the photo every moment while painting, so its effect
-/// shows live (one undo step for the whole stroke).
-fn live_stroke(app: &mut LightcraftApp, ui: &egui::Ui) {
-    let now = ui.input(|i| i.time);
-    let Some(Gesture::Brush { points, pressure, live }) = &app.gesture else { return };
-    if !live_due(*live, points.len(), now) {
-        return;
-    }
-    let (pts, pressure, first) = (points.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>(), pressure.clone(), live.is_none());
-    if first {
-        let _ = app.run("develop.beginInteraction", json!({"label": "Brush"}));
-    }
-    let erase = app.ui.brush_erase != ui.input(|i| i.modifiers.alt);
-    let sent = app.run(
-        "mask.brushStroke",
-        json!({"points": pts, "size": app.ui.brush_size, "feather": app.ui.brush_feather, "flow": app.ui.brush_flow,
-               "erase": erase, "autoMask": app.ui.brush_auto_mask, "pressure": pressure, "continue": !first}),
-    );
-    // only a stroke that reached the photo is live: else the release would replace the mask's
-    // previous stroke instead of adding this one
-    if sent.is_ok() {
-        if let Some(Gesture::Brush { live, .. }) = &mut app.gesture {
-            *live = Some((now, pts.len()));
-        }
-    } else if first {
-        let _ = app.run("develop.endInteraction", json!({}));
-    }
-    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(LIVE_STROKE_EVERY));
-}
-
-/// How often (seconds) a stroke whose effect shows while painting goes to the photo.
-const LIVE_STROKE_EVERY: f64 = 0.12;
-
-/// Whether the stroke of `len` points should go to the photo now: the first time once it has two
-/// points, then every [`LIVE_STROKE_EVERY`] when it grew.
-fn live_due(live: Option<(f64, usize)>, len: usize, now: f64) -> bool {
-    match live {
-        None => len >= 2,
-        Some((at, sent)) => len > sent && (now - at >= LIVE_STROKE_EVERY || now < at || now.is_nan()),
     }
 }
 
