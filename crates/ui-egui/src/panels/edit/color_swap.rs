@@ -532,13 +532,13 @@ fn sliders(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: u
     control(app, ui, d, i, "intensity");
 }
 
-/// An entry's slider `field`; Range's drag is noted for the ⌥ view.
+/// An entry's slider `field`; a drag of Range, a width or Edge Softness is noted for the ⌥ view.
 fn control(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usize, field: &str) {
     let id = format!("colorSwap.{i}.{field}");
     let Some(spec) = controls::find(&id) else { return };
     let v = controls::get(d, &id).unwrap_or(spec.default);
     let out = slider(ui, spec, v, true, None);
-    if field == "range" {
+    if field != "intensity" {
         let key = egui::Id::unique("lc-colorswap-range-drag").with(i);
         if out.drag_started && !out.reset {
             ui.data_mut(|data| data.insert_temp(key, true));
@@ -609,17 +609,21 @@ fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usiz
     if !open {
         return;
     }
+    // (the widths and Edge Softness change the range: ⌥ over them, or while dragging them, shows it too)
     for field in ["hueRange", "satRange", "lumRange", "softness"] {
         let top = ui.cursor().top();
         control(app, ui, d, i, field);
-        if field != "softness" {
-            // (the width sliders change the range: ⌥ over them shows it too)
-            let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
-            peek_over(app, ui, i, rect);
-        }
+        let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
+        peek_over(app, ui, i, rect);
+    }
+    if range_dragging(ui, i) {
+        peek(app, ui, i);
     }
     let mut keep = e.keep_lightness;
-    if crate::dialogs::settings::check(ui, &format!("colorSwap.keepLightness.{i}"), &mut keep, "Keep Lightness") {
+    let label = tr("Keep Lightness");
+    let r = ui.checkbox(&mut keep, label).on_hover_text(crate::control_help::develop_hover_text("colorSwap.keepLightness", label));
+    register(ui, format!("check:colorSwap.keepLightness.{i}"), r.rect);
+    if r.changed() {
         let _ = app.run("colorSwap.set", json!({"index": i, "keepLightness": keep}));
     }
 }

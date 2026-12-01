@@ -156,3 +156,34 @@ fn a_neutral_to_colour_takes_the_chroma_of_an_edge_pixel_away() {
     let out = lch_of(s.apply(px(edge)));
     assert!(out[1] < edge[1] * 0.7, "chroma {} → {}", edge[1], out[1]);
 }
+
+/// Each width slider (issue #480) clearly widens what the entry reaches: on a grid of colours around the From colour
+/// (every hue, saturation and lightness), each half of the slider's travel reaches at least 1.4 times as much of the grid. Too
+/// small a span left a slider that seemed to do nothing.
+#[test]
+fn each_width_slider_clearly_widens_what_is_reached() {
+    let (_, from_sat, _) = blue();
+    let grid: Vec<[f32; 3]> = (0..36)
+        .flat_map(|hi| (0..16).flat_map(move |si| (0..16).map(move |li| (hi, si, li))))
+        .map(|(hi, si, li)| {
+            let l = 0.08 + 0.055 * li as f32;
+            let sat = from_sat * 2.0 * si as f32 / 15.0;
+            [l, sat * l, hi as f32 * std::f32::consts::TAU / 36.0]
+        })
+        .collect();
+    let reached = |e: ColorSwap| {
+        let k = SwapK::new(&e).expect("a From colour");
+        grid.iter().filter(|p| k.weight(**p) > 0.5).count() as f32
+    };
+    let sliders: [(&str, fn(&mut ColorSwap) -> &mut f64); 3] =
+        [("hue", |e| &mut e.hue_range), ("saturation", |e| &mut e.sat_range), ("lightness", |e| &mut e.lum_range)];
+    for (name, field) in sliders {
+        let at = |v: f64| {
+            let mut e = swap(BLUE, RED);
+            *field(&mut e) = v;
+            reached(e)
+        };
+        let (lo, mid, hi) = (at(0.0), at(50.0), at(100.0));
+        assert!(mid > 1.4 * lo && hi > 1.4 * mid, "{name} range reaches {lo} / {mid} / {hi} pixels at 0 / 50 / 100");
+    }
+}
