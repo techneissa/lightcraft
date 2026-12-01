@@ -416,6 +416,24 @@ impl Drop for Flag<'_> {
     }
 }
 
+/// Active worker channel for OS memory-pressure release (one slot, overwritten on restart so tests never accumulate).
+fn register_pressure_channel(tx: &mpsc::Sender<Job>, shared: &Arc<Shared>) {
+    static ACTIVE: Mutex<Option<(mpsc::Sender<Job>, std::sync::Weak<Shared>)>> = Mutex::new(None);
+    static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some((tx.clone(), Arc::downgrade(shared)));
+    REGISTERED.get_or_init(|| {
+        crate::idle::register_pressure("SAM 3 / BiRefNet", || {
+            let guard = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
+            let Some((tx, shared)) = guard.as_ref() else { return false };
+            let Some(shared) = shared.upgrade() else { return false };
+            if !shared.loaded.load(Ordering::SeqCst) {
+                return false;
+            }
+            tx.send(keep::release_job(crate::segment::MaskModels { sam3: true, birefnet: true, matting: false })).is_ok()
+        });
+    });
+}
+
 /// The session's handle on the worker thread (started on the first request, restarted if it
 /// ever ends).
 #[derive(Default)]
@@ -513,6 +531,7 @@ impl Worker {
         let shared = self.shared.clone();
         match std::thread::Builder::new().name("sam3".into()).spawn(move || run(&rx, &shared, IDLE_UNLOAD, Placement::initial())) {
             Ok(t) => {
+                register_pressure_channel(&tx, &self.shared);
                 self.thread = Some(t);
                 self.tx = Some(tx.clone());
                 let sent = tx.send(job).map_err(|_| "the AI mask worker stopped".to_string());
@@ -594,23 +613,28 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
     let mut last = web_time::Instant::now();
     loop {
         if queue.is_empty() {
-            // (the models go `idle` after the last request, whatever panel is open: fork issue #452)
-            let due = keep::unload_at(last, idle, keep::loaded(&state));
-            let left = due.map_or(idle, |d| d.saturating_duration_since(web_time::Instant::now()));
+            // (the models go `idle` after the last request, or `BACKGROUND_IDLE` while the window is in the
+            // background, whatever panel is open: fork issues #452, #436)
+            let wait_idle = if crate::idle::is_background() { idle.min(crate::idle::BACKGROUND_IDLE) } else { idle };
+            let due = keep::unload_at(last, wait_idle, keep::loaded(&state));
+            let left = due.map_or(wait_idle, |d| d.saturating_duration_since(web_time::Instant::now()));
             let warming = state.warm.as_ref().is_some_and(|(s, _)| !s.done());
-            // (with nothing loaded and nothing warming there is no deadline: it sleeps until a request comes)
+            // (with nothing loaded and nothing warming there is no deadline: it sleeps until a request comes;
+            // while loaded, wake at most every 5 s so a transition to background applies `BACKGROUND_IDLE` promptly)
             let got = if state.loaded() || warming {
-                rx.recv_timeout(if warming { left.min(WARM_RETRY) } else { left })
+                let cap = if warming { WARM_RETRY } else { Duration::from_secs(5) };
+                rx.recv_timeout(left.min(cap))
             } else {
                 rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
             };
             match got {
                 Ok(j) => queue.push_back(j),
-                Err(RecvTimeoutError::Timeout) if keep::unload_at(last, idle, keep::loaded(&state)).is_none_or(|d| web_time::Instant::now() < d) => {
-                    warm_if_idle(&mut state, shared);
-                    continue;
-                }
                 Err(RecvTimeoutError::Timeout) => {
+                    let wait_idle = if crate::idle::is_background() { idle.min(crate::idle::BACKGROUND_IDLE) } else { idle };
+                    if keep::unload_at(last, wait_idle, keep::loaded(&state)).is_none_or(|d| web_time::Instant::now() < d) {
+                        warm_if_idle(&mut state, shared);
+                        continue;
+                    }
                     last = web_time::Instant::now();
                     keep::let_go(&mut state, shared, crate::segment::MaskModels { sam3: true, birefnet: true, matting: false });
                     continue;
@@ -711,6 +735,9 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
 /// Run `job` with candle's models on `placement` (SAM 3: on the CPU too when [`Shared::gpu_failed`] says the GPU
 /// failed this session). A panic is a [`Failure::Model`] and drops what the model kept.
 fn attempt(state: &mut State, shared: &Shared, job: &mut Job, placement: Placement) -> Result<Option<SegMask>, Failure> {
+    // Pause background model-units measurements while an AI mask job runs so Core ML never loads a second model
+    // on top of SAM 3 or stalls SAM 3 behind a 90 s Neural Engine probe (#402).
+    let _user_job = crate::model_units::shared().user_job();
     match std::panic::catch_unwind(AssertUnwindSafe(|| run_job(state, shared, job, placement))) {
         Ok(r) => r,
         Err(p) => {

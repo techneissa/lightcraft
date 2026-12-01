@@ -166,7 +166,7 @@ pub fn birefnet(dir: &Path, matting: bool) -> Spec {
     Spec {
         model,
         sample: lightcraft_birefnet::coreml::sample(dir, variant),
-        default: lightcraft_birefnet::coreml::DEFAULT_UNITS,
+        default: ComputeUnits::CpuAndGpu,
         tolerance: Tolerance::SigmoidMean(0.005),
         candle: Some((dir.to_path_buf(), if matting { matte } else { general })),
     }

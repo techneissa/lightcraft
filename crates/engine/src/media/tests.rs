@@ -811,3 +811,32 @@ fn a_thumbnail_is_cut_from_the_decoded_full_source() {
     let cached = s.media.get(p.id, SourceLevel::Thumb).unwrap();
     assert_eq!((cached.width, cached.height), (512, 341), "a thumbnail-sized source is kept, not the full source");
 }
+
+/// Issue #436: resting at Fit drops full originals, neighbour previews, off-screen thumbnails and excess rendered
+/// previews while keeping the on-screen photo's preview source warm for the next edit.
+#[test]
+fn release_at_rest_drops_originals_neighbours_thumbs_and_trims_rendered() {
+    let mut cache = MediaCache::default();
+    let active = PhotoId(1);
+    let neighbour = PhotoId(2);
+    cache.set_on_screen(Some(active));
+    let small = Arc::new(Rgb32f::from_fn(32, 32, |_, _| [0.5, 0.5, 0.5]));
+    cache.insert(active, SourceLevel::Full, small.clone());
+    cache.insert(active, SourceLevel::Preview, small.clone());
+    cache.insert(neighbour, SourceLevel::Preview, small.clone());
+    cache.insert(neighbour, SourceLevel::Thumb, small);
+    // Put rendered previews well over `REST_RENDERED_BYTES` (each 2048×1024 RGBA8 is 8 MiB).
+    for i in 0..4u128 {
+        let img = Arc::new(Rgba8 { width: 2048, height: 1024, data: vec![[1, 2, 3, 255]; 2048 * 1024] });
+        cache.rendered.put(lightcraft_preview::Hash128(i + 1), img);
+    }
+    assert!(cache.rendered.mem_usage().1 > super::cache::REST_RENDERED_BYTES);
+
+    cache.release_at_rest();
+
+    assert!(!cache.has_source(active, SourceLevel::Full), "full original dropped at rest");
+    assert!(cache.has_source(active, SourceLevel::Preview), "on-screen photo's preview stays");
+    assert!(!cache.has_source(neighbour, SourceLevel::Preview), "neighbour preview dropped at rest");
+    assert!(!cache.has_source(neighbour, SourceLevel::Thumb), "thumbnail source dropped at rest");
+    assert!(cache.rendered.mem_usage().1 <= super::cache::REST_RENDERED_BYTES, "rendered previews trimmed within REST_RENDERED_BYTES");
+}

@@ -2,9 +2,19 @@
 //! ([`lightcraft_engine::memory::set_release_hook`]). The platform call lives in
 //! `lightcraft-sysmem`, the workspace's only crate allowed `unsafe`.
 
-/// Install the hook.
+/// Install the allocator release hook and the OS memory-pressure listener.
 pub fn install() {
     lightcraft_engine::memory::set_release_hook(release);
+    lightcraft_sysmem::watch_memory_pressure(on_memory_pressure);
+}
+
+fn on_memory_pressure() {
+    let freed = lightcraft_engine::idle::release_all();
+    lightcraft_engine::gpu::trim_pool(0);
+    release();
+    if !freed.is_empty() {
+        log::info!("memory pressure: released {}", freed.join(", "));
+    }
 }
 
 fn release() {

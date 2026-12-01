@@ -23,8 +23,15 @@ impl Renderer {
     }
 
     /// The loupe has rested at Fit (issue #436): let go of the full-size picture until the next zoom (its disk copy
-    /// stays). The stage caches stay: they make the next slider tick redo only what changed.
+    /// stays), clear any non-Main stage caches (zoom windows, hover, compare, brush live) and empty the GPU's recycled
+    /// buffer pool. `Slot::Main`'s stage caches stay so the next slider tick at Fit redoes only what changed.
     pub fn release_at_rest(&mut self) {
         self.full.free_at_rest();
+        for (slot, stage) in &self.stages {
+            if *slot != super::Slot::Main {
+                stage.clear();
+            }
+        }
+        lightcraft_engine::gpu::trim_pool(0);
     }
 }

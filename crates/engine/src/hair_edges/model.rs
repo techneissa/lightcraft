@@ -42,9 +42,16 @@ impl HairEdges {
                 let model = match cpu {
                     true => BiRefNet::load_cpu(&dir, Variant::Matting),
                     false => {
-                        // (the units measured fastest on this Mac, issue #267)
-                        let plan = crate::model_units::probes::plan(crate::model_units::probes::birefnet(&dir, true), runtime);
-                        BiRefNet::load_in_order(&dir, Variant::Matting, plan.runtime(runtime), plan.coreml, lightcraft_birefnet::best_device())
+                        // On Apple Silicon, Core ML CpuOnly (BNNS/AMX) runs in ~1.2 s using ~156 MB kept
+                        // instead of ~3.4 GB of GPU memory on CpuAndGpu, within the 0.005 matte tolerance (#402).
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        let units = (runtime, lightcraft_birefnet::coreml::preferred_units());
+                        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                        let units = {
+                            let plan = crate::model_units::probes::plan(crate::model_units::probes::birefnet(&dir, true), runtime);
+                            (plan.runtime(runtime), plan.coreml)
+                        };
+                        BiRefNet::load_in_order(&dir, Variant::Matting, units.0, units.1, lightcraft_birefnet::best_device())
                     }
                 };
                 let model = match model {
@@ -54,12 +61,8 @@ impl HairEdges {
                     Err(e @ lightcraft_birefnet::Error::CoreMl(_)) => return Attempt::Fail(e.to_string()),
                     Err(e) => return Attempt::Fail(damaged(e)),
                 };
-                log::info!(
-                    "BiRefNet Matting loaded in {:?} ({}, {})",
-                    t.elapsed(),
-                    model.backend(),
-                    if model.device().is_cpu() { "CPU" } else { "GPU" }
-                );
+                let where_on = model.coreml_units().map_or(if model.device().is_cpu() { "CPU" } else { "GPU" }, |u| u.id());
+                log::info!("BiRefNet Matting loaded in {:?} ({}, {})", t.elapsed(), model.backend(), where_on);
                 *slot = Some(Loaded { model, runtime });
             }
             let Some(l) = slot.as_mut() else { return Attempt::Fail("the BiRefNet Matting model did not load".into()) };
@@ -80,8 +83,11 @@ impl HairEdges {
         if self.inner.release.swap(false, Ordering::SeqCst) {
             // (a mask's stop button asked for it during the run: fork, issue #407)
             let old = lock(&self.inner.loaded).take();
-            drop(old);
-            log::info!("BiRefNet Matting unloaded");
+            if old.is_some() {
+                drop(old);
+                crate::idle::note_work();
+                log::info!("BiRefNet Matting unloaded");
+            }
             return out;
         }
         match &out {
@@ -106,6 +112,7 @@ impl HairEdges {
         };
         if old.is_some() {
             drop(old);
+            crate::idle::note_work();
             log::info!("BiRefNet Matting unloaded");
         }
     }

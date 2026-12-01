@@ -49,9 +49,13 @@ struct Entry {
     state: Mutex<EntryState>,
 }
 
+type PressureHook = (&'static str, Box<dyn Fn() -> bool + Send + Sync>);
+
 #[derive(Default)]
 struct Inner {
     entries: Vec<Arc<Entry>>,
+    /// Extra holders outside the timer loop (the SAM 3 worker thread) released on memory pressure.
+    pressure: Vec<PressureHook>,
     /// The last big work (a decode, a render), until its memory was given back.
     last_work: Option<Instant>,
     /// Counts every change the thread must look at again.
@@ -117,6 +121,59 @@ impl Registry {
         if self.background.swap(background, Ordering::AcqRel) != background {
             self.wake();
         }
+    }
+
+    /// Whether the window is currently in the background.
+    pub fn is_background(&self) -> bool {
+        self.background.load(Ordering::Acquire)
+    }
+
+    /// Register a holder whose idle timer lives on another thread (e.g. the SAM 3 worker) so [`Self::release_all`]
+    /// can ask it to unload on memory pressure. `release` returns `true` when it had something to let go.
+    pub fn register_pressure(&self, name: &'static str, release: impl Fn() -> bool + Send + Sync + 'static) {
+        lock(&self.inner).pressure.push((name, Box::new(release)));
+    }
+
+    /// Release every idle (non-busy) holder immediately (e.g. on OS memory pressure). Holders in use stay armed.
+    /// Returns the names of holders that released memory.
+    pub fn release_all(&self) -> Vec<&'static str> {
+        let entries: Vec<Arc<Entry>> = lock(&self.inner).entries.clone();
+        let mut freed = Vec::new();
+        for e in entries {
+            let armed = {
+                let mut s = lock(&e.state);
+                if !s.armed || s.busy > 0 {
+                    false
+                } else {
+                    s.armed = false;
+                    true
+                }
+            };
+            if !armed {
+                continue;
+            }
+            match (e.unload)() {
+                Unload::Freed => freed.push(e.name),
+                Unload::Nothing => {}
+                Unload::Busy => {
+                    let mut s = lock(&e.state);
+                    s.armed = true;
+                    s.last_used = Instant::now();
+                }
+            }
+        }
+        // Pressure hooks (e.g. sending Kind::Release to the SAM 3 worker) are non-blocking channel sends.
+        let inner = lock(&self.inner);
+        for (name, hook) in &inner.pressure {
+            if hook() {
+                freed.push(*name);
+            }
+        }
+        drop(inner);
+        if !freed.is_empty() {
+            self.note_work_at(Instant::now());
+        }
+        freed
     }
 
     /// Big work happened (memory was held and let go): the allocator's pages are asked back once it is quiet.
@@ -294,6 +351,21 @@ pub fn set_background(background: bool) {
     global().set_background(background);
 }
 
+/// Whether the window is currently in the background.
+pub fn is_background() -> bool {
+    global().is_background()
+}
+
+/// Register a non-blocking release callback invoked on memory pressure ([`release_all`]).
+pub fn register_pressure(name: &'static str, release: impl Fn() -> bool + Send + Sync + 'static) {
+    global().register_pressure(name, release);
+}
+
+/// Release every idle AI model and cache immediately (OS memory pressure).
+pub fn release_all() -> Vec<&'static str> {
+    global().release_all()
+}
+
 impl crate::Session {
     /// The window has been in the background a while: let go of what the photo in front can do without (the full-size
     /// originals; the photo's own previews and renders stay).
@@ -302,9 +374,9 @@ impl crate::Session {
     }
 
     /// The view in front has rested with nothing on screen drawn from a full-size original (issue #436): let go of the
-    /// originals; the next zoom past Fit decodes the one it needs again.
+    /// originals, neighbour previews, grid thumbnails and excess rendered previews; the active photo's preview stays.
     pub fn release_at_rest(&mut self) {
-        self.media.release_originals();
+        self.media.release_at_rest();
     }
 }
 
@@ -453,5 +525,36 @@ mod tests {
         assert!(reg.sweep(at(t0, 3 + TRIM_QUIET.as_secs()), &trim).trimmed);
         assert_eq!(trims.load(Ordering::SeqCst), 1);
         assert!(!reg.sweep(at(t0, 100), &trim).trimmed, "once per burst of work");
+    }
+
+    #[test]
+    fn memory_pressure_releases_idle_holders_and_keeps_busy_ones() {
+        let reg = Registry::new();
+        let (idle_holder, idle_t) = fake(&reg);
+        let (busy_holder, busy_t) = fake(&reg);
+        let t0 = Instant::now();
+        idle_holder.loaded.store(true, Ordering::SeqCst);
+        idle_t.touch_at(t0);
+        busy_holder.loaded.store(true, Ordering::SeqCst);
+        let _run = busy_t.using();
+        let pressure_called = Arc::new(AtomicUsize::new(0));
+        let pc = pressure_called.clone();
+        reg.register_pressure("worker", move || {
+            pc.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+
+        let freed = reg.release_all();
+        assert_eq!(freed, vec!["fake", "worker"]);
+        assert!(!idle_holder.loaded.load(Ordering::SeqCst), "idle holder released at once");
+        assert!(busy_holder.loaded.load(Ordering::SeqCst), "busy holder stays loaded while in use");
+        assert_eq!(pressure_called.load(Ordering::SeqCst), 1);
+        // Releasing memory notes work so allocator pages are asked back once quiet.
+        let trims = AtomicUsize::new(0);
+        let trim = || {
+            trims.fetch_add(1, Ordering::SeqCst);
+        };
+        assert!(reg.sweep(Instant::now() + TRIM_QUIET, &trim).trimmed);
+        assert_eq!(trims.load(Ordering::SeqCst), 1);
     }
 }

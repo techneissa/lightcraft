@@ -18,9 +18,26 @@ use crate::Variant;
 pub const COREML_DIR: &str = "coreml";
 const INPUT: &str = "pixels";
 const OUTPUT: &str = "logits";
-/// Where the models run unless a caller picks other units: the GPU (the Neural Engine took 11 s a run and minutes to
-/// load, #115). Issue #267 picks the units per Mac.
+/// Where the models run unless a caller picks other units: on Apple Silicon, `CpuOnly` runs through BNNS/AMX
+/// in ~1.2 s with ~100–150 MB kept (~1.1 GB peak, 0 MB GPU memory) and within the 0.005 matte tolerance,
+/// against ~3.4 GB kept of GPU memory on `CpuAndGpu` (issue #402). Elsewhere `CpuAndGpu` (the Neural Engine
+/// took 11 s a run and minutes to load, #115).
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub const DEFAULT_UNITS: ComputeUnits = ComputeUnits::CpuOnly;
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 pub const DEFAULT_UNITS: ComputeUnits = ComputeUnits::CpuAndGpu;
+
+/// The Core ML compute units tried in order when loading BiRefNet or BiRefNet Matting on this machine.
+pub fn preferred_units() -> lightcraft_coreml::UnitOrder {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        lightcraft_coreml::UnitOrder::new(&[ComputeUnits::CpuOnly, ComputeUnits::CpuAndGpu])
+    }
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    {
+        lightcraft_coreml::UnitOrder::one(DEFAULT_UNITS)
+    }
+}
 
 /// Where `variant`'s Core ML package and compiled model are in its folder `dir`.
 pub fn paths(dir: &Path, variant: Variant) -> (PathBuf, PathBuf) {
@@ -46,6 +63,7 @@ pub fn sample(dir: &Path, variant: Variant) -> lightcraft_coreml::Sample {
 pub(crate) struct CoreMlNet {
     model: Model,
     side: usize,
+    units: ComputeUnits,
 }
 
 impl CoreMlNet {
@@ -66,7 +84,12 @@ impl CoreMlNet {
                 model.outputs()
             )));
         }
-        Ok(Self { model, side: variant.input() })
+        Ok(Self { model, side: variant.input(), units })
+    }
+
+    /// The compute units this Core ML model loaded on.
+    pub(crate) fn units(&self) -> ComputeUnits {
+        self.units
     }
 
     /// The side of the square input the package takes.

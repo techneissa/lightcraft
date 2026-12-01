@@ -325,26 +325,42 @@ struct CoreMlFeatures {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Runs each Core ML part once so its first real run is fast ([`Sam3::warm_up`]); `Send` and `Sync`, for another
-/// thread. Cheap to clone.
+/// thread. Cheap to clone. Holds a `Weak` so unloading [`Sam3`] never keeps its Core ML parts pinned in memory
+/// (issue #436).
 #[derive(Clone)]
-pub struct WarmUp(Arc<coreml::Parts>);
+pub struct WarmUp(std::sync::Weak<coreml::Parts>);
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WarmUp {
     /// Plan the next part not run yet on the GPU (one prediction at most; a part the user is running is skipped);
-    /// `false` when none was left.
+    /// `false` when none was left or the model was unloaded.
     pub fn step(&self) -> Result<bool> {
-        self.0.warm_next().map_err(|e| Error::CoreMl(e.to_string()))
+        let Some(parts) = self.0.upgrade() else {
+            return Ok(false);
+        };
+        parts.warm_next().map_err(|e| Error::CoreMl(e.to_string()))
     }
 
-    /// Whether every part has run once.
+    /// Whether every part has run once (or the model was unloaded).
     pub fn done(&self) -> bool {
-        self.0.warmed()
+        self.0.upgrade().is_none_or(|p| p.warmed())
     }
 
-    /// [`WarmUp::step`] until every part has run or `stop` is raised (checked between parts).
+    /// [`WarmUp::step`] until every part has run, `stop` is raised, or the model is unloaded.
     pub fn run(&self, stop: &std::sync::atomic::AtomicBool) -> Result<()> {
-        self.0.warm_up(stop).map_err(|e| Error::CoreMl(e.to_string()))
+        let Some(parts) = self.0.upgrade() else {
+            return Ok(());
+        };
+        parts.warm_up(stop).map_err(|e| Error::CoreMl(e.to_string()))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for Sam3 {
+    fn drop(&mut self) {
+        if let Some(parts) = &self.coreml {
+            parts.release_all();
+        }
     }
 }
 
@@ -471,10 +487,10 @@ impl Sam3 {
         if self.coreml.is_some() { "coreml" } else { "candle" }
     }
 
-    /// What plans each Core ML part on the GPU before its first real run (1.6–5.6 s each, once per load), to run on
-    /// another thread; `None` on candle.
+    /// What plans each Core ML part on the GPU before its first real run (once per load), to run on another thread;
+    /// `None` on candle. Holds a `Weak` so unloading `Sam3` releases the parts immediately.
     pub fn warm_up(&self) -> Option<WarmUp> {
-        self.coreml.clone().map(WarmUp)
+        self.coreml.as_ref().map(|p| WarmUp(Arc::downgrade(p)))
     }
 
     /// What the backbone runs on: the accelerator's device, else the candle device ("CPU", "Metal GPU").
@@ -546,7 +562,9 @@ impl Sam3 {
             return Err(Error::CoreMl(format!("{what}: {e}")));
         }
         log::warn!("SAM 3 on Core ML failed ({what}: {e}); using candle from now on");
-        self.coreml = None;
+        if let Some(parts) = self.coreml.take() {
+            parts.release_all();
+        }
         Ok(())
     }
 

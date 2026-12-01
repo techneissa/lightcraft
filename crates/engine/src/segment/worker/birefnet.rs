@@ -45,13 +45,21 @@ fn model<'a>(
         let variant = lightcraft_birefnet::Variant::General;
         let m = match placement {
             Placement::Gpu => {
-                // (the units measured fastest on this Mac, issue #267)
-                let plan = crate::model_units::probes::plan(crate::model_units::probes::birefnet(dir, false), runtime);
-                BiRefNet::load_in_order(dir, variant, plan.runtime(runtime), plan.coreml, lightcraft_birefnet::best_device())?
+                // On Apple Silicon, Core ML CpuOnly (BNNS/AMX) runs in ~1.2 s using ~102 MB kept
+                // instead of ~3.4 GB of GPU memory on CpuAndGpu, within the 0.005 matte tolerance (#402).
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                let units = (runtime, lightcraft_birefnet::coreml::preferred_units());
+                #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+                let units = {
+                    let plan = crate::model_units::probes::plan(crate::model_units::probes::birefnet(dir, false), runtime);
+                    (plan.runtime(runtime), plan.coreml)
+                };
+                BiRefNet::load_in_order(dir, variant, units.0, units.1, lightcraft_birefnet::best_device())?
             }
             Placement::Cpu => BiRefNet::load_cpu(dir, variant)?,
         };
-        log::info!("BiRefNet loaded in {:?} ({}, {})", t.elapsed(), m.backend(), if m.device().is_cpu() { "CPU" } else { "GPU" });
+        let where_on = m.coreml_units().map_or(if m.device().is_cpu() { "CPU" } else { "GPU" }, |u| u.id());
+        log::info!("BiRefNet loaded in {:?} ({}, {})", t.elapsed(), m.backend(), where_on);
         state.birefnet = Some((dir.to_path_buf(), runtime, m));
         state.publish(shared);
     }
@@ -200,6 +208,11 @@ fn decide(state: &mut State, shared: &Shared, job: &mut Job, placement: Placemen
         None => render(job)?,
     };
     if edge == crate::hair_edges::Edge::Matting && !edges.model_loaded() {
+        // When BiRefNet fell back to a GPU Core ML graph (~3.4 GB), release it before loading BiRefNet Matting so
+        // two multi-gigabyte GPU graphs are never live at the same time (#402).
+        if state.birefnet.as_ref().is_some_and(|(_, _, m)| m.coreml_units().is_some_and(|u| u != lightcraft_coreml::ComputeUnits::CpuOnly)) {
+            super::keep::let_go(state, shared, crate::segment::MaskModels { sam3: false, birefnet: true, matting: false });
+        }
         // (the matting model loads and is planned in this run, fork issue #353)
         shared.loading.store(true, Ordering::SeqCst);
     }
