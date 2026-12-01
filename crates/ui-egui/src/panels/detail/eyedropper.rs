@@ -1,12 +1,15 @@
 //! The eyedropper magnifier on the photo (issue #459): every on-canvas eyedropper (white balance, Color Range, Point
-//! Color, Recolor's two, Recolor's) shows [`crate::widgets::magnifier`] while the pointer is over the photo. It reads the pixels of
-//! the loupe's own render, the ones drawn on screen, at the pointer.
+//! Color, Recolor's two) shows [`crate::widgets::magnifier`] while the pointer is over the photo. It reads the pixels
+//! drawn on screen at the pointer: the zoom window's where one is up (at 100 % and above, one cell is one photo pixel),
+//! else the whole-frame render's.
 
 use egui::{Pos2, Rect, Response, vec2};
 use lightcraft_catalog::PhotoId;
 
 use super::fit_texture_rect;
+use super::window::DrawnWindow;
 use crate::LightcraftApp;
+use crate::render::Slot;
 use crate::widgets::magnifier::{self, Patch};
 
 /// The magnifier's reading this frame: the patch of pixels and where the pointer is.
@@ -24,24 +27,29 @@ pub(crate) fn armed(tool: &str) -> bool {
 
 /// Read the pixels under the pointer into `app.eyedropper` (cleared when no eyedropper is armed or the pointer is not on
 /// the photo). `views` are the photo's views, each as (the photo's rectangle, the pane it is shown in): one, or
-/// the two of a side by side view, which show the same frame.
-pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views: &[(Rect, Rect)]) {
+/// the two of a side by side view, which show the same frame. `window`: where the edit's zoom window was drawn.
+pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views: &[(Rect, Rect)], window: Option<DrawnWindow>) {
     app.eyedropper = None;
     if !armed(&app.ui.tool) || app.space_hand.is_some() || !(resp.hovered() || resp.dragged()) {
         return;
     }
     let Some(q) = resp.hover_pos().or(resp.interact_pointer_pos()) else { return };
     let Some(&(img, _)) = views.iter().find(|(img, pane)| pane.contains(q) && img.contains(q)) else { return };
-    // the render on screen, read back from the GPU when it is drawn from there
-    let Some(main) = app.renderer.main_pixels(id) else { return };
-    let shown = fit_texture_rect(img, main.size);
+    // the render on screen, read back from the GPU when it is drawn from there: the zoom window over the pointer, else
+    // the whole frame
+    let zoomed = window.filter(|w| w.shown.contains(q)).and_then(|w| Some((w.rect, w.origin, app.renderer.view_pixels(Slot::Region, id)?)));
+    let Some((shown, origin, view)) = zoomed.or_else(|| app.renderer.view_pixels(Slot::Main, id).map(|v| (fit_texture_rect(img, v.size), [0, 0], v)))
+    else {
+        return;
+    };
     if !shown.contains(q) {
         return;
     }
-    let Some(mut patch) = magnifier::sample(&main.pixels, vec2((q.x - shown.min.x) / shown.width(), (q.y - shown.min.y) / shown.height())) else {
+    let Some(mut patch) = magnifier::sample(&view.pixels, vec2((q.x - shown.min.x) / shown.width(), (q.y - shown.min.y) / shown.height())) else {
         return;
     };
-    if !main.current {
+    patch.pixel = [patch.pixel[0] + origin[0], patch.pixel[1] + origin[1]];
+    if !view.current {
         // a stand-in for another look (still loading): the magnifier shows it, but its value would be the wrong colour
         patch.set_srgb(None);
     } else if let Some(display) = app.renderer.display() {

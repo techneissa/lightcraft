@@ -73,3 +73,31 @@ fn the_colour_to_replace_eyedropper_sets_the_source_colour() {
     h.settle(SETTLE);
     assert!(lightcraft_pipeline::recolor::source_rgb(&adjust(&h)).is_none(), "Automatic clears it");
 }
+
+/// Issue #465: zoomed to 200 %, the magnifier reads the zoom window drawn over the photo, not the whole-frame render
+/// under it: the outlined cell is the photo's own pixel under the pointer.
+#[test]
+fn zoomed_in_the_magnifier_reads_the_zoom_window() {
+    let fixture = crate::tests_render_fixtures::RenderFixture::new("eyedropper-zoom", 1);
+    let app = LightcraftApp::new(fixture.session(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
+    h.request("ui.set", json!({"view": "detail"}), T);
+    h.request("engine.execute", json!({"command": "panel.masking"}), T);
+    h.request("engine.execute", json!({"command": "mask.add", "params": {"kind": "radial"}}), T);
+    let r = h.request("engine.execute", json!({"command": "view.navigate", "params": {"zoom": {"percent": 200}, "pan": [0.5, 0.5]}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.app.ui.tool = crate::panels::mask_recolor::PICK_TOOL.into();
+    assert!(h.settle(SETTLE), "the zoomed view settles");
+    let window = h.app.region_view.expect("a zoom window at 200 %");
+    let img = h.app.image_rect.expect("the photo on screen");
+    // a little off the middle of the view, away from it by no whole number of photo pixels
+    let pos = img.center() + egui::vec2(31.5, 17.5);
+    h.app.synthetic.push(egui::Event::PointerMoved(pos));
+    assert!(h.settle(SETTLE), "the pointer is on the photo");
+    let picked = h.app.eyedropper.as_ref().expect("the magnifier").patch.pixel;
+    let img = h.app.image_rect.expect("the photo on screen");
+    let want = [(pos.x - img.left()) / img.width() * window.full.0 as f32, (pos.y - img.top()) / img.height() * window.full.1 as f32];
+    for (got, want) in picked.iter().zip(want) {
+        assert!((*got as f32 - want.floor()).abs() <= 1.0, "pixel {picked:?}, the pointer is on {want:?}");
+    }
+}

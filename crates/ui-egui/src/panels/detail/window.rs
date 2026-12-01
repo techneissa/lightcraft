@@ -167,17 +167,32 @@ fn held_window(
     held.first().map(|(_, t)| t.window)
 }
 
+/// Where a window texture was drawn.
+#[derive(Clone, Copy)]
+pub(super) struct DrawnWindow {
+    /// The whole texture's rect on screen.
+    pub(super) rect: Rect,
+    /// The part of it that shows (its pane, or its side of a wipe's line).
+    pub(super) shown: Rect,
+    /// The pixel of the window's frame at the texture's top left.
+    pub(super) origin: [usize; 2],
+}
+
 /// Draw `v`'s window texture over the whole-frame render, if it is the one asked for (or, in a
-/// drag, an earlier draft of it).
-pub(super) fn draw_window(p: &egui::Painter, app: &LightcraftApp, c: &WindowCtx, v: &WindowView, wanted: &crate::region::RegionView) -> bool {
-    let Some(tex) = app.renderer.textures.get(&v.slot).filter(|t| t.photo == c.id) else { return false };
+/// drag, an earlier draft of it). `None`: it wasn't drawn.
+pub(super) fn draw_window(
+    p: &egui::Painter,
+    app: &LightcraftApp,
+    c: &WindowCtx,
+    v: &WindowView,
+    wanted: &crate::region::RegionView,
+) -> Option<DrawnWindow> {
+    let tex = app.renderer.textures.get(&v.slot).filter(|t| t.photo == c.id)?;
     let pending = app.renderer.is_pending(v.slot);
     let fits = |t: &&crate::region::RegionView| {
         t.is_current(c.id, wanted.full, wanted.settings, c.interacting) || (pending && t.stands_in(c.id, wanted.full, wanted.view))
     };
-    let Some(tile) = app.region_tiles.get(&(v.before, tex.key)).filter(fits) else {
-        return false;
-    };
+    let tile = app.region_tiles.get(&(v.before, tex.key)).filter(fits)?;
     let (fw, fh) = (tile.full.0 as f32, tile.full.1 as f32);
     let at = v.img.min + vec2(tile.window.x as f32 / fw * v.img.width(), tile.window.y as f32 / fh * v.img.height());
     let dst = Rect::from_min_size(at, vec2(tile.window.w as f32 / fw * v.img.width(), tile.window.h as f32 / fh * v.img.height()));
@@ -191,5 +206,5 @@ pub(super) fn draw_window(p: &egui::Painter, app: &LightcraftApp, c: &WindowCtx,
         // (until the window's own planes come: the whole frame's, magnified, over the part of it the window covers)
         app.renderer.tints.paint(&p.with_clip_rect(dst.intersect(p.clip_rect())), Slot::Main, c.id, main.key, v.img);
     }
-    true
+    Some(DrawnWindow { rect: dst, shown: dst.intersect(p.clip_rect()), origin: [tile.window.x, tile.window.y] })
 }

@@ -277,7 +277,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         &crate::full_picture::Ask {
             id,
             with_crop: !crop_tool,
+            // (an armed eyedropper reads the pixels on screen, and the picture keeps none: the zoom window shows)
             eligible: !split
+                && !eyedropper::armed(&app.ui.tool)
                 && !show_before
                 && !split_view
                 && !crop_tool
@@ -508,7 +510,7 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
     if let Some(level) = full {
         crate::full_picture::draw(app, &p, img_rect, level);
     }
-    let drawn = WindowsDrawn { any: drawn.any || full.is_some(), shown: drawn.shown || full.is_some() };
+    let drawn = WindowsDrawn { any: drawn.any || full.is_some(), shown: drawn.shown || full.is_some(), ..drawn };
     let shown = shown_after_windows(shown, camera_full_drawn, drawn);
     app.loupe_shown = Some((id, shown));
     app.loupe_timing.observe(id, shown, now);
@@ -534,7 +536,7 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
     }
     // the eyedropper magnifier's reading, before the tools use it (Recolor's pick takes its pixel); drawn after them
     let panes = if split { vec![(before_img, areas[0]), (img_rect, main_area)] } else { vec![(img_rect, canvas)] };
-    eyedropper::read(app, resp, id, &panes);
+    eyedropper::read(app, resp, id, &panes, drawn.after);
     if !navigating {
         let tv = ToolView { right, map: &map, frame, d, id, split, native, aspect };
         tool_interaction(app, ui, resp, &tv, &Views { img_rect, target_rect, before_img, before_target, areas, main_area, canvas });
@@ -1134,6 +1136,8 @@ struct WindowsDrawn {
     /// the Before is shown alone; what the timing and the source shown are about. Holding `\`
     /// side by side or top/bottom keeps both panes, and the After pane is still the one shown.
     shown: bool,
+    /// Where the edit's (After) window went, for the eyedropper.
+    after: Option<window::DrawnWindow>,
 }
 
 /// Draw the window renders over the whole-frame ones, each where it belongs in the frame
@@ -1147,16 +1151,19 @@ fn draw_windows(
     (show_before, split): (bool, bool),
     divider_at: f32,
 ) -> WindowsDrawn {
-    let mut out = WindowsDrawn { any: false, shown: false };
+    let mut out = WindowsDrawn { any: false, shown: false, after: None };
     // (holding `\` in a wipe shows the Before everywhere: it is the Before view alone then; side by
     // side or top/bottom, both panes stay, and each window stays in its own)
     let before_alone = show_before && !split;
     for (v, view) in windows {
         let mode = if before_alone { BeforeAfter::Original } else { app.ui.before_after };
         let clip = crate::region::window_clip_at(mode, v.before, v.visible, canvas, img_rect, divider_at);
-        let drawn = draw_window(&p.with_clip_rect(clip), app, ctx, v, view);
-        out.any |= drawn;
-        out.shown |= drawn && (!v.before || before_alone);
+        let at = draw_window(&p.with_clip_rect(clip), app, ctx, v, view);
+        out.any |= at.is_some();
+        out.shown |= at.is_some() && (!v.before || before_alone);
+        if !v.before {
+            out.after = at;
+        }
     }
     out
 }
