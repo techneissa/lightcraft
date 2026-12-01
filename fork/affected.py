@@ -66,6 +66,8 @@ EMBEDDED = [
     ("xtask/src/raw_samples.rs", ["lightcraft-raw"]),
     ("crates/ui-egui/src/menus.rs", ["xtask"]),
     ("crates/ui-egui/src/menus/", ["xtask"]),
+    ("crates/catalog/src/fixtures/v6-catalog.snap.json", ["lightcraft-engine"]),
+    ("crates/catalog/src/fixtures/v6-catalog.log.jsonl", ["lightcraft-engine"]),
 ]
 
 # `cargo xtask parity` reads these crates' command and control ids and the tracker docs; a deleted or renamed file

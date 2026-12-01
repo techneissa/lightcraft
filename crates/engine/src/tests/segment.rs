@@ -267,6 +267,7 @@ fn background_object_clicks_over_the_cap_are_refused_before_queueing() {
 fn a_running_model_download_shows_in_activity_and_cancels() {
     use std::io::{BufRead, BufReader, Write};
     // a local mirror that sends its files slowly, so the download is still running when it is cancelled
+    // (no Content-Length: a file whose size is known would be refused at once as the wrong size, racing the cancel)
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}/sam3", l.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -276,7 +277,7 @@ fn a_running_model_download_shows_in_activity_and_cancels() {
             while r.read_line(&mut line).unwrap_or(0) > 2 {
                 line.clear();
             }
-            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\n");
+            let _ = c.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
             for _ in 0..250 {
                 if c.write_all(&[b' '; 4000]).is_err() {
                     break;
