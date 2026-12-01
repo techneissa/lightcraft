@@ -1423,10 +1423,19 @@ impl Session {
         self.save_prefs()
     }
 
+    /// A compaction asked for is a snapshot asked for now: an older snapshot that couldn't be rewritten yet (fork,
+    /// `Journal::upgrade_pending`) is tried again at once, not after the back-off of a failed try.
+    fn retry_upgrade_now(&mut self) {
+        if let Some(lib) = self.library.as_mut().filter(|l| l.journal.upgrade_pending()) {
+            lib.retry_at = None;
+        }
+    }
+
     /// Save, then start compacting in the background (natively; synchronously elsewhere): after
     /// a change that shrinks the catalog a lot, so the smaller snapshot replaces the old one.
     /// Errors are logged and reported like other persistence errors (nothing is lost).
     pub fn compact_soon(&mut self) {
+        self.retry_upgrade_now();
         if let Err(e) = self.persist() {
             log::error!("library: {e}");
             return;
@@ -1444,6 +1453,7 @@ impl Session {
 
     /// Compact the log into a snapshot now.
     pub fn compact_library(&mut self) -> Result<()> {
+        self.retry_upgrade_now();
         self.persist()?;
         if self.interaction.is_some() {
             return Err(EngineError::Other("can't compact during an interaction".into()));
