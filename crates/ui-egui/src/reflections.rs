@@ -298,7 +298,6 @@ fn start(_app: &mut LightcraftApp, _id: PhotoId, _p: &Value) -> Result<Value, St
 }
 
 pub fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
-    use crate::widgets::register;
     crate::widgets::divider(ui);
     crate::panels::right::header(ui, "Distraction Removal");
     if crate::widgets::flyout_row(ui, "reflections", "Reflections", crate::icons::Icon::Reflection, app.reflection_open).clicked() {
@@ -307,6 +306,13 @@ pub fn panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if !app.reflection_open {
         return;
     }
+    // its own scope: the sliders below measure their label column among themselves, so their longer labels
+    // ("Detail Protection") never push the Remove sliders above
+    ui.scope(|ui| body(app, ui, id));
+}
+
+fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    use crate::widgets::register;
     let busy = app.tasks.is_running(TASK);
     let d = app.session.develop_of(id).unwrap_or_default();
     let ready = !d.reflection.correction.is_empty();
