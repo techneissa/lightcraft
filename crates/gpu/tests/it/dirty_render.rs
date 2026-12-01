@@ -261,3 +261,360 @@ fn a_render_says_what_it_changed() {
     assert_eq!(outside, 0, "pixels outside the changed rectangles differ");
     assert!(after.data != before.data, "the spot changed something");
 }
+
+fn brush_stroke(x0: f64, y0: f64, x1: f64, y1: f64, size: f64, erase: bool) -> lightcraft_develop::BrushStroke {
+    lightcraft_develop::BrushStroke {
+        points: vec![Point::new(x0, y0), Point::new(0.5 * (x0 + x1), 0.5 * (y0 + y1) + 0.01), Point::new(x1, y1)].into(),
+        size,
+        feather: 50.0,
+        flow: 100.0,
+        density: 100.0,
+        erase,
+        ..Default::default()
+    }
+}
+
+/// Issue #416: a brush stroke (add, erase, undo, new brush mask, zoomed window — even alongside
+/// image-reading luminance/color range masks and global Clarity/Texture/Sharpen/Highlights)
+/// finishes only the tiles the stroke reaches and equals a whole render bit for bit (`max == 0`).
+#[test]
+fn a_brush_stroke_renders_only_its_tiles_with_a_whole_renders_pixels() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(2800, 1867, 2560);
+    let mut s = DevelopSettings::default();
+    planes(&mut s);
+    s.masks.clear();
+    // 5 masks: brush, linear, radial, luminance range, color range (the last two read the image).
+    s.masks.push(Mask {
+        id: 1,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Brush { strokes: vec![brush_stroke(0.12, 0.15, 0.22, 0.18, 0.025, false)] },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: 0.9, contrast: 15.0, clarity: 20.0, texture: 15.0, ..Default::default() },
+        ..Default::default()
+    });
+    s.masks.push(Mask {
+        id: 2,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Linear { start: Point::new(0.5, 0.0), end: Point::new(0.5, 0.4) },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: -0.4, ..Default::default() },
+        ..Default::default()
+    });
+    s.masks.push(Mask {
+        id: 3,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Radial { center: Point::new(0.75, 0.35), rx: 0.15, ry: 0.15, angle: 0.0, feather: 50.0, invert: false },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { shadows: 25.0, ..Default::default() },
+        ..Default::default()
+    });
+    s.masks.push(Mask {
+        id: 4,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::LuminanceRange { lo: 0.4, hi: 1.0, lo_feather: 0.2, hi_feather: 0.2 },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { highlights: -20.0, ..Default::default() },
+        ..Default::default()
+    });
+    s.masks.push(Mask {
+        id: 5,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::ColorRange { samples: vec![[0.5, 0.02, -0.02]], refine: 50.0, tuning: None },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { saturation: 20.0, ..Default::default() },
+        ..Default::default()
+    });
+
+    let (first, before) = v.render(&s, "first render");
+    let all = v.tiles;
+    assert_eq!(first, all, "first render is whole");
+    let first_note = v.note.clone().expect("first frame note");
+
+    // 1. Add a brush stroke
+    let add = brush_stroke(0.55, 0.55, 0.65, 0.58, 0.025, false);
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(add);
+    }
+    let (n, after_add) = v.render(&s, "add brush stroke");
+    assert!(n > 0 && n * 4 < all, "add stroke rendered {n} of {all} tiles");
+    let note = v.note.clone().expect("add note");
+    let (from, rects) = note.changed.expect("add stroke started from first render");
+    assert_eq!(from, first_note.frame);
+    let inside = |x: usize, y: usize| rects.iter().any(|r| x >= r[0] && x < r[2] && y >= r[1] && y < r[3]);
+    let w = after_add.width;
+    let outside = (0..after_add.data.len()).filter(|i| !inside(i % w, i / w)).filter(|i| after_add.data[*i] != before.data[*i]).count();
+    assert_eq!(outside, 0, "pixels outside dirty rects changed");
+    assert!(after_add.data != before.data, "stroke must change pixels");
+
+    // 2. Erase part of the stroke
+    let erase = brush_stroke(0.57, 0.55, 0.62, 0.57, 0.02, true);
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(erase);
+    }
+    let (n, _) = v.render(&s, "erase brush stroke");
+    assert!(n > 0 && n * 4 < all, "erase stroke rendered {n} of {all} tiles");
+
+    // 3. Undo the erase stroke
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.pop();
+    }
+    let (n, after_undo) = v.render(&s, "undo erase stroke");
+    assert!(n > 0 && n * 4 < all, "undo stroke rendered {n} of {all} tiles");
+    assert_eq!(after_undo.data, after_add.data);
+
+    // 4. Add a brand-new brush mask at the end, then undo it
+    s.masks.push(Mask {
+        id: 6,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Brush { strokes: vec![brush_stroke(0.25, 0.72, 0.35, 0.75, 0.02, false)] },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: -0.7, ..Default::default() },
+        ..Default::default()
+    });
+    let (n, _) = v.render(&s, "new brush mask");
+    assert!(n > 0 && n * 4 < all, "new brush mask rendered {n} of {all} tiles");
+    s.masks.pop();
+    let (n, _) = v.render(&s, "undo new brush mask");
+    assert!(n > 0 && n * 4 < all, "undo new brush mask rendered {n} of {all} tiles");
+
+    // 5. Zoomed window: stroke inside finishes a fraction of the window; stroke outside finishes 0 tiles.
+    let mut zw = View::new(2400, 1600, 2400);
+    zw.req.window = Some(lightcraft_pipeline::PixelWindow { x: 400, y: 300, w: 1600, h: 1000 });
+    let (wfirst, _) = zw.render(&s, "window first");
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(brush_stroke(0.48, 0.48, 0.54, 0.50, 0.012, false));
+    }
+    let (n, _) = zw.render(&s, "window stroke inside");
+    assert!(n > 0 && n * 4 < wfirst, "window stroke inside rendered {n} of {wfirst} tiles");
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(brush_stroke(0.02, 0.02, 0.04, 0.03, 0.008, false));
+    }
+    let (n, _) = zw.render(&s, "window stroke outside");
+    assert_eq!(n, 0, "stroke outside zoomed window should finish 0 tiles");
+}
+
+/// Issue #416: Refine Edges expands the dirty tiles by its guided-filter reach, Decontaminate falls
+/// back to a whole render, moved gradients and multi-component / inverted brush masks redo only
+/// their dirty tiles — and every result matches a whole render pixel for pixel (`max == 0`).
+#[test]
+fn refine_edges_decontam_and_moved_gradients_match_whole_render() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(1920, 1280, 1920);
+    let mut s = DevelopSettings::default();
+    // 1. Brush with Refine Edges = 15 (partial)
+    s.masks.push(Mask {
+        id: 1,
+        refine: 15.0,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Brush { strokes: vec![brush_stroke(0.2, 0.2, 0.25, 0.2, 0.015, false)] },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: 0.8, ..Default::default() },
+        ..Default::default()
+    });
+    let (first, _) = v.render(&s, "refine first");
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(brush_stroke(0.75, 0.75, 0.80, 0.76, 0.015, false));
+    }
+    let (n, _) = v.render(&s, "refine add stroke");
+    assert!(n > 0 && n < first, "refine=15 should stay partial: {n} of {first}");
+
+    // 2. Inverted multi-component mask (Linear + Brush)
+    s.masks[0].refine = 0.0;
+    s.masks[0].invert = true;
+    s.masks[0].components.insert(
+        0,
+        MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(0.0, 0.4) },
+        },
+    );
+    v.render(&s, "inverted multi first");
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[1].shape {
+        strokes.push(brush_stroke(0.45, 0.55, 0.52, 0.56, 0.02, false));
+    }
+    let (n, _) = v.render(&s, "inverted multi stroke");
+    assert!(n > 0 && n * 3 < first, "inverted multi rendered {n} of {first} tiles");
+
+    // 3. Moved radial and linear gradients
+    s.masks = vec![
+        Mask {
+            id: 10,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Radial { center: Point::new(0.3, 0.5), rx: 0.08, ry: 0.08, angle: 15.0, feather: 50.0, invert: false },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { exposure: 0.7, ..Default::default() },
+            ..Default::default()
+        },
+        Mask {
+            id: 11,
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Linear { start: Point::new(0.5, 0.15), end: Point::new(0.5, 0.30) },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { exposure: -0.5, ..Default::default() },
+            ..Default::default()
+        },
+    ];
+    v.render(&s, "gradients first");
+    s.masks[0].components[0].shape =
+        MaskShape::Radial { center: Point::new(0.36, 0.52), rx: 0.08, ry: 0.08, angle: 15.0, feather: 50.0, invert: false };
+    let (n, _) = v.render(&s, "move radial");
+    assert!(n > 0 && n * 3 < first, "move radial rendered {n} of {first} tiles");
+    s.masks[1].components[0].shape = MaskShape::Linear { start: Point::new(0.5, 0.20), end: Point::new(0.5, 0.35) };
+    let (n, _) = v.render(&s, "move linear");
+    assert!(n > 0 && n * 2 < first, "move linear rendered {n} of {first} tiles");
+
+    // 4. Decontaminated mask falls back cleanly to a whole render.
+    s.masks = vec![Mask {
+        id: 20,
+        decontaminate: 50.0,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Brush { strokes: vec![brush_stroke(0.2, 0.3, 0.3, 0.3, 0.03, false)] },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: 0.8, ..Default::default() },
+        ..Default::default()
+    }];
+    v.render(&s, "decontam first");
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(brush_stroke(0.6, 0.6, 0.7, 0.6, 0.03, false));
+    }
+    let (n, _) = v.render(&s, "decontam stroke");
+    assert_eq!(n, first, "decontaminated mask falls back to whole render");
+}
+
+/// Issue #416: a read-only shared render (`Slot::BrushFull` borrowing `Slot::Main`'s stages)
+/// matches a whole render bit for bit, adds zero stage bytes, and leaves `Main`'s last render
+/// intact for the next dirty brush stroke.
+#[test]
+fn shared_readonly_render_keeps_zero_extra_stages_and_preserves_last() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(1600, 1067, 1600);
+    let mut s = DevelopSettings::default();
+    planes(&mut s);
+    s.masks = vec![Mask {
+        id: 1,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Brush { strokes: vec![brush_stroke(0.2, 0.25, 0.3, 0.28, 0.025, false)] },
+        }],
+        adjust: lightcraft_develop::LocalAdjustments { exposure: 1.0, ..Default::default() },
+        ..Default::default()
+    }];
+    let (all, _) = v.render(&s, "main initial");
+    let bytes_before = lightcraft_gpu::stage_bytes(&v.cache);
+
+    // Paint target (invert: true, strokes: []) and erase target (strokes: []) via read-only borrow.
+    for (label, invert) in [("brush full paint", true), ("brush full erase", false)] {
+        let mut target = s.clone();
+        target.masks[0].components[0] = MaskComponent { name: None, op: MaskOp::Add, invert, shape: MaskShape::Brush { strokes: Vec::new() } };
+        let (got, _) = lightcraft_gpu::try_render_shared(&v.src, &v.info, &target, &v.req, Some(&v.cache), None).expect("shared gpu");
+        let fresh = lightcraft_gpu::render(&v.src, &v.info, &target, &v.req, None).expect("fresh gpu");
+        assert_eq!(got.image.data, fresh.image.data, "{label}: differs from fresh render");
+        assert_eq!(lightcraft_gpu::stage_bytes(&v.cache), bytes_before, "{label}: mutated shared stage cache");
+    }
+
+    // Next committed stroke on Main still starts from Main's kept last render (partial tiles).
+    if let MaskShape::Brush { strokes } = &mut s.masks[0].components[0].shape {
+        strokes.push(brush_stroke(0.6, 0.6, 0.7, 0.62, 0.025, false));
+    }
+    let (n, _) = v.render(&s, "main stroke after shared target");
+    assert!(n > 0 && n * 4 < all, "stroke after BrushFull rendered {n} of {all} tiles");
+}
+
+fn brush_mask(id: u32, stroke: lightcraft_develop::BrushStroke, adjust: lightcraft_develop::LocalAdjustments) -> Mask {
+    Mask {
+        id,
+        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Brush { strokes: vec![stroke] } }],
+        adjust,
+        ..Default::default()
+    }
+}
+
+/// Issue #416: a slider tick on a brush mask finishes only the tiles its strokes cover, with a whole render's pixels.
+#[test]
+fn a_brush_masks_slider_renders_only_its_strokes_tiles() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(1600, 1067, 1600);
+    let mut s = DevelopSettings::default();
+    planes(&mut s);
+    let adjust = lightcraft_develop::LocalAdjustments { exposure: 0.8, clarity: 20.0, ..Default::default() };
+    s.masks.push(brush_mask(7, brush_stroke(0.3, 0.3, 0.4, 0.33, 0.025, false), adjust));
+    let (all, _) = v.render(&s, "first render");
+    if let Some(m) = s.masks.last_mut() {
+        m.adjust.exposure = 1.1;
+    }
+    let (n, _) = v.render(&s, "brush mask exposure tick");
+    assert!(n > 0 && n * 4 < all, "slider tick rendered {n} of {all} tiles");
+}
+
+/// Issue #416: a brush mask's Highlights or Shadows switches the tone base on, which global Clarity then weighs by
+/// across the whole frame: painting such a mask, moving its Shadows to 0 and back, and undoing it each give a whole
+/// render's pixels.
+#[test]
+fn a_mask_that_switches_the_tone_base_matches_a_whole_render() {
+    if !gpu() {
+        return;
+    }
+    let mut v = View::new(1600, 1067, 1600);
+    let mut s = DevelopSettings::default();
+    s.effects.clarity = 40.0;
+    s.masks.push(brush_mask(
+        1,
+        brush_stroke(0.2, 0.2, 0.3, 0.22, 0.02, false),
+        lightcraft_develop::LocalAdjustments { exposure: 0.6, ..Default::default() },
+    ));
+    v.render(&s, "first render");
+    let shadows = lightcraft_develop::LocalAdjustments { shadows: 40.0, ..Default::default() };
+    s.masks.push(brush_mask(2, brush_stroke(0.6, 0.6, 0.7, 0.62, 0.02, false), shadows));
+    v.render(&s, "paint a brush mask with Shadows");
+    for (shadows, what) in [(0.0, "its Shadows to 0"), (55.0, "its Shadows back on"), (30.0, "its Shadows moved")] {
+        if let Some(m) = s.masks.last_mut() {
+            m.adjust.shadows = shadows;
+        }
+        v.render(&s, what);
+    }
+    s.masks.pop();
+    v.render(&s, "undo the brush mask");
+}

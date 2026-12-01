@@ -233,7 +233,7 @@ pub(crate) fn per_pixel(
 
 /// Step 4 of a render (`render::render`): its masks band by band when it keeps nothing (no view's `store`), reads no
 /// alpha back (no mask planes `want`ed, no overlay in `req`) and its alphas are large ([`Bands::plan`]; no alphas of
-/// the whole frame then), else over the whole frame (`masks::masks`). With their adjustment terms.
+/// the whole frame then), else over `target.cut` (`masks::cut::masks_for_cut`). With their adjustment terms.
 pub(crate) fn stage<'a>(
     cx: &mut Cx<'_>,
     img: &Images<'_>,
@@ -241,6 +241,7 @@ pub(crate) fn stage<'a>(
     host: &mut Host,
     store: Option<(&super::AlphaStore, &Arc<Rgb32f>)>,
     (want, req): (&crate::render::Want<'_>, &lightcraft_pipeline::RenderRequest),
+    target: super::cut::MaskTarget<'_>,
 ) -> (Option<Bands<'a>>, Option<Arc<Buf>>, Vec<[f32; MASK_TERMS]>) {
     let banded = store.is_none() && !matches!(want, crate::render::Want::MaskPlanes(_)) && req.overlay == lightcraft_pipeline::Overlay::None;
     match banded.then(|| Bands::plan(cx, img, plan, host)).flatten() {
@@ -249,7 +250,7 @@ pub(crate) fn stage<'a>(
             (Some(b), None, terms)
         }
         None => {
-            let (masks, terms) = super::masks(cx, img, plan, host, store);
+            let (masks, terms) = super::cut::masks_for_cut(cx, img, plan, host, store, target);
             (None, masks, terms)
         }
     }
@@ -297,7 +298,7 @@ pub(crate) fn guided_reach(sigma: f32, (w, h): (usize, usize)) -> usize {
 
 /// Rows around a band that mask `m` reads to give the band's pixels their whole-frame alpha: its colour ranges'
 /// smoothing (`masks::evaluate`), then Refine Edges over the combined alpha.
-fn reach(plan: &Plan<'_>, m: &Mask) -> usize {
+pub(crate) fn reach(plan: &Plan<'_>, m: &Mask) -> usize {
     use lightcraft_pipeline::masks::color_range;
     let (w, h) = (plan.w, plan.h);
     let frame = plan.frame.for_mask(m.on_photo);

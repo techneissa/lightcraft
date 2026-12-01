@@ -654,6 +654,7 @@ impl Session {
             key,
             cache: None,
             stages: None,
+            stages_readonly: false,
             view_cache: None,
             display: None,
             on_screen: false,

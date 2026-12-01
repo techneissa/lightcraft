@@ -9,7 +9,6 @@ use lightcraft_geom::Orientation;
 use lightcraft_pipeline::finish::{FinishParams, FinishParamsInput};
 use lightcraft_pipeline::geometry::SampleMode;
 use lightcraft_pipeline::local::plane_at;
-use lightcraft_pipeline::masks::PlanesOut;
 use lightcraft_pipeline::nrc_joint::JointNoise;
 use lightcraft_pipeline::spots_keep::{CpuKept, Kept, KeptStore};
 use lightcraft_pipeline::{Plan, RenderRequest, Rendered, SourceInfo, local};
@@ -1072,9 +1071,65 @@ fn can_display(gpu: &Gpu, plan: &Plan<'_>, req: &RenderRequest) -> bool {
     gpu.window && req.overlay == lightcraft_pipeline::Overlay::None && plan.keep.is_none() && plan.w <= max && plan.h <= max && plan.w * plan.h > 0
 }
 
-/// Render on `gpu`, reusing `stages` (if given); with `display`, into a texture when
-/// [`can_display`]. `None` (or a result the caller discards) when the render failed: the reason is
-/// recorded with [`crate::ctx::fail`].
+/// Combine spatial-plane dirty tiles with mask-edit dirty tiles (`dirty::masks::diff`) and choose
+/// the row cut for `masks_for_cut`.
+fn dirty_mask_plan<'a>(
+    start: Option<&'a crate::dirty::Last>,
+    t_planes: Option<crate::dirty::Tiles>,
+    visible: &[&lightcraft_develop::Mask],
+    plan: &Plan<'_>,
+    req: &RenderRequest,
+) -> (Option<crate::dirty::Tiles>, crate::masks::Cut, Vec<Option<(&'a lightcraft_develop::Mask, crate::masks::Rows)>>) {
+    let mask_diff = start.zip(t_planes.as_ref()).and_then(|(l, _)| crate::dirty::masks::diff(&l.masks, visible, plan));
+    let (t_out, patches) = match (t_planes, mask_diff) {
+        (Some(mut tp), Some(md)) => {
+            tp.union(&md.tiles);
+            (Some(tp), md.patches)
+        }
+        _ => (None, Vec::new()),
+    };
+    let deep = req.depth != lightcraft_pipeline::OutputDepth::U8;
+    let has_decontam = plan.settings.masks.iter().any(lightcraft_pipeline::decontam::applies);
+    let mask_cut = match t_out.as_ref().filter(|_| !deep && req.overlay == lightcraft_pipeline::Overlay::None && !has_decontam) {
+        Some(tiles) => tiles.row_cut(),
+        None => crate::masks::Cut::whole(plan.h),
+    };
+    (t_out, mask_cut, patches)
+}
+
+/// Pack the finish kernel's `tex` binding: the texture plane, then (process V3) the sharpening
+/// plane at `SHARP_OFF` (one binding for both keeps the kernel within the storage-buffer count
+/// every supported device has); one plane alone is bound as it is.
+fn pack_tex_buf(cx: &mut Cx<'_>, prep: &Prep, n: usize) -> Option<Arc<Buf>> {
+    match (&prep.texture, &prep.sharpen) {
+        (Some(t), Some(sh)) => {
+            let both = cx.gpu.buffer(2 * n);
+            cx.copy_into(t, &both, 0);
+            cx.copy_into(sh, &both, n);
+            Some(Arc::new(both))
+        }
+        (Some(b), None) | (None, Some(b)) => Some(b.clone()),
+        (None, None) => None,
+    }
+}
+
+/// Set `MASK_N` and `MASK_Y0` in finish kernel params `p` when `masks` holds only `mask_cut` rows.
+fn apply_mask_cut(p: &mut [u32], w: usize, h: usize, mask_cut: crate::masks::Cut) {
+    if mask_cut == crate::masks::Cut::whole(h) {
+        return;
+    }
+    if let Some(n_at) = crate::params::index("MASK_N") {
+        p[n_at] = (w * mask_cut.rows) as u32;
+    }
+    if let Some(my0_at) = crate::params::index("MASK_Y0") {
+        p[my0_at] = mask_cut.y0 as u32;
+    }
+}
+
+/// Render on `gpu`, reusing `stages` (if given; when `read_only`, stages are read without
+/// mutating them — e.g. `Slot::BrushFull` sharing `Slot::Main`'s stages). With `display`, into a
+/// texture when [`can_display`]. `None` (or a result the caller discards) when the render failed:
+/// the reason is recorded with [`crate::ctx::fail`].
 #[allow(clippy::too_many_arguments)]
 pub fn render(
     gpu: &Gpu,
@@ -1082,11 +1137,14 @@ pub fn render(
     info: &SourceInfo,
     s: &DevelopSettings,
     req: &RenderRequest,
-    stages: Option<&GpuStages>,
+    stages: Option<(&GpuStages, bool)>,
     fault: Option<crate::Fault>,
     want: Want<'_>,
 ) -> Option<Output> {
     let _in_flight = InFlight::new();
+    let read_stages = stages.map(|(c, _)| c);
+    let read_only = stages.is_some_and(|(_, ro)| ro);
+    let write_stages = read_stages.filter(|_| !read_only);
     let mut t = profiling().then(std::time::Instant::now);
     // Each stage is submitted on its own; under `LIGHTCRAFT_PROFILE` also waited for, so the
     // timings are real.
@@ -1099,7 +1157,7 @@ pub fn render(
         }
         None => cx.flush(),
     };
-    let mut plan = lightcraft_pipeline::plan_kept(src, info, s, req, stages.map(|g| &g.spot_finals.0));
+    let mut plan = lightcraft_pipeline::plan_kept(src, info, s, req, read_stages.map(|g| &g.spot_finals.0));
     let (w, h) = (plan.w, plan.h);
     let Some(n) = w.checked_mul(h).filter(|n| n.checked_mul(12).is_some()) else {
         fail(FailKind::Limit, format!("{w}×{h} output is too large"));
@@ -1116,19 +1174,22 @@ pub fn render(
         );
         return None;
     }
-    let cached = stages.and_then(|c| c.get(src, plan.geo));
+    let cached = read_stages.and_then(|c| c.get(src, plan.geo));
     // a drag's draft takes the linear image a full render kept, or one made from it (issue #372)
-    let larger = draft_from::adopt(stages, src, &mut plan, cached.as_ref());
+    let larger = draft_from::adopt(write_stages, src, &mut plan, cached.as_ref());
     let plan = plan;
     let s = &*plan.settings;
-    // the view's last render at this size, when this one differs from it only in its spots (issue #111)
-    crate::dirty::note_frame(None);
-    let rest = stages
+    // the view's last render at this size, when this one differs from it only in its spots, retouching or masks (issues #111, #416)
+    if !read_only {
+        crate::dirty::note_frame(None);
+    }
+    let rest = read_stages
         // (a dropped dispatch, or a device failing elsewhere, may: they fail an incremental render too, and the checks
         // must catch them)
         .filter(|_| fault.is_none_or(|f| matches!(f, crate::Fault::DropWork | crate::Fault::BrokenElsewhere)))
-        .filter(|_| !matches!(want, Want::MaskPlanes(_)) && crate::dirty::eligible(info, &plan))
-        .map(|_| Arc::new(crate::dirty::Rest::of(info, &plan, req)));
+        .filter(|_| !matches!(want, Want::MaskPlanes(_)))
+        .map(|_| crate::dirty::Rest::of(info, &plan, req));
+    let (rest, rest_masks) = rest.map(|(r, m)| (Arc::new(r), m)).unzip();
     let start = cached.as_ref().and_then(|e| e.last.clone()).filter(|l| rest.as_deref() == Some(&*l.rest));
     if profiling() {
         eprintln!("  gpu dirty: {}", crate::dirty::why(rest.as_deref(), cached.as_ref().and_then(|e| e.last.as_ref())));
@@ -1139,7 +1200,7 @@ pub fn render(
     if cached.is_none()
         && windowed
         && larger.is_none()
-        && let Some(c) = stages
+        && let Some(c) = write_stages
     {
         // Release the previous zoom window's buffers BEFORE `lap("plan")` flushes `RETIRED` into
         // the pool, so stage 1+ reuse them immediately instead of holding two windows at once.
@@ -1150,20 +1211,20 @@ pub fn render(
     // 1. geometry (on the CPU when the needed source cut exceeds the device's buffer limit)
     let sampled = match &cached {
         Some(e) => e.sampled.clone(),
-        None => sample_stage(&mut cx, src, &plan, stages, windowed, &mut host),
+        None => sample_stage(&mut cx, src, &plan, write_stages, windowed, &mut host),
     };
     lap("sample", &mut t, &mut cx);
 
     // 2. white balance, defringe, spots, noise reduction
-    let at = ViewAt { stages, src, cached: cached.as_ref(), start: start.as_ref() };
+    let at = ViewAt { stages: write_stages, read_stages, src, cached: cached.as_ref(), start: start.as_ref() };
     let Linear { lin, tiles: t_lin, post, colour_noise, pre_retouch, retouch_boxes } =
         linear_or_drafted(&mut cx, (&at, larger.as_ref()), &sampled, info, &plan, &mut host);
     lap("wb/nr", &mut t, &mut cx);
     // (a Portrait slider's ⌥-drag map retouches the image before the step again: the one kept on the device)
     let effect_pre = effect_pre(&mut cx, req.overlay, pre_retouch.as_ref(), &plan);
 
-    // 3. spatial planes (`t_out`: the output tiles that change from `start`'s)
-    let (planes, prep, t_out) = planes_stage(&mut cx, &at, (&lin, t_lin.as_ref()), &plan, req);
+    // 3. spatial planes (`t_planes`: the output tiles whose linear image or planes changed from `start`'s)
+    let (planes, prep, t_planes) = planes_stage(&mut cx, &at, (&lin, t_lin.as_ref()), &plan, req);
     lap("planes", &mut t, &mut cx);
     let edge_boxes = retouch_boxes.clone();
     // (a full render's image: a draft's never is, unless it took the full render's own; a draft drawn afresh at its size
@@ -1171,7 +1232,10 @@ pub fn render(
     let full = plan.lin_key == plan.full_keys.lin
         && (!plan.draft
             || cached.as_ref().is_some_and(|e| e.full && e.lin.as_ref().is_some_and(|(k, b)| *k == plan.lin_key && Arc::ptr_eq(b, &lin))));
-    if let Some(c) = stages {
+    if let Some(c) = write_stages {
+        // Preserve `last` across `Want::MaskPlanes` (`Alpha` / `RegionAlpha` overlay jobs) so the
+        // view's next stroke still finds the finished render it starts from.
+        let keep_last = matches!(want, Want::MaskPlanes(_)).then(|| cached.as_ref().and_then(|e| e.last.clone())).flatten();
         let lin = Some((plan.lin_key, lin.clone()));
         c.put(Entry {
             src: src.clone(),
@@ -1181,7 +1245,7 @@ pub fn render(
             post,
             colour_noise,
             planes,
-            last: None,
+            last: keep_last,
             pre_retouch,
             retouch_boxes,
             shape: plan.shape,
@@ -1191,17 +1255,31 @@ pub fn render(
         });
     }
 
-    // 4. masks: a render that keeps nothing evaluates them band by band in the per-pixel stage when they are large (issue
-    // #406; the whole frame's alphas otherwise, which the overlays and mask planes read)
+    // 4. masks
     let images = crate::masks::Images { lin: &lin, sampled: &sampled, prep: &prep };
-    let (bands, masks, terms) = crate::masks::bands::stage(&mut cx, &images, &plan, &mut host, stages.map(|c| (&c.alphas, src)), (&want, req));
-    lap("masks", &mut t, &mut cx);
     if let Want::MaskPlanes(ask) = want {
-        return Some(Output::Masks(mask_planes(&mut cx, masks.as_deref(), &plan, (&lin, &prep.log_l), Arc::as_ptr(src) as usize, ask)));
+        let out = crate::masks::cut::want_planes(
+            &mut cx,
+            &images,
+            &plan,
+            &mut host,
+            read_stages.map(|c| (&c.alphas, src)),
+            (Arc::as_ptr(src) as usize, !read_only),
+            ask,
+        );
+        lap("masks", &mut t, &mut cx);
+        return Some(Output::Masks(out));
     }
+    let visible_masks: Vec<&lightcraft_develop::Mask> = s.masks.iter().filter(|m| m.renders()).collect();
+    let (t_out, mask_cut, mask_patches) = dirty_mask_plan(start.as_ref(), t_planes, &visible_masks, &plan, req);
+    let deep = req.depth != lightcraft_pipeline::OutputDepth::U8;
+    let mask_target = crate::masks::cut::MaskTarget { cut: mask_cut, patches: &mask_patches, read_only };
+    let (bands, masks, terms) =
+        crate::masks::bands::stage(&mut cx, &images, &plan, &mut host, read_stages.map(|c| (&c.alphas, src)), (&want, req), mask_target);
+    lap("masks", &mut t, &mut cx);
     // fork (`fork/perf-decontam-gpu.md`): the decontaminated masks' edges, after the alphas
     let edge_lin = crate::decontam::Lin { buf: &lin, boxes: edge_boxes.as_deref() };
-    let kept_edges = stages.map(|c| (&c.decontam, src));
+    let kept_edges = write_stages.map(|c| (&c.decontam, src));
     let (masks, dc, edges) =
         crate::masks::bands::edges(&mut cx, (&plan, &images), bands.as_ref(), (masks, &terms), &edge_lin, &mut host, kept_edges)?;
 
@@ -1219,7 +1297,6 @@ pub fn render(
     // soft proofing as the CPU's `finish` sets it up (an output-device table never gets here: see `render`)
     fp.proof = req.proof.map(|pr| pr.params(req.space));
     // a float render is `finish_deep`: its samples are the output space's, whatever the display
-    let deep = req.depth != lightcraft_pipeline::OutputDepth::U8;
     if let Some(d) = req.display.as_ref().filter(|_| !deep) {
         fp.for_display(d, req.proof);
     }
@@ -1229,29 +1306,17 @@ pub fn render(
         sharpen: prep.sharpen.is_some(),
         sharpen_off: if prep.texture.is_some() && prep.sharpen.is_some() { n } else { 0 },
         dark: prep.dark.is_some(),
-        // (a render with masks: their alphas are whole, or each band's)
+        // (a render with masks: their alphas are whole, or each band's / dirty cut's)
         chroma: !terms.is_empty() && prep.chroma.is_some(),
     };
-    // the finish kernel's `tex` binding: the texture plane, then (process V3) the sharpening plane at
-    // `SHARP_OFF` (one binding for both keeps the kernel within the storage-buffer count every
-    // supported device has); one plane alone is bound as it is
-    let tex_buf: Option<Arc<Buf>> = match (&prep.texture, &prep.sharpen) {
-        (Some(t), Some(sh)) => {
-            let both = cx.gpu.buffer(2 * n);
-            cx.copy_into(t, &both, 0);
-            cx.copy_into(sh, &both, n);
-            Some(Arc::new(both))
-        }
-        (Some(b), None) | (None, Some(b)) => Some(b.clone()),
-        (None, None) => None,
-    };
+    let tex_buf = pack_tex_buf(&mut cx, &prep, n);
     let (p, aux) = finish_block(&fp, &terms, &present, deep);
     let (p, aux) = crate::decontam::describe(p, aux, &dc.desc);
     if crate::ctx::failed() {
         return None; // a malformed parameter block failed the render: the CPU fallback redoes it
     }
     let aux = cx.finish_aux(&aux, fp.grain.as_ref());
-    // the last output where only `t_out` changes (issue #111; never a float render: its output is three words a pixel,
+    // the last output where only `t_out` changes (issues #111, #416; never a float render: its output is three words a pixel,
     // and `Rest` holds the request, so a float render never starts from an 8-bit one); else cleared, so that work which
     // never ran cannot pass for an image (see the check below)
     // (nor when a decontaminated edge was estimated again: what it changes reaches past the tiles that changed)
@@ -1268,6 +1333,9 @@ pub fn render(
     let y0_at = crate::params::index("Y0").unwrap_or(0);
     let x0_at = crate::params::index("X0").unwrap_or(0);
     let mut p = p;
+    if bands.is_none() {
+        apply_mask_cut(&mut p, w, h, mask_cut);
+    }
     let whole = [[0, 0, w, h]];
     let rects = from.map_or_else(|| whole.to_vec(), |(_, tiles)| tiles.rects());
     if from.is_some() {
@@ -1277,16 +1345,17 @@ pub fn render(
             crate::dirty::cut::clear_rect(&mut cx, 1, &out, w, r);
         }
     }
-    if stages.is_some() {
+    if write_stages.is_some() {
         crate::dirty::note_tiles(from.map_or_else(|| crate::dirty::Tiles::all((w, h)).len(), |(_, tiles)| tiles.count()));
     }
-    if profiling() && stages.is_some() {
+    if profiling() && read_stages.is_some() {
         let all = crate::dirty::Tiles::all((w, h)).len();
         eprintln!(
-            "  gpu tiles: {} of {all} (linear {:?}, start {})",
+            "  gpu tiles: {} of {all} (linear {:?}, start {}, mask_rows {}/{h})",
             from.map_or(all, |(_, t)| t.count()),
             t_lin.as_ref().map(|t| t.count()),
-            start.is_some()
+            start.is_some(),
+            mask_cut.rows
         );
     }
     let run = |cx: &mut Cx<'_>, p: &mut [u32], masks: Option<&Buf>, r: &[usize; 4]| {
@@ -1324,10 +1393,10 @@ pub fn render(
     }
     // what to keep for the next render, once this one is known to be good
     let keep_last = || {
-        let (Some(c), Some(rest)) = (stages, rest.clone()) else { return };
+        let (Some(c), Some(rest), Some(masks)) = (write_stages, rest.clone(), rest_masks.clone()) else { return };
         let frame = crate::dirty::next_frame();
         let air = prep.air.to_bits();
-        c.set_last(src, plan.geo, crate::dirty::Last { rest, lin_key: plan.lin_key, out: out.clone(), frame, air });
+        c.set_last(src, plan.geo, crate::dirty::Last { rest, lin_key: plan.lin_key, out: out.clone(), frame, air, masks });
         let changed =
             from.filter(|_| plan.keep.is_none() && req.overlay == lightcraft_pipeline::Overlay::None).map(|(l, _)| (l.frame, rects.clone()));
         crate::dirty::note_frame(Some(crate::dirty::FrameNote { frame, changed }));
@@ -1459,6 +1528,7 @@ fn retouch_effect(
 /// from it only in its spots (issue #111).
 struct ViewAt<'a> {
     stages: Option<&'a GpuStages>,
+    read_stages: Option<&'a GpuStages>,
     src: &'a Arc<Rgb32f>,
     cached: Option<&'a Entry>,
     start: Option<&'a crate::dirty::Last>,
@@ -1544,8 +1614,11 @@ fn linear_stage(cx: &mut Cx<'_>, at: &ViewAt<'_>, sampled: &Buf, info: &SourceIn
     let (src, size) = (at.src, (plan.w, plan.h));
     let old_lin = at.cached.and_then(|e| e.lin.clone());
     let old_post = at.cached.map_or_else(std::sync::Weak::new, |e| e.post.clone());
-    let mut colour_noise =
-        at.cached.and_then(|e| e.colour_noise).filter(|(k, _)| *k == plan.noise_key).or_else(|| at.stages.and_then(|g| g.noise.get(plan.noise_key)));
+    let mut colour_noise = at
+        .cached
+        .and_then(|e| e.colour_noise)
+        .filter(|(k, _)| *k == plan.noise_key)
+        .or_else(|| at.read_stages.and_then(|g| g.noise.get(plan.noise_key)));
     let old_retouch = at.cached.map_or(Some(Vec::new()), |e| e.retouch_boxes.clone());
     if let Some((_, b)) = old_lin.clone().filter(|(k, _)| *k == plan.lin_key) {
         let same = at.start.is_some_and(|l| l.lin_key == plan.lin_key).then(|| crate::dirty::Tiles::none(size));
@@ -1593,8 +1666,11 @@ fn linear_stage(cx: &mut Cx<'_>, at: &ViewAt<'_>, sampled: &Buf, info: &SourceIn
     };
     let noise = colour_noise.as_ref().map(|c| &c.1);
     // only the boxes the spots rewrote, when the kept linear image was made from the image they started from
+    // and no mask/CPU-linear stage prevents incremental linear updates
     let dirty = match (at.start, &redone, &old_lin) {
-        (Some(l), Some(r), Some((k, old))) if *k == l.lin_key && std::sync::Weak::ptr_eq(&r.from, &old_post) => {
+        (Some(l), Some(r), Some((k, old)))
+            if *k == l.lin_key && std::sync::Weak::ptr_eq(&r.from, &old_post) && crate::dirty::eligible_linear(info, plan) =>
+        {
             crate::dirty::linear(cx, &pre, old, plan, &crate::dirty::Tiles::of(size, &r.rects), noise)
         }
         _ => None,
@@ -1681,53 +1757,6 @@ fn fit_on_device(cx: &mut Cx<'_>, out: &Buf, (w, h): (usize, usize), (max_w, max
     let packed = cx.gpu.buffer(fw * fh);
     cx.run("pack_rgb8", &[(fw * fh) as u32], &[None, Some(&small), Some(&packed)], groups1(fw * fh));
     Some((packed, (fw, fh)))
-}
-
-/// The planes `ask` names, from the masks buffer (`masks()`: one plane after another in the masks' order), each with its Amount
-/// applied as `Evaluated::plane` does and cut to the request's window. Only the wanted planes are read back, and none when the
-/// asker holds them (`PlanesAsk::known` is their signature).
-fn mask_planes(
-    cx: &mut Cx<'_>,
-    all: Option<&Buf>,
-    plan: &Plan<'_>,
-    (lin, log_l): (&Buf, &Buf),
-    source: usize,
-    ask: &lightcraft_pipeline::masks::PlanesAsk,
-) -> PlanesOut {
-    use lightcraft_pipeline::masks::{planes_signature, wanted};
-    let (w, h) = (plan.w, plan.h);
-    let n = w * h;
-    let signature = planes_signature(plan, source, ask.want);
-    if ask.known == Some(signature) {
-        return PlanesOut { signature, planes: None };
-    }
-    if n == 0 {
-        return PlanesOut { signature, planes: Some(Vec::new()) };
-    }
-    // the device's stack holds the visible masks, in order
-    let visible: Vec<_> = plan.settings.masks.iter().filter(|m| m.renders()).collect();
-    let mut out = Vec::new();
-    let mut host: Option<(Rgb32f, Plane)> = None;
-    for m in wanted(&plan.settings.masks, ask.want) {
-        let mut plane = match (visible.iter().position(|v| v.id == m.id), all) {
-            // (a plane at a time: one mask's alpha is what a tint shows, and the whole stack is many times that)
-            (Some(mi), Some(all)) => {
-                let one = cx.slice(all, mi * n, n);
-                cx.read_plane(&one, w, h)
-            }
-            // a hidden mask is not on the device: evaluated on the CPU from the image, as the overlay always did
-            _ => {
-                let (img, l) = host.get_or_insert_with(|| (cx.read_rgb(lin, w, h), cx.read_plane(log_l, w, h)));
-                lightcraft_pipeline::masks::evaluate_one(m, &plan.frame, w, h, img, l, plan.settings.light.exposure as f32, plan.mattes.as_deref())
-            }
-        };
-        let amount = (m.adjust.amount / 100.0) as f32;
-        if (amount - 1.0).abs() > 1e-6 {
-            plane.data.iter_mut().for_each(|v| *v *= amount);
-        }
-        out.push((m.id, plan.keep.map_or(plane.clone(), |k| plane.crop(k.x, k.y, k.w, k.h))));
-    }
-    PlanesOut { signature, planes: Some(out) }
 }
 
 /// The finished float output `out` (three words per pixel) read back as the CPU's float render

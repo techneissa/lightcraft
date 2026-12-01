@@ -61,6 +61,9 @@ pub struct RenderJob {
     /// Intermediate results of this view's previous renders (set by the frontend for the loupe):
     /// slider drags then only redo the stages the changed setting feeds.
     pub stages: Option<Arc<StageCache>>,
+    /// Borrow `stages` read-only without mutating or clearing them (`Slot::BrushFull` reading
+    /// `Slot::Main`'s stages, issue #416).
+    pub stages_readonly: bool,
     /// Keep a full-quality result here as the photo's view preview ([`crate::Session::loupe_job`]).
     pub view_cache: Option<(Arc<PreviewCache>, Hash128)>,
     /// Render for this monitor profile ([`Self::with_display`]).
@@ -329,6 +332,14 @@ impl RenderJob {
     /// Reuse `stages` across this view's renders.
     pub fn with_stages(mut self, stages: Arc<StageCache>) -> Self {
         self.stages = Some(stages);
+        self.stages_readonly = false;
+        self
+    }
+
+    /// Borrow `stages` read-only for this render without mutating or clearing them (`Slot::BrushFull`).
+    pub fn with_readonly_stages(mut self, stages: Arc<StageCache>) -> Self {
+        self.stages = Some(stages);
+        self.stages_readonly = true;
         self
     }
 
@@ -630,7 +641,7 @@ impl RenderJob {
                 let pixels_needed =
                     self.cache.is_some() || self.display.is_some() || (self.view_cache.is_some() && self.request.quality == Quality::Full);
                 crate::media::dirty::Patch::clear();
-                let frame = (self.on_screen && !pixels_needed && gpu)
+                let frame = (self.on_screen && !pixels_needed && gpu && !self.stages_readonly)
                     .then(|| develop_on_screen(src, &info, &self.settings, &request, self.stages.as_deref()));
                 let mut fitted: Option<Rgba8> = None;
                 let (mut rendered, gpu_fallback) = match frame {
@@ -663,7 +674,8 @@ impl RenderJob {
                         // 45 MP photo on a Mac, which shows every photo through the screen's profile: issue #175.)
                         let fit = self.display_fit.filter(|_| self.request.quality == Quality::Full);
                         let t = crate::media::dirty::clock();
-                        let (r, fallback, f) = develop_reporting_fit(src, &info, &self.settings, &request, self.stages.as_deref(), gpu, fit);
+                        let (r, fallback, f) =
+                            develop_reporting_for_job(src, &info, &self.settings, &request, (self.stages.as_deref(), self.stages_readonly), gpu, fit);
                         if lightcraft_pipeline::profiling() {
                             use crate::media::dirty::{clock, ms};
                             eprintln!("  job: before develop {:.1} ms, develop {:.1} ms", ms(t_job, t), ms(t, clock()));
@@ -673,8 +685,10 @@ impl RenderJob {
                     }
                 };
                 // what the render changed since the view's last one, and what the last job kept of that (issue #111)
-                let plain =
-                    self.request.overlay == lightcraft_pipeline::Overlay::None && self.request.quality == Quality::Full && rendered.deep.is_none();
+                let plain = self.request.overlay == lightcraft_pipeline::Overlay::None
+                    && self.request.quality == Quality::Full
+                    && rendered.deep.is_none()
+                    && !self.stages_readonly;
                 let converts = self.display.as_ref().filter(|_| self.request.display.is_some()).map(|d| d.id());
                 let patch = plain.then(|| crate::media::dirty::Patch::after_render(self.stages.as_deref(), &rendered.image, converts));
                 // for a display profile: the image goes to the display's values, the histogram
@@ -924,6 +938,51 @@ pub fn develop_reporting_fit(
         rendered.histogram = h;
     }
     (rendered, fallback, fitted)
+}
+
+/// Dispatch [`develop_reporting_fit`] or [`develop_reporting_shared`] according to `read_only`.
+fn develop_reporting_for_job(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    (stages, read_only): (Option<&StageCache>, bool),
+    gpu: bool,
+    fit: Option<(usize, usize)>,
+) -> (Rendered, Option<String>, Option<Rgba8>) {
+    if read_only { develop_reporting_shared(src, info, s, req, stages, gpu, fit) } else { develop_reporting_fit(src, info, s, req, stages, gpu, fit) }
+}
+
+/// [`develop_reporting_fit`] borrowing `stages` read-only on the GPU (no mutation of `stages`,
+/// CPU fallback uses no stage cache).
+fn develop_reporting_shared(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    stages: Option<&StageCache>,
+    gpu: bool,
+    fit: Option<(usize, usize)>,
+) -> (Rendered, Option<String>, Option<Rgba8>) {
+    let fallback = if gpu {
+        match lightcraft_gpu::try_render_shared(src, info, s, req, stages, fit) {
+            Ok((mut r, fitted)) => {
+                if let Some(h) = lightcraft_pipeline::hdr_histogram(src, info, s, req) {
+                    r.histogram = h;
+                }
+                return (r, None, fitted);
+            }
+            Err(lightcraft_gpu::Fallback::NotTried) => None,
+            Err(lightcraft_gpu::Fallback::Failed(reason)) => Some(reason),
+        }
+    } else {
+        None
+    };
+    let mut rendered = lightcraft_pipeline::render(src, info, s, req);
+    if let Some(h) = lightcraft_pipeline::hdr_histogram(src, info, s, req) {
+        rendered.histogram = h;
+    }
+    (rendered, fallback, None)
 }
 
 fn develop_image(

@@ -626,7 +626,7 @@ pub fn try_render(
 ) -> Result<Rendered, Fallback> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        match run(src, info, s, req, stages, render::Want::Image)? {
+        match run(src, info, s, req, stages, false, render::Want::Image)? {
             render::Output::Image(r) => Ok(r),
             // (not asked for)
             render::Output::Display { .. } | render::Output::Masks(_) | render::Output::ImageFit(..) => Err(Fallback::NotTried),
@@ -653,7 +653,37 @@ pub fn try_render_fit(
 ) -> Result<(Rendered, Option<lightcraft_raster::Rgba8>), Fallback> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        match run(src, info, s, req, stages, render::Want::ImageFit(fit))? {
+        match run(src, info, s, req, stages, false, render::Want::ImageFit(fit))? {
+            render::Output::Image(r) => Ok((r, None)),
+            render::Output::ImageFit(r, f) => Ok((r, f)),
+            render::Output::Display { .. } | render::Output::Masks(_) => Err(Fallback::NotTried),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (src, info, s, req, stages, fit);
+        Err(Fallback::NotTried)
+    }
+}
+
+/// [`try_render_fit`] (or [`try_render`] when `fit` is `None`) borrowing `stages` read-only: reuses
+/// its cached geometry, linear image, planes and unchanged masks without mutating or clearing the
+/// view's stages (used by `Slot::BrushFull` sharing `Slot::Main`'s stages, issue #416).
+pub fn try_render_shared(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    stages: Option<&StageCache>,
+    fit: Option<(usize, usize)>,
+) -> Result<(Rendered, Option<lightcraft_raster::Rgba8>), Fallback> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let want = match fit {
+            Some(max) => render::Want::ImageFit(max),
+            None => render::Want::Image,
+        };
+        match run(src, info, s, req, stages, true, want)? {
             render::Output::Image(r) => Ok((r, None)),
             render::Output::ImageFit(r, f) => Ok((r, f)),
             render::Output::Display { .. } | render::Output::Masks(_) => Err(Fallback::NotTried),
@@ -671,7 +701,7 @@ pub fn try_render_fit(
 /// otherwise pixels as from [`render`]. `None`: render on the CPU instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn render_display(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest, stages: Option<&StageCache>) -> Option<Output> {
-    run(src, info, s, req, stages, render::Want::Display).ok()
+    run(src, info, s, req, stages, false, render::Want::Display).ok()
 }
 
 /// The planes `ask` names, as [`render`] would evaluate the masks for `req` (each with its Amount applied), without finishing the
@@ -686,7 +716,7 @@ pub fn mask_planes(
     stages: Option<&StageCache>,
     ask: &lightcraft_pipeline::masks::PlanesAsk,
 ) -> Option<lightcraft_pipeline::masks::PlanesOut> {
-    match run(src, info, s, req, stages, render::Want::MaskPlanes(ask)).ok()? {
+    match run(src, info, s, req, stages, false, render::Want::MaskPlanes(ask)).ok()? {
         Output::Masks(planes) => Some(planes),
         _ => None,
     }
@@ -776,6 +806,7 @@ fn run(
     s: &DevelopSettings,
     req: &RenderRequest,
     stages: Option<&StageCache>,
+    read_only: bool,
     want: render::Want<'_>,
 ) -> Result<Output, Fallback> {
     {
@@ -791,7 +822,7 @@ fn run(
         // in flight until this returns; not tried once the process is ending (issue #620)
         let _work = exit::enter().ok_or(Fallback::NotTried)?;
         let gpu = device().ok_or(Fallback::NotTried)?;
-        let ext = stages.map(|c| c.extension::<GpuStages>());
+        let ext = if read_only { stages.and_then(|c| c.peek_extension::<GpuStages>()) } else { stages.map(|c| c.extension::<GpuStages>()) };
         let fault = take_fault();
         // A simulated failure stops GPU use on this thread only (see `BROKEN_HERE`).
         let stop = |reason: &str| if fault.is_some() { mark_broken_here(reason) } else { mark_broken(reason) };
@@ -799,7 +830,9 @@ fn run(
         let (r, scoped) = {
             let _scope = ctx::RenderScope::new(gpu);
             let errors = ctx::ErrorScopes::push(gpu);
-            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render::render(gpu, src, info, s, req, ext.as_deref(), fault, want)));
+            let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render::render(gpu, src, info, s, req, ext.as_deref().map(|e| (e, read_only)), fault, want)
+            }));
             (r, errors.pop())
         };
         // An error the device raised explains the readback failures that follow it; a buffer
@@ -816,10 +849,12 @@ fn run(
             }
             (Ok(r), Some(f)) => {
                 // the view's cached device stages may hold results of the failed passes
-                if let Some(e) = &ext {
-                    e.clear();
+                if !read_only {
+                    if let Some(e) = &ext {
+                        e.clear();
+                    }
+                    dirty::note_frame(None);
                 }
-                dirty::note_frame(None);
                 let what = match &r {
                     Some(Output::Image(r)) => format!("{}×{}", r.image.width, r.image.height),
                     Some(Output::Display { frame, .. }) => format!("{}×{}", frame.width, frame.height),
@@ -858,10 +893,12 @@ fn run(
         };
         // (every way here: the view's stages may hold what the failed render made, and what it said it changed is no
         // image anyone gets; issue #111)
-        if let Some(e) = &ext {
-            e.clear();
+        if !read_only {
+            if let Some(e) = &ext {
+                e.clear();
+            }
+            dirty::note_frame(None);
         }
-        dirty::note_frame(None);
         record_fallback(reason.clone());
         Err(Fallback::Failed(reason))
     }

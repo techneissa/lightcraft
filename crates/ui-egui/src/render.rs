@@ -992,6 +992,12 @@ impl Renderer {
         }
         let job = if slot.is_view() || stages_of != slot {
             job.with_stages(self.stages.entry(stages_of).or_default().clone())
+        } else if slot == Slot::BrushFull
+            && let Some(main) = self.stages.get(&Slot::Main)
+        {
+            // Borrow `Main`'s stages read-only so the live brush target reuses geometry, linear,
+            // planes and unchanged masks without keeping a second stage cache of its own (#416).
+            job.with_readonly_stages(main.clone())
         } else if let Slot::Thumb(id) = slot
             && self.main_photo == Some(id)
         {
