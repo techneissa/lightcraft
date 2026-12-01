@@ -90,8 +90,8 @@ fn others(h: &Headless, photo: PhotoId) -> Vec<PhotoId> {
 fn a_mask_asked_for_is_made_after_visiting_another_photo() {
     let (mut h, gate, dir) = gated("pending");
     let first = h.app.session.active().unwrap();
-    // Person while the people are still being found: nothing yet
-    click(&mut h, "button:maskMode-person", false);
+    // People while the people are still being found: nothing yet
+    click(&mut h, "maskNew:people", false);
     assert!(h.app.session.people_of(first).busy);
     assert!(masks(&h).is_empty());
     // another photo meanwhile
@@ -116,7 +116,7 @@ fn one_set_of_face_textures_is_kept() {
     let (mut h, gate, dir) = gated("textures");
     open(&gate);
     let first = h.app.session.active().unwrap();
-    click(&mut h, "button:maskMode-person", false);
+    click(&mut h, "maskNew:people", false);
     until(&mut h, "the first photo's people", |h| h.app.session.people_of(first).ready.is_some());
     assert_eq!(face_textures(&h), 2);
     for other in others(&h, first).into_iter().take(3) {
@@ -132,7 +132,7 @@ fn the_search_starts_when_the_panel_opens_not_from_every_frame() {
     let (mut h, gate, dir) = gated("start");
     open(&gate);
     let first = h.app.session.active().unwrap();
-    click(&mut h, "button:maskMode-person", false);
+    click(&mut h, "maskNew:people", false);
     until(&mut h, "the people", |h| h.app.session.people_of(first).ready.is_some());
     // the people of eight other photos push this photo's out of the memory
     let rest = others(&h, first);

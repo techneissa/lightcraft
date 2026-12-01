@@ -1,4 +1,4 @@
-//! Select People in the Masking panel (`fork/select-people.md`): Person, Background and Custom; the picker on the
+//! Select People in the Masking panel (`fork/select-people.md`): the People tile; the picker on the
 //! photo makes and changes masks; ⌘-click takes several parts; it folds and hides with the tool overlay; no people
 //! is a message. A fake runner stands in for the people parser.
 
@@ -9,7 +9,7 @@ use lightcraft_develop::MaskShape;
 use lightcraft_engine::select_people::parsing::{NormRect, Parsing, Part, Person, Plane};
 use serde_json::json;
 
-use super::{FOLDED, Mode, mode};
+use super::FOLDED;
 use crate::headless::Headless;
 use crate::state::{RightPanel, ToolOverlay};
 use crate::{LightcraftApp, Services};
@@ -96,15 +96,19 @@ fn one_short_row(h: &mut Headless) {
 #[test]
 fn person_makes_a_mask_and_the_picker_on_the_photo_changes_it() {
     let (mut h, dir) = app(vec![person(0.1, Some("ann")), person(0.6, None)]);
-    // Custom: the usual tiles, no picker
-    assert_eq!(mode(&h.view.ctx), Mode::Custom);
+    // the tiles, no picker; the old Person / Background / Custom switch is gone
+    assert!(rect_of(&mut h, "button:maskMode-person").is_none());
     assert!(rect_of(&mut h, "maskNew:subject").is_some());
     assert!(rect_of(&mut h, "selectPeople:card").is_none());
-    // Person: an Entire Person mask of everyone once the people are found; the picker shows, the tiles go
-    click(&mut h, "button:maskMode-person", false);
+    // People (in the icons-only view): an Entire Person mask of everyone once the people are found; the picker shows,
+    // the tiles stay
+    h.app.ui.mask_tiles_compact = true;
+    h.step();
+    h.step();
+    click(&mut h, "maskNew:people", false);
     until(&mut h, "a Person mask", |h| !masks(h).is_empty());
     assert_eq!(part(&h), (vec!["entirePerson".to_string()], false));
-    assert!(rect_of(&mut h, "maskNew:subject").is_none(), "Person hides the Custom tiles");
+    assert!(rect_of(&mut h, "maskNew:subject").is_some(), "the tiles stay");
     assert!(rect_of(&mut h, "selectPeople:card").is_some());
     assert!(rect_of(&mut h, "selectPeople:face:1").is_some(), "a chip per person");
     one_short_row(&mut h);
@@ -126,8 +130,11 @@ fn person_makes_a_mask_and_the_picker_on_the_photo_changes_it() {
     click(&mut h, "selectPeople:face:all", false);
     assert!(!part(&h).1);
     assert_eq!(masks(&h).len(), 1);
-    // Background: a second mask
-    click(&mut h, "button:maskMode-background", false);
+    // Background, after an edit: a second mask
+    let r = h.request("engine.execute", json!({"command": "mask.adjust", "params": {"values": {"exposure": 1.0}}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    click(&mut h, "selectPeople:part:background", false);
     assert_eq!(masks(&h).len(), 2);
     assert_eq!(part(&h).0, ["background"]);
     // folded into its button, and open again
@@ -142,9 +149,9 @@ fn person_makes_a_mask_and_the_picker_on_the_photo_changes_it() {
     h.step();
     assert!(rect_of(&mut h, "selectPeople:card").is_none());
     h.app.ui.tool_overlay = ToolOverlay::Auto;
-    // Custom: the tiles again; the picker stays while a Select People mask is selected, and goes with another
-    click(&mut h, "button:maskMode-custom", false);
-    assert!(rect_of(&mut h, "maskNew:subject").is_some());
+    h.step();
+    h.step();
+    // the picker stays while a Select People mask is selected, and goes with another
     assert!(rect_of(&mut h, "selectPeople:card").is_some());
     let r = h.request("engine.execute", json!({"command": "mask.add", "params": {"kind": "radial"}}), T);
     assert_eq!(r["ok"], true, "{r}");
@@ -161,13 +168,13 @@ fn person_makes_a_mask_and_the_picker_on_the_photo_changes_it() {
 #[test]
 fn a_photo_without_people_says_so_and_makes_no_person_mask() {
     let (mut h, dir) = app(Vec::new());
-    click(&mut h, "button:maskMode-person", false);
+    click(&mut h, "maskNew:people", false);
     let photo = h.app.session.active().unwrap();
     until(&mut h, "the people found", |h| h.app.session.people_of(photo).ready.is_some());
     assert!(masks(&h).is_empty(), "no Entire Person without people");
     assert!(rect_of(&mut h, "selectPeople:note").is_some(), "the picker says there are none");
     // the background is all of it
-    click(&mut h, "button:maskMode-background", false);
+    click(&mut h, "selectPeople:part:background", false);
     assert_eq!(masks(&h).len(), 1);
     let _ = std::fs::remove_dir_all(dir);
 }

@@ -110,6 +110,31 @@ fn subtract_brush_removes_sky_coverage_and_add_restores_it() {
     h.settle(SETTLE);
 }
 
+/// Issue #495: the icons-only view keeps every Create New Mask button under its widget id, and each still makes its mask.
+#[test]
+fn icon_only_mask_buttons_keep_their_ids_and_create_their_masks() {
+    let mut h = detail("panel.masking");
+    click(&mut h, "button:maskTilesView");
+    h.settle(SETTLE);
+    assert!(h.app.ui.mask_tiles_compact);
+    assert!(!h.app.widgets.iter().any(|(id, _)| id.starts_with("maskNewLabel:")));
+    // (the AI kinds wait on a model: their buttons only have to be there)
+    for kind in ["subject", "background", "people", "object", "sky", "prompt"] {
+        assert!(h.app.widgets.iter().any(|(id, _)| id == &format!("maskNew:{kind}")), "{kind}");
+    }
+    for kind in ["brush", "linear", "radial", "luminanceRange", "colorRange"] {
+        let before = develop(&h).masks.len();
+        click(&mut h, &format!("maskNew:{kind}"));
+        h.settle(SETTLE);
+        // (a brush mask is made by its first stroke)
+        if kind == "brush" {
+            assert_eq!(h.app.ui.tool, "brush");
+        } else {
+            assert_eq!(develop(&h).masks.len(), before + 1, "{kind}");
+        }
+    }
+}
+
 #[test]
 fn new_brush_starts_a_separate_mask_in_paint_mode() {
     let mut h = detail("panel.masking");

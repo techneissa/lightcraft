@@ -9,7 +9,8 @@ use super::edit::apply_slider_out;
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
-use crate::widgets::{divider, icon_button, one_line, register, slider, text_button};
+use crate::widgets::button::Button;
+use crate::widgets::{divider, focus_ring, icon_button, register, slider, text_button};
 
 const fn spec(id: &'static str, label: &'static str, min: f64, max: f64, step: f64, decimals: u8, track: Track) -> ControlSpec {
     ControlSpec { id, label, section: Section::Light, min, max, default: 0.0, step, decimals, track }
@@ -54,7 +55,7 @@ pub(super) fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
         MaskShape::Background { .. } => ("Background", Icon::Background),
         MaskShape::Object { .. } => ("Object", Icon::ObjectSelect),
         MaskShape::Prompt { .. } => ("Describe", Icon::Describe),
-        MaskShape::People { .. } => ("People", Icon::Subject),
+        MaskShape::People { .. } => ("People", Icon::PeopleParts),
         MaskShape::Landscape { .. } => ("Landscape", Icon::Sky),
     }
 }
@@ -87,6 +88,118 @@ fn tile_layout(width: f32, label: impl Fn(f32) -> f32) -> (usize, f32, f32) {
     (2, room(2).max(24.0), 9.5)
 }
 
+/// "Create New Mask" and, at its right, the switch between tiles with labels and icons only.
+fn heading(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let t = Tokens::get(ui.ctx());
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let (icon, name) = if app.ui.mask_tiles_compact { (Icon::GridPhoto, "Show Labels") } else { (Icon::GridSquare, "Show Icons Only") };
+            if Button::icon_only(icon, name).ghost().small().widget("button:maskTilesView").show(ui).clicked() {
+                app.ui.mask_tiles_compact = !app.ui.mask_tiles_compact;
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim)).wrap());
+            });
+        });
+    });
+}
+
+/// The tile's parts, top to bottom, in the view with labels.
+const TILE_TOP: f32 = 4.0;
+const TILE_ICON: f32 = 20.0;
+const TILE_ICON_GAP: f32 = 1.0;
+const TILE_BOTTOM: f32 = 3.0;
+
+/// The Create New Mask buttons (`maskNew:{kind}` in both views): icon above label, or icons only with the name on
+/// hover (issue #495). No fill until the pointer is on one; the keyboard's has the focus ring.
+fn new_mask_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, tiles: &[(&str, &str, Icon)]) {
+    let t = Tokens::get(ui.ctx());
+    let compact = app.ui.mask_tiles_compact;
+    let (cols, size, labels, gap) = if compact {
+        let (cols, w) = super::mask_tiles::icons(ui.available_width(), tiles.len());
+        (cols, vec2(w, 28.0), Vec::new(), 0.0)
+    } else {
+        let widest = |size: f32| {
+            let font = t.font(size);
+            tiles
+                .iter()
+                .flat_map(|(_, l, _)| crate::i18n::tr(l).split_whitespace())
+                .map(|word| ui.painter().layout_no_wrap(word.to_string(), font.clone(), t.text_dim).size().x)
+                .fold(0.0, f32::max)
+        };
+        let (cols, w, font_size) = super::mask_tiles::layout(ui.available_width(), tiles.len(), widest);
+        let labels: Vec<_> = tiles
+            .iter()
+            .map(|(_, l, _)| {
+                let wrap = w - 2.0 * super::mask_tiles::PAD;
+                let mut job = egui::text::LayoutJob::simple(crate::i18n::tr(l).to_string(), t.font(font_size), t.text_dim, wrap);
+                job.halign = egui::Align::Center;
+                ui.painter().layout_job(job)
+            })
+            .collect();
+        // every tile as tall as the one with the most lines
+        let text_h = labels.iter().map(|g| g.size().y).fold(0.0, f32::max);
+        (cols, vec2(w, TILE_TOP + TILE_ICON + TILE_ICON_GAP + text_h + TILE_BOTTOM), labels, super::mask_tiles::GAP)
+    };
+    egui::Grid::new(("mask-tiles", compact)).min_col_width(0.0).spacing(vec2(gap, gap)).show(ui, |ui| {
+        for (i, (kind, label, icon)) in tiles.iter().enumerate() {
+            let label = crate::i18n::tr(label);
+            let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+            crate::widgets::announce(&resp, label);
+            register(ui, format!("maskNew:{kind}"), r);
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 4.0, t.hover);
+            }
+            if resp.has_focus() {
+                focus_ring(ui.painter(), r, &t);
+            }
+            let icon_center = if compact { r.center() } else { pos2(r.center().x, r.top() + TILE_TOP + TILE_ICON / 2.0) };
+            let glyph = if compact { (size.x - 2.0).min(18.0) } else { TILE_ICON };
+            paint(ui.painter(), Rect::from_center_size(icon_center, vec2(glyph, glyph)), *icon, t.text_label);
+            if let Some(g) = labels.get(i) {
+                let at = pos2(r.center().x, r.top() + TILE_TOP + TILE_ICON + TILE_ICON_GAP);
+                register(ui, format!("maskNewLabel:{kind}"), g.rect.translate(at.to_vec2()));
+                ui.painter().galley(at, g.clone(), t.text_dim);
+            }
+            let resp = if compact { resp.on_hover_text(label) } else { resp };
+            if resp.clicked() {
+                new_mask(app, ui.ctx(), photo, kind);
+            }
+            if i % cols == cols - 1 {
+                ui.end_row();
+            }
+        }
+    });
+}
+
+/// What a Create New Mask button does.
+fn new_mask(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoId, kind: &str) {
+    if kind != "people" {
+        super::select_people::close(ctx);
+    }
+    match kind {
+        "people" => super::select_people::open(app, ctx, photo),
+        "colorRange" => {
+            // an empty colour range; clicking the photo samples it
+            let _ = app.run("mask.add", json!({"kind": "colorRange"}));
+            app.ui.tool = "colorRange".into();
+            app.toast(ctx, crate::i18n::tr("Click a colour in the photo, or drag a box over a range · ⇧ adds more"));
+        }
+        "object" => start_object(app, ctx, "new"),
+        "prompt" => start_describe(app, "new"),
+        "brush" => {
+            let _ = app.run("tool.brush", json!({"new": true}));
+        }
+        "linear" | "radial" => {
+            app.ui.tool = kind.to_string();
+            let _ = app.run("mask.add", json!({"kind": kind}));
+        }
+        k => {
+            let _ = app.run("mask.add", json!({"kind": k}));
+        }
+    }
+}
+
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // one label column, as wide as the common mask labels, whichever the mask shows (issues #21, #29); the labels of
     // the other mask sliders' longer labels (Refine Edges, Smoothness) shrink and wrap inside it
@@ -102,73 +215,24 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // (room under the pinned list, which the title otherwise gives)
     let top = if d.masks.is_empty() { 0 } else { 8 };
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top, bottom: 10 }).show(ui, |ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr("Create New Mask")).color(t.text_dim));
-        ui.add_space(6.0);
-        // (fork, `fork/select-people.md`: Person / Background / Custom; the tiles are Custom's)
-        let custom = super::select_people::mode_row(app, ui, id);
-        let tiles: [(&str, &str, Icon); 10] = [
-            ("object", "Object", Icon::ObjectSelect),
-            ("prompt", "Describe", Icon::Describe),
+        heading(app, ui);
+        ui.add_space(3.0);
+        // (People: the fork's Select People, `fork/select-people.md`)
+        let tiles: [(&str, &str, Icon); 11] = [
             ("subject", "Subject", Icon::Subject),
-            ("sky", "Sky", Icon::Sky),
             ("background", "Background", Icon::Background),
+            ("people", "People", Icon::PeopleParts),
+            ("object", "Object", Icon::ObjectSelect),
+            ("sky", "Sky", Icon::Sky),
+            ("prompt", "Describe", Icon::Describe),
             ("brush", "Brush", Icon::Brush),
             ("linear", "Linear", Icon::Linear),
             ("radial", "Radial", Icon::Radial),
             ("luminanceRange", "Luminance", Icon::Sliders),
             ("colorRange", "Color", Icon::Picker),
         ];
-        // four 52 pt tiles a row when they and their labels fit, else fewer (wider for a long label)
-        let widest = |size: f32| {
-            let font = t.font(size);
-            tiles
-                .iter()
-                .map(|(_, l, _)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), font.clone(), t.text_dim).size().x)
-                .fold(0.0, f32::max)
-        };
-        let (cols, tile, size) = super::mask_tiles::layout(ui.available_width(), tiles.len(), widest);
-        egui::Grid::new("mask-tiles").spacing(vec2(super::mask_tiles::GAP, super::mask_tiles::GAP)).show(ui, |ui| {
-            for (i, (kind, label, icon)) in tiles.iter().enumerate().take(if custom { tiles.len() } else { 0 }) {
-                let (r, resp) = ui.allocate_exact_size(vec2(tile, 52.0), Sense::click());
-                crate::widgets::announce(&resp, crate::i18n::tr(label));
-                register(ui, format!("maskNew:{kind}"), r);
-                ui.painter().rect_filled(r, 4.0, if resp.hovered() { t.hover } else { t.inset });
-                paint(ui.painter(), Rect::from_center_size(r.center() - vec2(0.0, 7.0), vec2(20.0, 20.0)), *icon, t.text_label);
-                // (cut short only in a panel too narrow for the label: the full name on hover)
-                let label = crate::i18n::tr(label);
-                let g = one_line(ui.painter(), label, t.font(size), t.text_dim, tile - 2.0 * super::mask_tiles::PAD);
-                let elided = g.elided;
-                let at = pos2(r.center().x, r.bottom() - 9.0) - g.size() / 2.0;
-                register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(at, g.size()));
-                ui.painter().galley(at, g, t.text_dim);
-                let resp = if elided { resp.on_hover_text(label) } else { resp };
-                if resp.clicked() {
-                    match *kind {
-                        "colorRange" => {
-                            // an empty colour range; clicking the photo samples it
-                            let _ = app.run("mask.add", json!({"kind": "colorRange"}));
-                            app.ui.tool = "colorRange".into();
-                            app.toast(ui.ctx(), crate::i18n::tr("Click a colour in the photo, or drag a box over a range · ⇧ adds more"));
-                        }
-                        "object" => start_object(app, ui.ctx(), "new"),
-                        "prompt" => start_describe(app, "new"),
-                        "brush" => {
-                            let _ = app.run("tool.brush", json!({"new": true}));
-                        }
-                        "linear" | "radial" => {
-                            app.ui.tool = kind.to_string();
-                            let _ = app.run("mask.add", json!({"kind": kind}));
-                        }
-                        k => {
-                            let _ = app.run("mask.add", json!({"kind": k}));
-                        }
-                    }
-                }
-                if i % cols == cols - 1 {
-                    ui.end_row();
-                }
-            }
-        });
+        new_mask_tiles(app, ui, id, &tiles);
+        super::select_people::status_line(app, ui, id);
         describe_field(app, ui, true);
         let status = {
             let seg = &app.session.segmenter;

@@ -180,7 +180,7 @@ pub fn delete_selected(app: &mut LightcraftApp) -> bool {
     false
 }
 
-/// The kinds of part, each a button: id, label, icon. Same order as the Create New Mask tiles (`masking.rs`).
+/// The kinds of part, each a button: id, label, icon. The Create New Mask tiles (`masking.rs`) have these kinds too, and People.
 const KINDS: [(&str, &str, Icon); 10] = [
     ("object", "Object", Icon::ObjectSelect),
     ("prompt", "Describe…", Icon::Describe),
