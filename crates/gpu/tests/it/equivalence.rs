@@ -457,7 +457,8 @@ fn cases() -> Vec<(&'static str, Edit)> {
             ];
         }),
         ("color swap", |s| {
-            // issue #460: a wide swap of a mid colour, then a second that takes what the first made, lightness following
+            // issue #460: a wide swap of a mid colour, then a second that takes what the first made, lightness following,
+            // inside an oval
             use lightcraft_develop::ColorSwap;
             s.color_swaps = vec![
                 ColorSwap { from: Some([0.62, 0.45, 0.32]), to: Some([0.2, 0.45, 0.85]), range: 75.0, ..Default::default() },
@@ -467,6 +468,14 @@ fn cases() -> Vec<(&'static str, Edit)> {
                     keep_lightness: false,
                     softness: 80.0,
                     intensity: 80.0,
+                    // issue #481: limited to a turned oval, so the chain splits along its feathered edge
+                    area: Some(lightcraft_develop::SwapArea {
+                        center: lightcraft_geom::Point::new(0.4, 0.55),
+                        rx: 0.3,
+                        ry: 0.18,
+                        angle: 25.0,
+                        feather: 60.0,
+                    }),
                     ..Default::default()
                 },
                 // to a neutral colour: the edge pixels take its chroma too (`SwapK::neutral`)

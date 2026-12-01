@@ -53,6 +53,9 @@ pub struct ColorSwap {
     /// Each pixel keeps its own lightness, so shading and texture stay exactly as they were; off, the To colour's
     /// lightness is taken too (a dark shirt can become a white one, with its folds in proportion).
     pub keep_lightness: bool,
+    /// The part of the photo the entry works in (issue #481); `None`: the whole photo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub area: Option<SwapArea>,
     /// Not saved: the entry's range is drawn instead of its change (the Option-hover view, `Overlay::ColorSwapRange`).
     #[serde(skip)]
     pub view: bool,
@@ -72,6 +75,7 @@ impl Default for ColorSwap {
             lum_range: 50.0,
             softness: 50.0,
             keep_lightness: true,
+            area: None,
             view: false,
         }
     }
@@ -101,8 +105,48 @@ impl ColorSwap {
             lum_range: num(self.lum_range, d.lum_range),
             softness: num(self.softness, d.softness),
             keep_lightness: self.keep_lightness,
+            area: self.area.map(|a| a.sanitized()),
             view: self.view,
         }
+    }
+}
+
+/// A radial (oval) area of the photo, in the coordinates of a radial mask (`MaskShape::Radial`): the centre in
+/// normalized oriented coordinates (0..1 across and down), the semi-axes normalized to the long edge, the turn in
+/// degrees and the feather 0..100 (the share of the radius the edge fades over).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SwapArea {
+    pub center: lightcraft_geom::Point,
+    pub rx: f64,
+    pub ry: f64,
+    pub angle: f64,
+    pub feather: f64,
+}
+
+impl Default for SwapArea {
+    /// An oval centred on the photo.
+    fn default() -> Self {
+        SwapArea { center: lightcraft_geom::Point::new(0.5, 0.5), rx: 0.2, ry: 0.15, angle: 0.0, feather: 50.0 }
+    }
+}
+
+impl SwapArea {
+    /// The area with every number in its range (a NaN reads as the default).
+    pub fn sanitized(&self) -> SwapArea {
+        let d = SwapArea::default();
+        let num = |v: f64, default: f64, lo: f64, hi: f64| if v.is_finite() { v.clamp(lo, hi) } else { default };
+        SwapArea {
+            center: lightcraft_geom::Point::new(num(self.center.x, 0.5, -1.0, 2.0), num(self.center.y, 0.5, -1.0, 2.0)),
+            rx: num(self.rx, d.rx, 1e-4, 4.0),
+            ry: num(self.ry, d.ry, 1e-4, 4.0),
+            angle: num(self.angle, d.angle, -360.0, 360.0),
+            feather: num(self.feather, d.feather, 0.0, 100.0),
+        }
+    }
+
+    /// Reads an area leniently: `None` for anything that is not one.
+    pub fn from_value(v: &Value) -> Option<SwapArea> {
+        serde_json::from_value::<SwapArea>(v.clone()).ok().map(|a| a.sanitized())
     }
 }
 
@@ -136,6 +180,7 @@ impl ColorSwap {
             lum_range: num("lum_range", d.lum_range),
             softness: num("softness", d.softness),
             keep_lightness: flag("keep_lightness", d.keep_lightness),
+            area: v.get("area").and_then(SwapArea::from_value),
             view: false,
         }
     }

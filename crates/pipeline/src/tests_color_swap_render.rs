@@ -72,3 +72,33 @@ fn the_range_view_shows_the_object_in_colour_and_the_wall_dimmed() {
     assert!(object[1] > 0.05, "the object keeps its colour: {object:?}");
     assert!(wall[1] < 0.01 && wall[0] < wall_plain[0], "the wall is grey and darker: {wall:?} vs {wall_plain:?}");
 }
+
+/// Issue #481: an entry limited to an oval changes the colour inside it only; the same colour elsewhere stays as it
+/// was, and the range view is limited to the oval too.
+#[test]
+fn an_entry_with_an_area_changes_only_the_spot_inside_its_oval() {
+    // the same flat red in two spots, grey between
+    let photo = Rgb32f::from_fn(W, H, |x, _| {
+        let u = x as f32 / W as f32;
+        if !(0.3..=0.7).contains(&u) { [0.30, 0.05, 0.04] } else { [0.1, 0.1, 0.1] }
+    });
+    let shot = |s: &DevelopSettings, overlay: Overlay| {
+        render(&photo, &SourceInfo::default(), s, &RenderRequest { overlay, ..RenderRequest::fit(W, H) }).image
+    };
+    let plain = shot(&DevelopSettings::default(), Overlay::None);
+    let (left, right) = ((W * 15 / 100, H / 2), (W * 85 / 100, H / 2));
+    let p = plain.get(left.0, left.1);
+    let from = [p[0], p[1], p[2]].map(|v| f64::from(v) / 255.0);
+    let area = lightcraft_develop::SwapArea { center: lightcraft_geom::Point::new(0.15, 0.5), rx: 0.1, ry: 0.15, angle: 0.0, feather: 20.0 };
+    let s = DevelopSettings {
+        color_swaps: vec![ColorSwap { from: Some(from), to: Some(BLUE), area: Some(area), ..Default::default() }],
+        ..Default::default()
+    };
+    let on = shot(&s, Overlay::None);
+    let (before, after) = (lch(plain.get(left.0, left.1)), lch(on.get(left.0, left.1)));
+    assert!((after[2] - before[2]).abs() > 1.0, "the spot inside the oval changed: {before:?} → {after:?}");
+    assert_eq!(on.get(right.0, right.1), plain.get(right.0, right.1), "the same red outside the oval stays");
+    let view = shot(&s, Overlay::ColorSwapRange(0));
+    let (inside, outside) = (lch(view.get(left.0, left.1)), lch(view.get(right.0, right.1)));
+    assert!(inside[1] > 0.05 && outside[1] < 0.01, "the range view reaches the oval only: {inside:?} vs {outside:?}");
+}

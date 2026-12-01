@@ -268,7 +268,7 @@ fn seg_center(seg: &lightcraft_develop::SegMask) -> Option<Point> {
 }
 
 /// `shape` moved by `dn` (normalized); `handle` 1/2 = a linear gradient's start/end set to `at`.
-fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &CanvasMap, alt: bool) -> MaskShape {
+pub(super) fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &CanvasMap, alt: bool) -> MaskShape {
     let mv = |p: Point| Point::new(p.x + dn.x, p.y + dn.y);
     match shape.clone() {
         MaskShape::Radial { center, rx, ry, angle, feather, invert } => match handle {
@@ -328,7 +328,7 @@ fn moved_shape(shape: &MaskShape, handle: u8, dn: Point, at: Point, map: &Canvas
 
 /// Hit the geometric ellipse, independently of feather/inversion. Radii use long-edge units,
 /// so undo the same scaling and rotation used to draw its outline before testing containment.
-fn radial_body_contains(shape: &MaskShape, at: Point, map: &CanvasMap) -> bool {
+pub(super) fn radial_body_contains(shape: &MaskShape, at: Point, map: &CanvasMap) -> bool {
     let MaskShape::Radial { center, rx, ry, angle, .. } = shape else { return false };
     if !rx.is_finite() || !ry.is_finite() || *rx <= 0.0 || *ry <= 0.0 {
         return false;

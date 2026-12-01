@@ -1,8 +1,8 @@
 //! Fork (issue #460, `fork/color-swap.md`): the Recolor section of the Edit panel. Each entry is a card: its name, its
 //! on / off switch, move and remove buttons; the colour to replace and the colour it becomes (a swatch with the
 //! colour picker, an eyedropper, a `#rrggbb` field each); Range and Intensity; and, folded under More, the range's hue,
-//! saturation and lightness widths, Edge Softness and Keep Lightness. Every change goes through a `colorSwap.*` command
-//! or `develop.set`, so an automation client does everything a person does here.
+//! saturation and lightness widths, Edge Softness, Keep Lightness and the Area (the whole photo or an oval drawn on it,
+//! `detail::color_swap_area`). Every change goes through a `colorSwap.*` command or `develop.set`, so an automation client does everything a person does here.
 //!
 //! Holding ⌥ over an entry's From colour or Range, or over the photo, draws what that entry reaches over the photo
 //! (`Overlay::ColorSwapRange`); the Before button draws the photo without the entry (`Overlay::ColorSwapBefore`).
@@ -531,8 +531,8 @@ fn peek(app: &mut LightcraftApp, ui: &egui::Ui, i: usize) {
     }
 }
 
-/// The footer (More, Before) and the folded part: the range's three widths, Edge Softness
-/// and Keep Lightness.
+/// The footer (More, Before) and the folded part: the range's three widths, Edge Softness, Keep Lightness and the
+/// Area.
 fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usize, e: &ColorSwap) {
     let t = Tokens::get(ui.ctx());
     let key = format!("colorSwapMore:{i}");
@@ -585,6 +585,44 @@ fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usiz
     let mut keep = e.keep_lightness;
     if crate::dialogs::settings::check(ui, &format!("colorSwap.keepLightness.{i}"), &mut keep, "Keep Lightness") {
         let _ = app.run("colorSwap.set", json!({"index": i, "keepLightness": keep}));
+    }
+    area(app, ui, i, e);
+}
+
+/// Area Feather: not a develop control (the area is not a slider's), so it goes through `colorSwap.set`.
+const AREA_FEATHER: controls::ControlSpec = controls::ControlSpec {
+    id: "colorSwap.areaFeather",
+    label: "Feather",
+    section: controls::Section::ColorSwap,
+    min: 0.0,
+    max: 100.0,
+    default: 50.0,
+    step: 1.0,
+    decimals: 0,
+    track: controls::Track::Plain,
+};
+
+/// Issue #481: where the entry works, the whole photo or an oval drawn on it (`detail::color_swap_area`), and the
+/// oval's feather.
+fn area(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, e: &ColorSwap) {
+    let t = Tokens::get(ui.ctx());
+    let mut radial = e.area.is_some();
+    let changed = ui
+        .horizontal(|ui| {
+            ui.label(egui::RichText::new(tr("Area")).size(12.0).color(t.text_label));
+            crate::dialogs::settings::choices(ui, &format!("colorSwap.area.{i}"), &[(false, "Whole Photo"), (true, "Radial")], &mut radial)
+        })
+        .inner;
+    if changed {
+        // (an empty area is an oval centred on the photo)
+        let area = if radial { json!({}) } else { serde_json::Value::Null };
+        if let Err(err) = app.run("colorSwap.set", json!({"index": i, "area": area})) {
+            app.toast(ui.ctx(), err);
+        }
+    }
+    if let Some(a) = e.area {
+        let out = slider(ui, &AREA_FEATHER, a.feather, true, None);
+        apply_slider_out(app, &AREA_FEATHER, out, |app, v| app.run("colorSwap.set", json!({"index": i, "area": {"feather": v}})));
     }
 }
 

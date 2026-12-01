@@ -358,7 +358,7 @@ impl FinishParams {
             light: crate::light_v3::LightOps::new(s, info),
             lut: crate::residual_look::finish_lut(s, crate::lut::get(&s.profile.id).map(|l| (l, (s.profile.amount / 100.0).clamp(0.0, 2.0) as f32))),
             ops: ColorOps::new(s),
-            swaps: crate::color_swap::ColorSwaps::new(s),
+            swaps: crate::color_swap::ColorSwaps::placed(s, &out_to_norm, frame.ow, frame.oh),
             curves: curve_luts(&s.curve),
             refine_sat: (s.curve.refine_saturation / 100.0).clamp(0.0, 1.0) as f32,
             vig: if effects { vignette(s) } else { None },
@@ -605,7 +605,7 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 d = crate::decontam::pixel::colour(&cx, &hits, &layers, (pre, d, g), &to_display, &colour);
             }
             // --- Recolor (fork, issue #460), after the masks' Recolor and a decontaminated edge's two colours
-            d = fp.swaps.apply(d);
+            d = fp.swaps.apply_at(d, fp.swaps.position(x, y));
 
             // --- vignette (display linear, post-crop)
             if let Some(v) = vig {
