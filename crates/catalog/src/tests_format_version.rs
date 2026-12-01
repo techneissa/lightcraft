@@ -1,7 +1,6 @@
 //! Issue #102: catalog format versions. Older formats load and are upgraded; a newer format is
 //! refused with a clear error and left untouched (never read in part, truncated or set aside).
 
-use crate::fork_format::BEFORE_UPGRADE;
 use crate::journal::{LOG, SNAPSHOT, VERSION, encode_record};
 use crate::*;
 
@@ -505,11 +504,10 @@ fn a_library_that_cannot_be_kept_is_not_upgraded() {
     let (m, snap, log) = v6_library();
     let store = Refusing { files: m.clone(), refuse: |name| name.starts_with("catalog.log.v") };
     let (_, c, r) = Journal::open(Box::new(store)).unwrap();
-    // (fork: `upgraded_from` says the format it was in also when the upgrade is still to be written, and the
-    // fork's first copy, `catalog.snap.before-upgrade`, is kept before anything else)
+    // (fork: `upgraded_from` says the format it was in also when the upgrade is still to be written)
     assert_eq!((c.photos().count(), r.upgraded_from, r.kept.len()), (3, Some(6), 0));
     assert_eq!((m.get(SNAPSHOT), m.get(LOG)), (Some(snap), Some(log)));
-    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT, BEFORE_UPGRADE], "nothing half kept");
+    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT], "nothing half kept");
 
     let (_, c, r) = Journal::open(Box::new(m.clone())).unwrap();
     assert_eq!((c.photos().count(), r.upgraded_from, r.kept.len()), (3, Some(6), 2));
@@ -531,7 +529,7 @@ fn a_library_on_disk_that_cannot_be_kept_leaves_nothing_lying_about() {
     assert_eq!((c.photos().count(), r.upgraded_from, r.kept.len()), (3, Some(6), 0));
     let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
     names.sort();
-    assert_eq!(names, [LOG, "catalog.log.v6-8.tmp", SNAPSHOT, BEFORE_UPGRADE], "nothing but the library, its first copy and the name that was taken");
+    assert_eq!(names, [LOG, "catalog.log.v6-8.tmp", SNAPSHOT], "nothing but the library and the name that was taken");
     assert_eq!(std::fs::read(dir.join(SNAPSHOT)).unwrap(), snap.as_bytes());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -545,8 +543,7 @@ fn a_failed_upgrade_leaves_no_copy() {
     let (_, c, r) = Journal::open(Box::new(store)).unwrap();
     assert_eq!((c.photos().count(), r.upgraded_from, r.kept.len()), (3, Some(6), 0));
     assert_eq!((m.get(SNAPSHOT), m.get(LOG)), (Some(snap), Some(log)));
-    // (fork: the first copy stays, as before the official copies)
-    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT, BEFORE_UPGRADE]);
+    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT]);
 }
 
 /// Given an older library whose upgrade is written but whose log then can't be emptied, when it
@@ -662,7 +659,7 @@ fn a_library_that_could_not_be_kept_is_not_upgraded_by_a_later_snapshot_either()
     assert!(j.snapshot(&c).is_err(), "closing");
     assert!(j.snapshot_in_background(&c).is_err(), "a compaction");
     assert_eq!((m.get(SNAPSHOT), m.get(LOG)), (Some(snap), Some(log)));
-    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT, BEFORE_UPGRADE], "nothing half kept");
+    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT], "nothing half kept");
 }
 
 /// Given an older library whose upgrade could not be written at open (a full disk), when a later
@@ -676,11 +673,7 @@ fn a_library_left_in_its_old_format_keeps_its_files_when_a_later_snapshot_upgrad
     let (mut j, c, r) = Journal::open(Box::new(store)).unwrap();
     assert_eq!((r.upgraded_from, r.kept.len()), (Some(6), 0));
     assert!(j.snapshot(&c).is_err(), "still full");
-    assert_eq!(
-        m.files.lock().unwrap().keys().collect::<Vec<_>>(),
-        [LOG, "catalog.log.v6-8", SNAPSHOT, BEFORE_UPGRADE, "catalog.snap.v6-8"],
-        "kept, not upgraded"
-    );
+    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, "catalog.log.v6-8", SNAPSHOT, "catalog.snap.v6-8"], "kept, not upgraded");
     FULL.store(false, std::sync::atomic::Ordering::SeqCst);
     j.snapshot(&c).unwrap();
     assert_eq!((m.get("catalog.snap.v6-8"), m.get("catalog.log.v6-8")), (Some(snap), Some(log)));
@@ -893,11 +886,9 @@ fn an_upgrade_is_refused_when_a_hundred_kept_sets_are_in_the_way() {
     for copy in 2..=100 {
         m.set(&format!("catalog.snap.v6-8-{copy}"), b"earlier".to_vec());
     }
-    let mut before = m.files.lock().unwrap().clone();
+    let before = m.files.lock().unwrap().clone();
     let (_, _, r) = Journal::open(Box::new(m.clone())).unwrap();
     assert_eq!((r.upgraded_from, r.kept.len()), (Some(6), 0));
-    // (fork: the first copy, kept before anything else)
-    before.insert(BEFORE_UPGRADE.to_string(), snap.clone());
     assert_eq!(*m.files.lock().unwrap(), before, "nothing else written or removed");
     assert_eq!((m.get(SNAPSHOT), m.get(LOG)), (Some(snap), Some(log)));
 }
@@ -924,11 +915,7 @@ fn an_upgrade_that_is_not_written_removes_only_what_it_kept() {
     assert_eq!((r.upgraded_from, r.kept.len()), (Some(6), 0));
     assert_eq!((m.get("catalog.snap.v6-8"), m.get("catalog.log.v6-8")), (Some(b"earlier".to_vec()), Some(b"earlier".to_vec())));
     assert_eq!((m.get(SNAPSHOT), m.get(LOG)), (Some(snap), Some(log)));
-    assert_eq!(
-        m.files.lock().unwrap().keys().collect::<Vec<_>>(),
-        [LOG, "catalog.log.v6-8", SNAPSHOT, BEFORE_UPGRADE, "catalog.snap.v6-8"],
-        "nothing half kept"
-    );
+    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, "catalog.log.v6-8", SNAPSHOT, "catalog.snap.v6-8"], "nothing half kept");
 }
 
 /// Given a store that writes a kept file and then reports a failure (a network share that dropped its answer), when an
@@ -964,7 +951,7 @@ fn a_kept_file_that_landed_despite_an_error_is_removed() {
     let (_, c, r) = Journal::open(Box::new(Dropped(m.clone()))).unwrap();
     assert_eq!((c.photos().count(), r.upgraded_from, r.kept.len()), (3, Some(6), 0));
     assert_eq!((m.get(SNAPSHOT), m.get(LOG)), (Some(snap), Some(log)));
-    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT, BEFORE_UPGRADE], "nothing left of the kept set");
+    assert_eq!(m.files.lock().unwrap().keys().collect::<Vec<_>>(), [LOG, SNAPSHOT], "nothing left of the kept set");
 }
 
 /// Given a store that keeps no replaced files (the browser's), when an older library is opened, then the report says so

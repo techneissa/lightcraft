@@ -103,9 +103,8 @@
 //! profiles, 14 the official bursts arranged by hand or the fork's edited camera values; their fields differ, so
 //! either reads exactly); the fork writes `"format":"lightcraft-catalog-fork"` from
 //! its version 1 on, with its own counter, so an official build refuses a fork library untouched and the same
-//! number never means two formats again ([`crate::fork_format`] says how each header reads). The first upgrade of
-//! an older snapshot keeps it as it was in `catalog.snap.before-upgrade` (fork), beside the files every upgrade
-//! keeps (next rules; an older fork format's are named `fork<N>` instead of `v<N>`).
+//! number never means two formats again ([`crate::fork_format`] says how each header reads). The files an upgrade
+//! keeps (next rules) are named `fork<N>` instead of `v<N>` for an older fork format.
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -157,7 +156,7 @@ pub const LOG: &str = "catalog.log";
 /// serialized field is added. (Fork: an official update that changes the official `VERSION` here clashes with this
 /// line; the official number goes to `fork_format::OFFICIAL_VERSION`, and its module docs say what else to do.)
 pub use crate::fork_format::VERSION;
-use crate::fork_format::{BEFORE_UPGRADE, FORK_FORMAT, Header};
+use crate::fork_format::{FORK_FORMAT, Header};
 
 /// When [`Journal::wants_snapshot`] says it's time to compact the log.
 #[derive(Clone, Copy, Debug)]
@@ -434,21 +433,6 @@ fn format_label(h: Header) -> String {
 fn header_of(bytes: &[u8]) -> Option<Header> {
     let h: SnapHeader = serde_json::from_slice(bytes).ok()?;
     crate::fork_format::check(&h.format, h.version).ok()
-}
-
-/// Keeps `snap` (the snapshot as read, in an older format) as [`BEFORE_UPGRADE`] before the first upgrade writes
-/// over it; a copy kept by an earlier upgrade stays as it is (fork; every upgrade also keeps its files under their
-/// format's name, [`Journal::upgrade`]).
-fn keep_before_upgrade_copy(store: &mut dyn Store, snap: &[u8]) -> Result<()> {
-    // (a cap of 0 bytes: `None` only when there is no copy yet, without reading one that is there)
-    match store.read_capped(BEFORE_UPGRADE, 0) {
-        Ok(None) => store
-            .write_atomic(BEFORE_UPGRADE, snap)
-            .map_err(|e| CatalogError::Io(format!("can't keep a copy of {SNAPSHOT} before upgrading it ({e}); the library was left unchanged"))),
-        Ok(Some(_)) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Ok(()),
-        Err(e) => Err(io(e)),
-    }
 }
 
 #[cfg(test)]
@@ -756,12 +740,6 @@ impl Journal {
         // snapshot in this format makes older builds refuse the library instead of misreading ops or dropping fields
         // they don't know. (A log without a snapshot is format 0: there was no number yet.)
         let older = (!report.created && header != Some(Header::Current)).then(|| header.unwrap_or(Header::Older { fork: false, version: 0 }));
-        // Nothing was refused: an older snapshot is about to be rewritten in this format (upgrade or damage), so
-        // the first time it is kept as it was (fork, `catalog.snap.before-upgrade`; beside the files every upgrade
-        // keeps, `Journal::upgrade`). A copy that can't be written leaves the library unchanged.
-        if let (Some(bytes), Some(Header::Older { .. })) = (&snap, header) {
-            keep_before_upgrade_copy(j.store.as_mut(), bytes)?;
-        }
         // something the files hold didn't load (a record that didn't apply, a History cut short): a copy
         // of what holds it is kept before a snapshot replaces it, so it isn't lost on the next save,
         // and the snapshot gives later patches the state they will be made against
