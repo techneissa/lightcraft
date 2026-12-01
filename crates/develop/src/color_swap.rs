@@ -113,7 +113,8 @@ impl ColorSwap {
 
 /// A radial (oval) area of the photo, in the coordinates of a radial mask (`MaskShape::Radial`): the centre in
 /// normalized oriented coordinates (0..1 across and down), the semi-axes normalized to the long edge, the turn in
-/// degrees and the feather 0..100 (the share of the radius the edge fades over).
+/// degrees and the feather 0..100 (the share of the radius the edge fades over). `invert` swaps inside and outside:
+/// the effect works outside the oval instead (left out of the saved settings while false, so an older edit reads the same).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SwapArea {
     pub center: lightcraft_geom::Point,
@@ -121,12 +122,18 @@ pub struct SwapArea {
     pub ry: f64,
     pub angle: f64,
     pub feather: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert: bool,
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 
 impl Default for SwapArea {
     /// An oval centred on the photo.
     fn default() -> Self {
-        SwapArea { center: lightcraft_geom::Point::new(0.5, 0.5), rx: 0.2, ry: 0.15, angle: 0.0, feather: 50.0 }
+        SwapArea { center: lightcraft_geom::Point::new(0.5, 0.5), rx: 0.2, ry: 0.15, angle: 0.0, feather: 50.0, invert: false }
     }
 }
 
@@ -141,6 +148,7 @@ impl SwapArea {
             ry: num(self.ry, d.ry, 1e-4, 4.0),
             angle: num(self.angle, d.angle, -360.0, 360.0),
             feather: num(self.feather, d.feather, 0.0, 100.0),
+            invert: self.invert,
         }
     }
 

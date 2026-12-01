@@ -355,7 +355,7 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
         p.fs("KC_BW", &kc.bw);
         if let (Some(a), Some(m)) = (&kc.area, kc.out_to_long) {
             let aw = a.words();
-            p.fs("KC_AREA", &[1.0, aw[0], aw[1], aw[2], aw[3], aw[4], aw[5], aw[6]]);
+            p.fs("KC_AREA", &[a.flag(), aw[0], aw[1], aw[2], aw[3], aw[4], aw[5], aw[6]]);
             p.fs("KC_AFF", &m);
         }
         p.fs("KC_ACC", &kc.accent);

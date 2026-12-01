@@ -13,6 +13,7 @@ use lightcraft_develop::{DevelopSettings, controls};
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::json;
 
+use super::area_rows;
 use super::sliders::apply_slider_out;
 use crate::LightcraftApp;
 use crate::i18n::tr;
@@ -99,19 +100,6 @@ pub(super) fn color_swap(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
         });
     });
     if n == 0 {
-        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 8 }).show(ui, |ui| {
-            let r = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tr(
-                        "Add a swap, then choose the color to replace and the color it becomes. Hold ⌥ over the photo to see what a swap reaches.",
-                    ))
-                    .font(t.font(12.0))
-                    .color(t.text_dim),
-                )
-                .wrap(),
-            );
-            register(ui, "label:colorSwapEmpty", r.rect);
-        });
         return;
     }
     // (the last frame's rectangles of the entries: where a dragged header may drop)
@@ -205,7 +193,7 @@ fn drop_line(ui: &mut egui::Ui, rects: &[Rect]) {
 fn entry(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usize, e: &ColorSwap, prev: &[Rect]) -> Rect {
     let n = d.color_swaps.len();
     let folded = app.ui.section_folded(&fold_key(i));
-    let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }).show(ui, |ui| {
+    let inner = egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 0 }).show(ui, |ui| {
         // (each entry repeats the same sliders: its own scope, so their widget ids differ)
         crate::widgets::in_repeated_row(ui, i, |ui| {
             header(app, ui, i, n, e, folded, prev);
@@ -214,11 +202,15 @@ fn entry(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usi
                 colours(app, ui, i, e);
                 ui.add_space(6.0);
                 sliders(app, ui, d, i);
-                more(app, ui, d, i, e);
             }
         });
     });
-    let rect = inner.response.rect;
+    // More is a collapsible row as wide as the panel (like Relight's Advanced), so it is drawn outside the margin
+    let mut rect = inner.response.rect;
+    if !folded {
+        rect = rect.union(crate::widgets::in_repeated_row(ui, i, |ui| more(app, ui, d, i, e)));
+    }
+    rect = rect.union(ui.allocate_exact_size(vec2(rect.width(), 6.0), Sense::hover()).0);
     register(ui, format!("colorSwapEntry:{i}"), rect);
     // a press anywhere on the entry makes it the one in use (the one ⌥ over the photo shows)
     if ui.rect_contains_pointer(rect) && ui.input(|inp| inp.pointer.any_pressed()) {
@@ -567,48 +559,37 @@ fn peek(app: &mut LightcraftApp, ui: &egui::Ui, i: usize) {
     }
 }
 
-/// The footer (More, Before) and the folded part: the range's three widths, Edge Softness, Keep Lightness and the
-/// Area.
-fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usize, e: &ColorSwap) {
-    let t = Tokens::get(ui.ctx());
+/// The More row (a collapsible row like Relight's Advanced, with the Before button on it) and, open, the range's three
+/// widths, Edge Softness, Keep Lightness and the Area. Returns the rectangle it took.
+fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usize, e: &ColorSwap) -> Rect {
     let key = format!("colorSwapMore:{i}");
     let open = app.ui.flyout_open(&key);
-    ui.add_space(2.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let (r, resp) = ui.allocate_exact_size(vec2(60.0, 24.0), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("More")));
-        register(ui, format!("button:{key}"), r);
-        let p = ui.painter();
-        let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-        paint(p, Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(14.0, 14.0)), chevron, t.text_label);
-        let colour = if resp.hovered() { t.text } else { t.text_label };
-        p.text(pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, tr("More"), t.font(12.0), colour);
-        if resp.has_focus() {
-            crate::widgets::focus_ring(ui.painter(), r, &t);
-        }
-        if resp.clicked() {
-            app.ui.toggle_flyout(&key);
-        }
-        // hold to see the photo without this swap
-        let before = icon_button(
-            ui,
-            &format!("colorSwapBefore:{i}"),
-            Icon::BeforeAfter,
-            vec2(24.0, 24.0),
-            false,
-            true,
-            "Hold to see the photo without this swap",
-        );
-        if before.is_pointer_button_down_on() {
-            app.ui.color_swap_before = Some(i);
-        } else if app.ui.color_swap_before == Some(i) {
-            app.ui.color_swap_before = None;
-        }
-    });
-    if !open {
-        return;
+    let top = ui.cursor().top();
+    let row = crate::widgets::flyout_row(ui, &key, "More", Icon::Sliders, open);
+    if row.clicked() {
+        app.ui.toggle_flyout(&key);
     }
+    // hold to see the photo without this swap (on the row, left of its arrow)
+    let size = vec2(24.0, 24.0);
+    let at = Rect::from_center_size(pos2(row.rect.right() - 40.0, row.rect.center().y), size);
+    let before = ui
+        .scope_builder(UiBuilder::new().max_rect(at), |ui| {
+            icon_button(ui, &format!("colorSwapBefore:{i}"), Icon::BeforeAfter, size, false, true, "Hold to see the photo without this swap")
+        })
+        .inner;
+    if before.is_pointer_button_down_on() {
+        app.ui.color_swap_before = Some(i);
+    } else if app.ui.color_swap_before == Some(i) {
+        app.ui.color_swap_before = None;
+    }
+    if open {
+        egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 0 }).show(ui, |ui| more_body(app, ui, d, i, e));
+    }
+    Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()))
+}
+
+/// More's content.
+fn more_body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usize, e: &ColorSwap) {
     // (the widths and Edge Softness change the range: ⌥ over them, or while dragging them, shows it too)
     for field in ["hueRange", "satRange", "lumRange", "softness"] {
         let top = ui.cursor().top();
@@ -621,8 +602,8 @@ fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usiz
     }
     let mut keep = e.keep_lightness;
     let label = tr("Keep Lightness");
-    let r = ui.checkbox(&mut keep, label).on_hover_text(crate::control_help::develop_hover_text("colorSwap.keepLightness", label));
-    register(ui, format!("check:colorSwap.keepLightness.{i}"), r.rect);
+    let r = area_rows::check_row(ui, &format!("colorSwap.keepLightness.{i}"), label, &mut keep)
+        .on_hover_text(crate::control_help::develop_hover_text("colorSwap.keepLightness", label));
     if r.changed() {
         let _ = app.run("colorSwap.set", json!({"index": i, "keepLightness": keep}));
     }
@@ -642,28 +623,10 @@ const AREA_FEATHER: controls::ControlSpec = controls::ControlSpec {
     track: controls::Track::Plain,
 };
 
-/// Issue #481: where the entry works, the whole photo or an oval drawn on it (`detail::color_swap_area`), and the
-/// oval's feather.
+/// Issue #481: where the entry works, the whole photo or an oval drawn on it (`detail::color_swap_area`), the oval's feather
+/// and Invert (the entry works outside the oval).
 fn area(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, e: &ColorSwap) {
-    let t = Tokens::get(ui.ctx());
-    let mut radial = e.area.is_some();
-    let changed = ui
-        .horizontal(|ui| {
-            ui.label(egui::RichText::new(tr("Area")).size(12.0).color(t.text_label));
-            crate::dialogs::settings::choices(ui, &format!("colorSwap.area.{i}"), &[(false, "Whole Photo"), (true, "Radial")], &mut radial)
-        })
-        .inner;
-    if changed {
-        // (an empty area is an oval centred on the photo)
-        let area = if radial { json!({}) } else { serde_json::Value::Null };
-        if let Err(err) = app.run("colorSwap.set", json!({"index": i, "area": area})) {
-            app.toast(ui.ctx(), err);
-        }
-    }
-    if let Some(a) = e.area {
-        let out = slider(ui, &AREA_FEATHER, a.feather, true, None);
-        apply_slider_out(app, &AREA_FEATHER, out, |app, v| app.run("colorSwap.set", json!({"index": i, "area": {"feather": v}})));
-    }
+    area_rows::area_controls(app, ui, &format!("colorSwap.{i}"), e.area, &AREA_FEATHER, "colorSwap.set", |area| json!({"index": i, "area": area}));
 }
 
 /// ⌥ over the photo: the entry in use is asked for (the photo's own hover; the panel sets it for its controls).

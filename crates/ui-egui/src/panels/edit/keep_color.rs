@@ -1,8 +1,8 @@
 //! Fork (issue #492, `fork/keep-color.md`): the Keep Color section of the Edit panel.
 //!
-//! Pick one or more colours on the photo (eyedropper, ⇧-click to add up to 5, swatch picker, or `#rrggbb` field);
+//! Pick one or more colours on the photo (each colour has its own eyedropper; the empty one's ⇧-click adds up to 5; swatch picker, or `#rrggbb` field);
 //! everything else turns black and white using the shared OkLab colour matcher (`lightcraft_pipeline::color_match`).
-//! Includes Range, Amount, Boost, More (Hue / Saturation / Lightness Range, Edge Softness, Whole Photo / Radial Area),
+//! Includes Range, Amount, Boost, More (Hue / Saturation / Lightness Range, Edge Softness, Whole Photo / Radial Area with Invert),
 //! B&W Style (8-band B&W mix and Tint colour + strength), and an ⌥ range view (`Overlay::KeepColorRange`).
 
 use egui::{Align, Color32, CornerRadius, Layout, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
@@ -11,15 +11,34 @@ use lightcraft_develop::{DevelopSettings, controls};
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::json;
 
+use super::area_rows;
 use super::sliders::apply_slider_out;
 use crate::LightcraftApp;
 use crate::i18n::tr;
-use crate::icons::{Icon, paint};
+use crate::icons::Icon;
 use crate::theme::Tokens;
-use crate::widgets::{icon_button, register, slider, text_button};
+use crate::widgets::{flyout_row, icon_button, register, slider, text_button};
 
-/// The on-canvas eyedropper tool for Keep Color (click replaces, ⇧-click adds up to 5).
+/// The on-canvas eyedropper tool of the empty colour (click replaces the list, ⇧-click adds up to 5); a kept colour's own
+/// eyedropper is [`pick_tool`].
 pub const PICK_TOOL: &str = "keepColorPick";
+
+/// The on-canvas tool of kept colour `index`'s eyedropper (`keepColorPick:<i>`; `None`: [`PICK_TOOL`]).
+pub fn pick_tool(index: Option<usize>) -> String {
+    match index {
+        Some(i) => format!("{PICK_TOOL}:{i}"),
+        None => PICK_TOOL.to_string(),
+    }
+}
+
+/// What an on-canvas tool name asks for: the kept colour whose eyedropper it is (`Some(None)`: the empty colour's); `None`
+/// when it is not a Keep Color eyedropper.
+pub fn pick_target(tool: &str) -> Option<Option<usize>> {
+    if tool == PICK_TOOL {
+        return Some(None);
+    }
+    tool.strip_prefix(PICK_TOOL)?.strip_prefix(':')?.parse().ok().map(Some)
+}
 
 const SWATCH: [f32; 2] = [34.0, 24.0];
 
@@ -51,23 +70,9 @@ pub(super) fn keep_color(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
     let kc = &d.keep_color;
 
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 4 }).show(ui, |ui| {
-        // Pick row: eyedropper, Clear, and count
+        // Clear, + Color and the count
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            let active = app.ui.tool == PICK_TOOL;
-            if icon_button(
-                ui,
-                "keepColorPick",
-                Icon::Picker,
-                vec2(26.0, 26.0),
-                active,
-                true,
-                "Click a color on the photo to keep it. ⇧-click adds more, up to 5 colors.",
-            )
-            .clicked()
-            {
-                app.ui.tool = if active { String::new() } else { PICK_TOOL.into() };
-            }
             if !kc.colors.is_empty() && text_button(ui, "keepColorClear", tr("Clear"), false).clicked() {
                 let _ = app.run("keepColor.clear", json!({}));
             }
@@ -81,30 +86,21 @@ pub(super) fn keep_color(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
 
         ui.add_space(6.0);
         if kc.colors.is_empty() {
-            // Unset swatch + hex field so the user can also pick or type a colour directly
-            let top = ui.cursor().top();
+            // Unset swatch + eyedropper + hex field so the user can also pick or type a colour directly
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 color_swatch(app, ui, None, None);
+                dropper(app, ui, None);
                 hex_field(app, ui, None, None);
             });
             ui.add_space(4.0);
-            let r = ui.add(
-                egui::Label::new(
-                    egui::RichText::new(tr("Pick a color to keep; everything else turns black and white. Hold ⌥ to see what is kept."))
-                        .font(t.font(12.0))
-                        .color(t.text_dim),
-                )
-                .wrap(),
-            );
-            register(ui, "label:keepColorEmpty", r.rect);
-            let _ = top;
         } else {
             let top = ui.cursor().top();
             for (i, &c) in kc.colors.iter().enumerate() {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     color_swatch(app, ui, Some(i), Some(c));
+                    dropper(app, ui, Some(i));
                     hex_field(app, ui, Some(i), Some(c));
                     if icon_button(ui, &format!("keepColorRemove:{i}"), Icon::Close, vec2(22.0, 22.0), false, true, "Remove Color").clicked() {
                         let _ = app.run("keepColor.removeColor", json!({"index": i}));
@@ -124,13 +120,27 @@ pub(super) fn keep_color(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &Develop
         if range_dragging(ui) {
             peek(app, ui);
         }
-
-        // More: Hue / Saturation / Lightness Range, Edge Softness, Area
-        more(app, ui, d, kc);
-
-        // B&W Style: Tint and 8-band B&W Mix
-        bw_style(app, ui, d, kc);
     });
+
+    // More: Hue / Saturation / Lightness Range, Edge Softness, Area
+    more(app, ui, d, kc);
+
+    // B&W Style: Tint and 8-band B&W Mix
+    bw_style(app, ui, d, kc);
+}
+
+/// The eyedropper beside a colour's swatch: the next click on the photo sets that colour (`keepColor.pick` with its `index`);
+/// beside the empty colour it replaces the list (⇧-click adds).
+fn dropper(app: &mut LightcraftApp, ui: &mut egui::Ui, index: Option<usize>) {
+    let tool = pick_tool(index);
+    let active = app.ui.tool == tool;
+    let (id, tip) = match index {
+        Some(i) => (format!("keepColorPicker:{i}"), "Click the photo to set this color"),
+        None => ("keepColorPicker:new".to_string(), "Click a color on the photo to keep it. ⇧-click adds more, up to 5 colors."),
+    };
+    if icon_button(ui, &id, Icon::Picker, vec2(26.0, 26.0), active, true, tip).clicked() {
+        app.ui.tool = if active { String::new() } else { tool };
+    }
 }
 
 fn color_swatch(app: &mut LightcraftApp, ui: &mut egui::Ui, index: Option<usize>, colour: Option<[f64; 3]>) {
@@ -265,64 +275,40 @@ fn peek(app: &mut LightcraftApp, ui: &egui::Ui) {
     }
 }
 
-fn disclosure(app: &mut LightcraftApp, ui: &mut egui::Ui, key: &str, label: &str) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let open = app.ui.flyout_open(key);
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(140.0), 24.0), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr(label)));
-    register(ui, format!("button:{key}"), r);
-    let p = ui.painter();
-    let chevron = if open { Icon::ChevronDown } else { Icon::ChevronRight };
-    paint(p, Rect::from_center_size(pos2(r.left() + 8.0, r.center().y), vec2(14.0, 14.0)), chevron, t.text_label);
-    let colour = if resp.hovered() { t.text } else { t.text_label };
-    p.text(pos2(r.left() + 20.0, r.center().y), egui::Align2::LEFT_CENTER, tr(label), t.font(12.0), colour);
-    if resp.has_focus() {
-        crate::widgets::focus_ring(ui.painter(), r, &t);
-    }
-    if resp.clicked() {
-        app.ui.toggle_flyout(key);
-    }
-    open
-}
-
+/// The More row (a collapsible row, like Relight's Advanced) and, open, the range's widths, Edge Softness and the Area.
 fn more(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, kc: &KeepColor) {
-    let t = Tokens::get(ui.ctx());
-    ui.add_space(2.0);
-    if !disclosure(app, ui, "keepColorMore", "More") {
+    let open = app.ui.flyout_open("keepColorMore");
+    if flyout_row(ui, "keepColorMore", "More", Icon::Sliders, open).clicked() {
+        app.ui.toggle_flyout("keepColorMore");
+    }
+    if !open {
         return;
     }
-    for id in ["keepColor.hueRange", "keepColor.satRange", "keepColor.lumRange", "keepColor.softness"] {
-        peek_control(app, ui, d, id);
-    }
-    if range_dragging(ui) {
-        peek(app, ui);
-    }
-    let mut radial = kc.area.is_some();
-    let changed = ui
-        .horizontal(|ui| {
-            ui.label(egui::RichText::new(tr("Area")).size(12.0).color(t.text_label));
-            crate::dialogs::settings::choices(ui, "keepColor.area", &[(false, "Whole Photo"), (true, "Radial")], &mut radial)
-        })
-        .inner;
-    if changed {
-        let area = if radial { json!({}) } else { serde_json::Value::Null };
-        if let Err(err) = app.run("keepColor.set", json!({"area": area})) {
-            app.toast(ui.ctx(), err);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| {
+        for id in ["keepColor.hueRange", "keepColor.satRange", "keepColor.lumRange", "keepColor.softness"] {
+            peek_control(app, ui, d, id);
         }
-    }
-    if let Some(a) = kc.area {
-        let out = slider(ui, &AREA_FEATHER, a.feather, true, None);
-        apply_slider_out(app, &AREA_FEATHER, out, |app, v| app.run("keepColor.set", json!({"area": {"feather": v}})));
-    }
+        if range_dragging(ui) {
+            peek(app, ui);
+        }
+        area_rows::area_controls(app, ui, "keepColor", kc.area, &AREA_FEATHER, "keepColor.set", |area| json!({"area": area}));
+    });
 }
 
 fn bw_style(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, kc: &KeepColor) {
     let t = Tokens::get(ui.ctx());
-    ui.add_space(2.0);
-    if !disclosure(app, ui, "keepColorBwStyle", "B&W Style") {
+    let open = app.ui.flyout_open("keepColorBwStyle");
+    if flyout_row(ui, "keepColorBwStyle", "B&W Style", Icon::GradeMidtones, open).clicked() {
+        app.ui.toggle_flyout("keepColorBwStyle");
+    }
+    if !open {
         return;
     }
-    ui.add_space(2.0);
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 2, bottom: 4 }).show(ui, |ui| bw_style_body(app, ui, d, kc, &t));
+}
+
+/// B&W Style's content: Tint (presets, colour, strength) and the B&W Mix.
+fn bw_style_body(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, kc: &KeepColor, t: &Tokens) {
     // Tint presets + colour swatch + hex + strength
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -471,8 +457,14 @@ mod tests {
         // Add a kept colour and open More and B&W Style
         h.app.run("keepColor.addColor", json!({"color": "#cc3020"})).unwrap();
         h.step();
-        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:keepColorMore"}), T)["ok"], true);
-        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:keepColorBwStyle"}), T)["ok"], true);
+        // each colour has its own eyedropper: the second one arms the tool that sets the second colour
+        h.app.run("keepColor.addColor", json!({"color": "#2030cc"})).unwrap();
+        h.step();
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:keepColorPicker:1"}), T)["ok"], true);
+        assert_eq!(super::pick_target(&h.app.ui.tool), Some(Some(1)));
+        h.app.ui.tool.clear();
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:keepColorMore"}), T)["ok"], true);
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:keepColorBwStyle"}), T)["ok"], true);
         h.step();
         h.step();
         assert_eq!(h.request("ui.clickWidget", json!({"id": "button:keepColorTintSepia"}), T)["ok"], true);

@@ -48,7 +48,8 @@ fn match_member_sat(
     return vec2<f32>(full, max(full, loose * weak * coloured * in_light));
 }
 
-// `AreaK::weight` at `p` (long-edge units): radial oval falloff; 1 when `has_area == 0`.
+// `AreaK::weight` at `p` (long-edge units): radial oval falloff; 1 when `has_area == 0`, and 1 minus it when `has_area`
+// is 2 (`AreaK::flag`: the oval's outside).
 fn area_weight(has_area: f32, cx: f32, cy: f32, co: f32, si: f32, rx: f32, ry: f32, feather: f32, p: vec2<f32>) -> f32 {
     if (has_area == 0.0) {
         return 1.0;
@@ -57,7 +58,11 @@ fn area_weight(has_area: f32, cx: f32, cy: f32, co: f32, si: f32, rx: f32, ry: f
     let x = dv.x * co - dv.y * si;
     let y = dv.x * si + dv.y * co;
     let r = sqrt((x / rx) * (x / rx) + (y / ry) * (y / ry));
-    return 1.0 - sstep(1.0 - max(feather, 0.01), 1.0, r);
+    let w = 1.0 - sstep(1.0 - max(feather, 0.01), 1.0, r);
+    if (has_area > 1.5) {
+        return 1.0 - w;
+    }
+    return w;
 }
 
 // `color_match::range_view` of display-linear Rec.2020 `d` at weight `w` and OkLab accent `accent_lab`.

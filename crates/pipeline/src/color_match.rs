@@ -84,6 +84,8 @@ pub struct AreaK {
     pub ry: f32,
     /// The feather, 0..1 of the radius.
     pub feather: f32,
+    /// Inside and outside swapped: the weight is 1 minus the oval's.
+    pub invert: bool,
 }
 
 impl AreaK {
@@ -100,6 +102,7 @@ impl AreaK {
             rx: a.rx.max(1e-6) as f32,
             ry: a.ry.max(1e-6) as f32,
             feather: (a.feather / 100.0).clamp(0.0, 1.0) as f32,
+            invert: a.invert,
         }
     }
 
@@ -109,7 +112,14 @@ impl AreaK {
         let (dx, dy) = (p[0] - self.cx, p[1] - self.cy);
         let (x, y) = (dx * self.cos - dy * self.sin, dx * self.sin + dy * self.cos);
         let r = ((x / self.rx).powi(2) + (y / self.ry).powi(2)).sqrt();
-        crate::masks::radial_falloff(r, self.feather)
+        let w = crate::masks::radial_falloff(r, self.feather);
+        if self.invert { 1.0 - w } else { w }
+    }
+
+    /// The GPU's "has an area" word: 1 for an oval, 2 for its outside (`area_weight` in `color_match.wgsl`).
+    #[inline]
+    pub fn flag(&self) -> f32 {
+        if self.invert { 2.0 } else { 1.0 }
     }
 
     /// The seven GPU words `[cx, cy, cos, sin, rx, ry, feather]`.
