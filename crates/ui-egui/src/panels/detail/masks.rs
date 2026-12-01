@@ -418,7 +418,8 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     let mut painter = ui.painter_at(clip);
     // an ⌥-drag preview (clipped highlights / crushed shadows of the render) shows the photo alone, and a slider at
     // work shows the effect: no outlines, handles or pins over either while it is up
-    if crate::panels::clipping::alt_overlay(app).is_some() || adjusting(app) {
+    let suppressed = crate::panels::clipping::alt_overlay(app).is_some() || adjusting(app);
+    if suppressed {
         painter.set_invisible();
     }
     let p = &painter;
@@ -427,6 +428,15 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     }
     // (mask, component, handle, screen position) of everything that can be grabbed
     let grips = mask_grips(app, resp, map, d);
+    // fork (issue #526): radial and linear gradient guides hide when the pointer leaves the photo, showing while
+    // over the photo, while dragging a guide, or while a guide handle has keyboard focus
+    let guide_live = resp.hover_pos().is_some_and(|q| map.rect.contains(q) || grip_at(&grips, active, q).is_some())
+        || matches!(app.gesture, Some(Gesture::MaskHandle { .. }))
+        || radial_feather_dragging(ui.ctx())
+        || mask_handle_focused(ui.ctx(), &grips)
+        || crate::canvas_keys::has_focus(ui.ctx());
+    let mut guides = p.clone();
+    guides.set_opacity(super::guide_fade::now(ui, egui::Id::unique("maskGradientGuide"), guide_live, suppressed));
     // pins follow Show Pins and the Tool Overlay mode (Shift+H); Auto hides them while brushing
     let mode = app.ui.tool_overlay;
     let mut pins = p.clone();
@@ -443,7 +453,7 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
         for (ci, c) in m.components.iter().enumerate() {
             if show_outline {
                 // the selected part's handles are blue: the ones a drag takes
-                component_outline(ui, p, map, (m.id, ci, sel && app.session.active_part() == Some(ci)), &c.shape, sel);
+                component_outline(ui, &guides, map, (m.id, ci, sel && app.session.active_part() == Some(ci)), &c.shape, sel);
             }
         }
     }
@@ -546,44 +556,53 @@ fn shape_handles(map: &CanvasMap, shape: &MaskShape) -> Vec<(u8, Pos2)> {
 /// The outline of one mask component, and (on the selected mask) its handles ([`shape_handles`]), drawn and registered.
 fn component_outline(ui: &egui::Ui, p: &egui::Painter, map: &CanvasMap, at: (u32, usize, bool), shape: &MaskShape, sel: bool) {
     let (mask, ci, picked) = at;
+    let drawn = p.opacity() > 0.0;
     let handle = if picked { Color32::from_rgb(1, 101, 221) } else { Color32::WHITE };
     let stroke_a: u8 = if sel { 230 } else { 170 };
     match shape {
         MaskShape::Radial { center, rx, ry, angle, .. } => {
-            let pts: Vec<Pos2> = (0..64)
-                .map(|i| {
-                    let a = i as f64 / 64.0 * std::f64::consts::TAU;
-                    let (s, co) = angle.to_radians().sin_cos();
-                    let (x, y) = (rx * a.cos(), ry * a.sin());
-                    let l = frame_long_norm(map);
-                    map.screen(Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1))
-                })
-                .collect();
-            p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, Color32::from_white_alpha(stroke_a))));
+            if drawn {
+                let pts: Vec<Pos2> = (0..64)
+                    .map(|i| {
+                        let a = i as f64 / 64.0 * std::f64::consts::TAU;
+                        let (s, co) = angle.to_radians().sin_cos();
+                        let (x, y) = (rx * a.cos(), ry * a.sin());
+                        let l = frame_long_norm(map);
+                        map.screen(Point::new(center.x + (x * co - y * s) * l.0, center.y + (x * s + y * co) * l.1))
+                    })
+                    .collect();
+                p.add(egui::Shape::closed_line(pts, Stroke::new(1.5, Color32::from_white_alpha(stroke_a))));
+            }
 
             if sel {
                 let handles = shape_handles(map, shape);
                 for &(h, q) in &handles {
-                    if h == 5
-                        && let Some(&(_, right)) = handles.first()
-                    {
-                        p.line_segment([right, q], Stroke::new(1.0, Color32::from_white_alpha(200)));
+                    if drawn {
+                        if h == 5
+                            && let Some(&(_, right)) = handles.first()
+                        {
+                            p.line_segment([right, q], Stroke::new(1.0, Color32::from_white_alpha(200)));
+                        }
+                        p.circle_stroke(q, if h == 5 { 4.0 } else { 5.0 }, Stroke::new(1.5, handle));
                     }
-                    p.circle_stroke(q, if h == 5 { 4.0 } else { 5.0 }, Stroke::new(1.5, handle));
                     register(ui, format!("maskHandle:{mask}:{ci}:{h}"), Rect::from_center_size(q, vec2(14.0, 14.0)));
                 }
             }
         }
         MaskShape::Linear { start, end } => {
-            let (a1, a2): (u8, u8) = if sel { (230, 110) } else { (170, 80) };
-            for (at, alpha) in [(*start, a1), (*end, a2)] {
-                for run in linear_guide(map, *start, *end, at) {
-                    p.add(egui::Shape::line(run, Stroke::new(1.0, Color32::from_white_alpha(alpha))));
+            if drawn {
+                let (a1, a2): (u8, u8) = if sel { (230, 110) } else { (170, 80) };
+                for (at, alpha) in [(*start, a1), (*end, a2)] {
+                    for run in linear_guide(map, *start, *end, at) {
+                        p.add(egui::Shape::line(run, Stroke::new(1.0, Color32::from_white_alpha(alpha))));
+                    }
                 }
             }
             if sel {
                 for (h, q) in shape_handles(map, shape) {
-                    p.circle_stroke(q, 5.0, Stroke::new(1.5, handle));
+                    if drawn {
+                        p.circle_stroke(q, 5.0, Stroke::new(1.5, handle));
+                    }
                     // (a linear gradient's automation ids count from 0: start, end)
                     register(ui, format!("maskHandle:{mask}:{ci}:{}", h.saturating_sub(1)), Rect::from_center_size(q, vec2(14.0, 14.0)));
                 }
@@ -973,11 +992,24 @@ fn brush_tool(
     }
 }
 
+fn radial_feather_drag_id() -> egui::Id {
+    egui::Id::unique("radial-feather-drag")
+}
+
+fn radial_feather_dragging(ctx: &egui::Context) -> bool {
+    ctx.data(|x| x.get_temp::<bool>(radial_feather_drag_id())).unwrap_or(false)
+}
+
+fn mask_handle_focused(ctx: &egui::Context, grips: &[(u32, usize, u8, Pos2)]) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else { return false };
+    grips.iter().any(|&(mid, ci, h, _)| focused == crate::canvas_keys::id(&format!("mask:{mid}:{ci}:{h}")))
+}
+
 /// ⌃⌥-drag (or Alt+right-drag) over the photo with a radial gradient selected sets its feather, as
 /// it sets a brush's: up softens, down hardens, 200 points for the whole range. One undo step; the
 /// gradient does not move. True while the drag lasts (and on its last frame).
 fn radial_feather_drag(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, d: &DevelopSettings) -> bool {
-    let id = egui::Id::unique("radial-feather-drag");
+    let id = radial_feather_drag_id();
     let was: bool = ui.data(|x| x.get_temp(id)).unwrap_or(false);
     let mods = ui.input(|i| i.modifiers);
     let radial = |mask: &lightcraft_develop::Mask| {
@@ -1176,6 +1208,7 @@ pub(super) fn frame_long_norm(map: &CanvasMap) -> (f64, f64) {
 pub(super) fn pins_live(app: &LightcraftApp, resp: &egui::Response, map: &CanvasMap) -> bool {
     resp.hover_pos().is_some_and(|q| map.rect.contains(q))
         || matches!(app.gesture, Some(Gesture::SpotMove { .. } | Gesture::MaskHandle { .. }))
+        || radial_feather_dragging(&resp.ctx)
         // a handle moved with the keyboard stays shown while it has the focus
         || crate::canvas_keys::has_focus(&resp.ctx)
 }
