@@ -17,6 +17,7 @@ History is in the PRs: #288 (the feature), #294 (⌥ overlay), #299 (several lig
 - **Shadows (#315):** a Cast Shadows slider per light. Rays march through the depth map on a reduced field (`Reduced`) and are blocked by "things": stuff with farther depth on both sides, as deep as it is wide (`occluder.rs`, `shadow.rs`).
   A `Visibility` is kept per light (`SHADOWS`) and upsampled into the lobe. A drag marches coarser; the release and export march in full. A Rim and a Fill take no shadow.
 - **Speed (#347):** a drag's render takes the field at half its size (`Field::halved`, kept per photo in `HALVED`), so lobes, shading, beams and glows cost a quarter. A render of at most 320 px (preset pictures, thumbnails) does the same when the half field still has twice its pixels, and keeps nothing it makes (`Tier::Small`), so the preset flyout never pushes out the photo's own planes. The release and exports use the whole field. (#374) A render that keeps (the loupe's, the thumbnail's at more than 320 px) and asks for a shading or a full beam another render is making waits for it and takes it (`Memo::claim`); a Small render never claims, and a rayon worker never waits.
+  (#376) The render planes a drag leaves alone (the water, Distance Fade, the rays, unmoved lights' beams) are brought to the render's size once per frame and kept (`pipeline::relight_drawn`, 96 MB), and the GPU copies the same plane from its last stack instead of taking it up again.
 - **Beams (#317):** Haze shows the light's beams (`beam.rs`). Each line of sight sums single-scattered light, cut by the same blockers as shadows plus a slab for walls, with open sky letting light through.
   Forward Scatter (`scatter`) and Dust (`dust`) shape it. The beam is added on top in the light's colour as extra mask planes (`LocalAdjustments::fork_added`, never saved), not a gain. Shafts are kept until the light moves. A Rim and a Fill make no beam.
 - **Mist and fog (#331):** Low Mist and Mist Height thicken the haze near a ground plane fitted from up-facing normals (`mist.rs`), not by image row.
@@ -72,7 +73,7 @@ History is in the PRs: #288 (the feature), #294 (⌥ overlay), #299 (several lig
 
 - Crates: `crates/depth/`, `crates/relight/` (`light`, `field`, `overlay`, `effects`, `shadow`, `occluder`, `kinds`, `rim`, `projector`, `pattern`, `leaves`, `probe`, `beam`, `water`, `caustics`, `tests_*`, `examples/relight.rs`).
 - develop: `relight.rs`, `relight_effects.rs`, `relight_kinds.rs`, `relight_presets.rs`, `relight_water.rs`.
-- pipeline: `relight.rs`, `tests_relight.rs`, `tests_relight_presets.rs`, `tests_relight_water.rs`.
+- pipeline: `relight.rs`, `relight_drawn.rs`, `tests_relight.rs`, `tests_relight_presets.rs`, `tests_relight_water.rs`.
 - gpu: `tests/it/relight.rs`.
 - engine: `relight.rs`, `relight_presets.rs`, `relight_presets/tests.rs`,
 - engine: (more) `cmd/relight.rs`, `cmd/relight_presets.rs`.
@@ -85,7 +86,7 @@ History is in the PRs: #288 (the feature), #294 (⌥ overlay), #299 (several lig
 - develop: `lib.rs` (`pub mod` for the four modules, `reset_section` resets all lights), `settings.rs` (`fork_relight` and its default, `LocalAdjustments::fork_added`), `controls.rs` (`Section::Relight` and the specs), `presets.rs` (`SettingsGroup::Relight`, `default_copy` leaves it unticked).
 - catalog: `fork_format.rs`, `journal.rs` (a row per format), `tests_format_version.rs`, `tests_fork_format.rs`, `fork/catalog-format.md`.
 - pipeline: `lib.rs` (`pub mod relight;`, test mods, `SourceInfo::relight`, `Plan::relight`, the light's planes added to `prep.masks`), `retouch_step.rs` (`relight: None`), `finish.rs` (three more mask sums and the add in `adjust_scene_pixel`).
-- gpu: `masks.rs` (`upload_relit`), `wgsl/finish.wgsl` (the beam add), `decontam.rs` (its anchor), `tests/it/main.rs` (`mod relight;`).
+- gpu: `masks.rs` (`upload_relit`, `Inner::relit`), `wgsl/finish.wgsl` (the beam add), `decontam.rs` (its anchor), `tests/it/main.rs` (`mod relight;`).
 - engine: `lib.rs` (`Session::relight`, `relight_selection`, `relight_presets`, Keep in Sync leaves `fork_relight` out), `cmd.rs`, `cmd/develop.rs` (shorthand controls), `cmd/query.rs` (`develop.controls`), `library.rs` (`PresetsFile`, `relightPresets`),
 - engine: (more) `portrait_presets.rs`, `people_parsing.rs` (models folder), `media/session.rs` and `media/source.rs` (field and its key), `export/prepare.rs` (`RenderWork::relight`), `files/load.rs` and `smart.rs` (`relight: None`).
 - ui-egui: `panels/edit.rs`, `edit_sections.rs` and `edit_sections/tests.rs` (`EditSection::Relight`), `menus/ui_commands.rs` (`section.relight`), `panels/detail.rs` (handles, `claim_scroll`, `relight_alt`),
@@ -121,7 +122,7 @@ History is in the PRs: #288 (the feature), #294 (⌥ overlay), #299 (several lig
 - `lightcraft-develop` (`relight`, `relight_effects`, `relight_kinds`, `relight_presets`): save only non-defaults, lenient reads, ranges, the first form, subject placing.
 - `lightcraft-catalog` (`fork_format`, `history_serde`): old log patches replay after each format upgrade; a failed upgrade snapshot leaves no mixed log.
 - `lightcraft-pipeline` (`tests_relight`, `relight::tests`, `tests_relight_presets`): no change when off, colours, two lights, draft equals export, lobe memo, keys, shadows, beams, presets.
-- `lightcraft-gpu` (`--test it -- relight`): the GPU equals the CPU for each light kind, effect, shadow and beam.
+- `lightcraft-gpu` (`--test it -- relight`): the GPU equals the CPU for each light kind, effect, shadow and beam. (`--lib takes_up_only`, #376) A drag under water takes up only the light's planes.
 - `lightcraft-engine` (`--features sam`, `relight_presets`): light commands and undo, field store, failed and cancelled depth, where the light travels, preset placing and saving.
 - `lightcraft-ui-egui` (`edit_sections`): the section order.
 

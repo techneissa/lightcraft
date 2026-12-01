@@ -9,7 +9,7 @@ use lightcraft_pipeline::finish::{MASK_TERMS, effect_terms_with};
 use lightcraft_pipeline::geometry::Frame;
 use lightcraft_pipeline::masks::grid::{PosGrid, Ramp};
 use lightcraft_pipeline::masks::{
-    AlphaKeys, BRUSH_ENTRIES, BrushCache, BrushCtx, Mattes, alpha_key, brush_base, brush_chain, brush_dabs, held_brush, note_evaluation, note_stroke,
+    AlphaKeys, BRUSH_ENTRIES, BrushCache, BrushCtx, MaskAlpha, Mattes, alpha_key, brush_base, brush_chain, brush_dabs, held_brush, note_evaluation, note_stroke,
     rasterize_brush,
 };
 use lightcraft_raster::Rgb32f;
@@ -44,7 +44,13 @@ struct Inner {
     cpu_brushes: BrushCache,
     /// The edges a stored selection follows (`masks::guide_plane` of the resampled photo) for the frame `plan.geo` keys.
     guide: Option<(u64, Arc<lightcraft_raster::Plane>)>,
+    /// Fork (issue #376): Relight's planes the last render read, each at its place in that render's stack. The same plane
+    /// back (the pipeline keeps the ones a drag leaves alone) is copied from there, not taken up from the host again.
+    relit: Vec<Relit>,
 }
+
+/// One of [`Inner::relit`]: the plane (weak: held so its address names no other), the stack and where in it.
+type Relit = (std::sync::Weak<MaskAlpha>, Arc<Buf>, usize);
 
 /// A mask's alpha kept from a render: `len` values at `at` in that render's stack of alpha planes (the buffer the
 /// finish stage read). The alphas of one render share its stack: they are held once, and a render with no store copies
@@ -339,9 +345,16 @@ fn gradient(p: &mut Vec<u32>, aux: &mut Vec<f32>, grid: Option<&PosGrid>, ramp: 
     true
 }
 
-/// Fork (issue #288): Relight's planes (`relit`, each `n` texels) into the stack `alpha` after its first `from`.
-fn upload_relit(cx: &mut Cx<'_>, relit: &[lightcraft_pipeline::masks::Evaluated], alpha: &Buf, from: usize, n: usize) {
+/// Fork (issue #288): Relight's planes (`relit`, each `n` texels) into the stack `alpha` after its first `from`; one the
+/// last render had (`kept`) is copied on the device.
+fn upload_relit(cx: &mut Cx<'_>, relit: &[lightcraft_pipeline::masks::Evaluated], alpha: &Buf, from: usize, n: usize, kept: &[Relit]) {
     for (k, e) in relit.iter().enumerate() {
+        if let Some((_, stack, at)) = kept.iter().find(|(a, ..)| std::ptr::eq(a.as_ptr(), Arc::as_ptr(&e.alpha))) {
+            cx.copy_range(stack, *at, alpha, (from + k) * n, n);
+            continue;
+        }
+        #[cfg(test)]
+        tests::UPLOADS.with(|c| c.set(c.get() + 1));
         let plane = e.alpha.to_plane();
         if plane.data.len() == n {
             let buf = cx.gpu.upload(&plane.data);
@@ -604,7 +617,6 @@ pub(crate) fn masks(
     if let Some(ch) = &img.prep.chroma {
         cx.copy_into(ch, alpha, n * stack);
     }
-    upload_relit(cx, &relit, alpha, list.len(), n);
     let comp = cx.gpu.buffer(n);
     let mut guard = store.map(|(s, _)| s.lock());
     let mut unkept = Inner::default();
@@ -622,6 +634,7 @@ pub(crate) fn masks(
         _ => false,
     };
     let old = if same { std::mem::take(&mut held.slots) } else { Vec::new() };
+    upload_relit(cx, &relit, alpha, list.len(), n, &std::mem::take(&mut held.relit));
     // (each a range of this render's stack: the earlier stacks go once nothing of theirs is kept)
     let mut used: Vec<Kept> = Vec::new();
     let keys = AlphaKeys { geo: plan.geo, image: plan.lin_key };
@@ -643,6 +656,10 @@ pub(crate) fn masks(
     if !crate::ctx::failed() {
         held.mattes = plan.mattes.clone();
         held.slots = with_earlier(used, old, plan.geo);
+        // (a stack past the kept alphas' bound, a very large view, is let go whole)
+        if store.is_some() && planes.len.saturating_mul(4) <= lightcraft_pipeline::masks::KEPT_ALPHA_BYTES {
+            held.relit = relit.iter().enumerate().map(|(k, e)| (Arc::downgrade(&e.alpha), planes.clone(), (list.len() + k) * n)).collect();
+        }
     }
     (Some(planes), terms(plan, &list, &relit))
 }
@@ -665,6 +682,45 @@ mod tests {
     use lightcraft_develop::{BrushStroke, DevelopSettings, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
     use lightcraft_geom::Point;
     use lightcraft_pipeline::{RenderRequest, SourceInfo, StageCache};
+    use lightcraft_raster::Rgb32f;
+
+    thread_local! {
+        /// Relight planes this thread took up from the host.
+        pub(super) static UPLOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// Issue #376: dragging a light under water takes up only the light's own planes again, and the render is the same
+    /// as one that takes up everything.
+    #[test]
+    fn a_drag_under_water_takes_up_only_the_lights_planes_again() {
+        if !crate::available() {
+            lightcraft_testkit::skip!(Gpu, "no GPU adapter");
+            return;
+        }
+        let src: Arc<Rgb32f> = Arc::new(lightcraft_scenes::demo_library()[0].render(480, 320));
+        let (fw, fh) = (120, 80);
+        let lz = (0..fw * fh).map(|i| 0.6 * ((i % fw) as f32 / fw as f32)).collect();
+        let field = Arc::new(lightcraft_relight::Field::from_parts(fw, fh, lz, vec![-2.0; fw * fh]).unwrap());
+        let relight = Some(lightcraft_pipeline::relight::Input { field, key: 376 });
+        let info = SourceInfo { raw: true, relight, ..Default::default() };
+        let mut s = DevelopSettings::default();
+        for (id, v) in [("relight.amount", 80.0), ("relight.x", 0.3), ("relight.water", 70.0), ("relight.waterTint", 40.0)] {
+            assert!(lightcraft_develop::relight::set(&mut s, id, v), "{id}");
+        }
+        let (req, cache) = (RenderRequest::fit(480, 480), StageCache::default());
+        let uploads = |s: &DevelopSettings| {
+            let before = UPLOADS.with(std::cell::Cell::get);
+            let image = crate::render(&src, &info, s, &req, Some(&cache)).expect("gpu").image;
+            (UPLOADS.with(std::cell::Cell::get) - before, image)
+        };
+        let (first, _) = uploads(&s);
+        assert!(lightcraft_develop::relight::set(&mut s, "relight.x", 0.7));
+        let (moved, image) = uploads(&s);
+        // (the light's own are at most six: brighter, darker and four colours; the water's are more)
+        assert!(moved <= 6 && first >= moved + 4, "{first} planes at first, {moved} after the light moved");
+        let fresh = crate::render(&src, &info, &s, &req, None).expect("gpu").image;
+        assert_eq!(image.data, fresh.data, "a render with kept planes differs");
+    }
 
     /// A render's mask alphas are kept once (issue #402): each is a range of the one stack of planes the render made,
     /// not a copy of its own, so a view of 12 masks never holds them twice; a slider tick afterwards keeps them so.
