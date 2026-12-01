@@ -27,7 +27,7 @@ pub struct MaskUi {
 }
 
 /// The kinds of submask in the Add to Mask menus, grouped like the panel's buttons: id, label.
-const GROUPS: [&[(&str, &str)]; 3] = [
+pub(super) const GROUPS: [&[(&str, &str)]; 3] = [
     &[("subject", "Subject"), ("sky", "Sky"), ("background", "Background"), ("object", "Object"), ("prompt", "Describe…")],
     &[("brush", "Brush"), ("linear", "Linear Gradient"), ("radial", "Radial Gradient")],
     &[("colorRange", "Color Range"), ("luminanceRange", "Luminance Range")],
@@ -138,7 +138,7 @@ pub fn mask_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, id: u32, name: &str
 }
 
 /// The kinds of submask, to add to mask `mask` with `op`.
-fn kinds_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: u32, op: MaskOp) {
+pub(super) fn kinds_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: u32, op: MaskOp) {
     for (g, group) in GROUPS.iter().enumerate() {
         if g > 0 {
             ui.separator();

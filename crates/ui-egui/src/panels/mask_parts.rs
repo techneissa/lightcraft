@@ -415,7 +415,7 @@ pub fn paint_mode(p: &egui::Painter, rect: Rect, op: MaskOp, col: egui::Color32)
 
 /// The inline rename field of part `i`. Whether it is showing in place of the row. As in every list a name that is
 /// empty or another part's of this mask is refused with the reason.
-fn rename_row(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, c: &MaskComponent) -> bool {
+pub(super) fn rename_row(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, c: &MaskComponent) -> bool {
     let mask = m.id;
     let Some((_, _, mut name)) = app.ui.renaming_component.clone().filter(|(id, k, _)| *id == mask && *k == i) else { return false };
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
@@ -523,7 +523,7 @@ fn part_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, 
 
 /// A click on submask `k` of `m`: ⌘ adds it to the selection or takes it out, ⇧ selects the run from the selected
 /// one, a plain click selects it alone and brings its tool back.
-fn click_part(app: &mut LightcraftApp, m: &Mask, k: usize, mods: egui::Modifiers) {
+pub(super) fn click_part(app: &mut LightcraftApp, m: &Mask, k: usize, mods: egui::Modifiers) {
     let Some(shape) = m.components.get(k).map(|c| &c.shape) else { return };
     let chosen = super::mask_menus::selected_parts(app, m.id, m.components.len());
     if mods.command {

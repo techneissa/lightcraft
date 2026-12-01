@@ -153,6 +153,13 @@ pub struct UiState {
     /// Masking: show every visible mask's region as one overlay at once (Ctrl+Shift+O / Cmd+Shift+O),
     /// instead of just the selected mask's ([`mask_overlay`]).
     pub mask_overlay_all: bool,
+    /// The Masks list floats over the photo instead of heading the Masking panel (fork issue #489, `masks.detach`).
+    pub mask_list_detached: bool,
+    /// Where the floating Masks list is: its top-right corner's offset from the photo area's (points; `None`: the
+    /// corner, under the photo area's own badges).
+    pub mask_float_at: Option<[f32; 2]>,
+    /// The floating Masks list is folded to its header.
+    pub mask_float_folded: bool,
     /// The overlay (on, mode) to go back to when Show Luminance Map is turned off.
     #[serde(skip)]
     pub luminance_map_restore: Option<(bool, String)>,
@@ -686,6 +693,9 @@ impl Default for UiState {
             mask_pins: true,
             tool_overlay: ToolOverlay::Auto,
             mask_overlay_all: false,
+            mask_list_detached: false,
+            mask_float_at: None,
+            mask_float_folded: false,
             crop_overlay: CropOverlay::Thirds,
             crop_default_aspect: None,
             crop_overlay_orient: 0,

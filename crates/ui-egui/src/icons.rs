@@ -142,6 +142,10 @@ pub enum Icon {
     Warning,
     /// A virtual copy: a page with a folded corner.
     VirtualCopy,
+    /// Float a list over the photo (the Masks list, fork issue #489): a window with an arrow leaving at its corner.
+    PopOut,
+    /// Put a floating list back in its panel: a window with an arrow coming into it.
+    PopIn,
 }
 
 struct Pen<'a> {
@@ -268,6 +272,16 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             let tip = (px + tx * 1.2, py + ty * 1.2);
             let (bx, by) = (px - tx * 2.4, py - ty * 2.4);
             pen.line(&[(bx + nx * 2.8, by + ny * 2.8), tip, (bx - nx * 2.8, by - ny * 2.8)]);
+        }
+        PopOut => {
+            pen.line(&[(9.0, 4.0), (4.0, 4.0), (4.0, 16.0), (16.0, 16.0), (16.0, 11.0)]);
+            pen.line(&[(9.5, 10.5), (16.5, 3.5)]);
+            pen.line(&[(11.5, 3.5), (16.5, 3.5), (16.5, 8.5)]);
+        }
+        PopIn => {
+            pen.line(&[(9.0, 4.0), (4.0, 4.0), (4.0, 16.0), (16.0, 16.0), (16.0, 11.0)]);
+            pen.line(&[(16.5, 3.5), (9.5, 10.5)]);
+            pen.line(&[(9.5, 5.5), (9.5, 10.5), (14.5, 10.5)]);
         }
         Alert => {
             pen.circle(10.0, 10.0, 7.5);

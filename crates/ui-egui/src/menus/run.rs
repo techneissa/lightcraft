@@ -254,6 +254,9 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
     if id.starts_with("portrait.") && !matches!(id, "portrait.copy" | "portrait.paste") {
         return Some(crate::panels::portrait::command(app, id, p));
     }
+    if id == "masks.detach" {
+        return Some(crate::panels::mask_float::command(app, p));
+    }
     if id.starts_with("topBar.") {
         return Some(crate::panels::topbar_items::command(app, id, p));
     }
