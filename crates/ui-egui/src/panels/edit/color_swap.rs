@@ -228,8 +228,8 @@ fn entry(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usi
 }
 
 /// The header row: the disclosure arrow, the name, the on / off switch and Remove. A click anywhere on the row folds the
-/// entry, a drag anywhere moves it (`colorSwap.move`), a double-click on the name renames it (F2 with the row focused
-/// too); with the row focused Space or Enter folds it and ⌥↑ / ⌥↓ moves it.
+/// entry, a drag anywhere moves it (`colorSwap.move`), a double-click on the name or Rename in the right-click menu
+/// renames it (F2 with the row focused too); with the row focused Space or Enter folds it and ⌥↑ / ⌥↓ moves it.
 fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &ColorSwap, folded: bool, prev: &[Rect]) {
     use egui::{Key, Modifiers};
     let t = Tokens::get(ui.ctx());
@@ -253,10 +253,19 @@ fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &Co
     // renaming: the frame it began in, while the name is a text field
     let rename_key = egui::Id::unique("lc-colorswap-rename");
     let now = ui.ctx().cumulative_frame_nr();
-    let double_on_name = resp.double_clicked() && ui.input(|inp| inp.pointer.interact_pos()).is_some_and(|q| name_rect.contains(q));
+    // a click on the name folds only once a double-click can no longer follow, so a double-click renames without
+    // folding; a click elsewhere on the row (or Space / Enter) folds at once
+    let fold_key_pending = egui::Id::unique("lc-colorswap-fold-later").with(i);
+    let on_name = ui.input(|inp| inp.pointer.any_released() && inp.pointer.interact_pos().is_some_and(|q| name_rect.contains(q)));
+    let double_on_name = resp.double_clicked() && on_name;
+    let begin_rename = |ui: &egui::Ui| {
+        ui.data_mut(|d| {
+            d.insert_temp(rename_key, (i, now));
+            d.remove::<f64>(fold_key_pending);
+        });
+    };
     if double_on_name || (resp.has_focus() && ui.input(|inp| inp.key_pressed(Key::F2))) {
-        ui.data_mut(|d| d.insert_temp(rename_key, (i, now)));
-        ui.memory_mut(|m| m.request_focus(crate::text_field::id(&format!("field:colorSwapName:{i}"))));
+        begin_rename(ui);
     }
     let renaming = ui.data(|d| d.get_temp::<(usize, u64)>(rename_key)).filter(|(r, _)| *r == i);
     let p = ui.painter();
@@ -284,6 +293,8 @@ fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &Co
         ui.add_space(20.0);
         if let Some((_, since)) = renaming {
             let draft = egui::Id::unique("lc-colorswap-name").with(i);
+            // (the edit begins on the frame after: egui takes the focus away from a field on the frame of a click)
+            let first = now == since + 1;
             let mut text = ui.data(|d| d.get_temp::<String>(draft)).unwrap_or_else(|| e.name.clone());
             let widget = format!("field:colorSwapName:{i}");
             let field = crate::text_field::TextField::singleline(&widget, &mut text)
@@ -291,6 +302,7 @@ fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &Co
                 .hint(shown.clone())
                 .font(t.semibold(13.0))
                 .select_on_focus(true)
+                .begin_edit(first)
                 .show(ui);
             // (not over in the frame it began in: the field takes focus then)
             if field.ending.is_some() || (!field.editing && now > since + 1) {
@@ -316,10 +328,34 @@ fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &Co
             }
         });
     });
-    // a click (or Space / Enter with the row focused) folds or unfolds
-    if resp.clicked() {
-        app.ui.toggle_folded(&fold_key(i));
+    // a click (or Space / Enter with the row focused) folds or unfolds; on the name, after the double-click delay
+    let time = ui.input(|inp| inp.time);
+    if resp.clicked() && !resp.double_clicked() {
+        if on_name {
+            let delay = ui.ctx().options(|o| o.input_options.max_double_click_delay);
+            ui.data_mut(|d| d.insert_temp(fold_key_pending, time + delay));
+            ui.ctx().request_repaint_after_secs(delay as f32);
+        } else {
+            app.ui.toggle_folded(&fold_key(i));
+        }
     }
+    if let Some(at) = ui.data(|d| d.get_temp::<f64>(fold_key_pending)) {
+        if time >= at {
+            ui.data_mut(|d| d.remove::<f64>(fold_key_pending));
+            app.ui.toggle_folded(&fold_key(i));
+        } else {
+            ui.ctx().request_repaint_after_secs((at - time) as f32);
+        }
+    }
+    // the right-click menu: Rename
+    crate::widgets::context_menu(&resp, |ui| {
+        let item = ui.button(tr("Rename…"));
+        register(ui, format!("menu:colorSwapRename:{i}"), item.rect);
+        if item.clicked() {
+            begin_rename(ui);
+            ui.close();
+        }
+    });
     // a drag moves: released where the line showed; the focus goes with the entry
     if resp.drag_started() {
         ui.data_mut(|d| d.insert_temp(drag_key, i));
