@@ -259,6 +259,11 @@ pub(crate) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, 
         note: note.as_deref(),
     };
     let picked = people_picker::show(ui, canvas, &pk);
+    if let Some(i) = picked.hovered_part
+        && let Some(&part) = Pick::ALL.get(i)
+    {
+        app.ui.part_hover = Some(crate::state::PeoplePartPreview { photo, person: face.filter(|k| *k < chips.len()), part });
+    }
     if picked.toggle_fold {
         app.ui.toggle_flyout(FOLDED);
     }

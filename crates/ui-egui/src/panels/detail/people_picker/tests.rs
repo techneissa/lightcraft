@@ -93,17 +93,22 @@ fn the_parts_menu_takes_the_arrow_keys_and_return() {
     frame(&ctx, &pk, Vec::new(), Modifiers::NONE);
     let button = rect_of(&ctx, "test:parts").expect("the parts dropdown");
     let _ = click(&ctx, &pk, button.center(), Modifiers::NONE);
+    let p0 = frame(&ctx, &pk, vec![key(egui::Key::ArrowDown)], Modifiers::NONE);
+    assert_eq!(p0.hovered_part, Some(0), "keyboard focus previews the highlighted row");
+    let p1 = frame(&ctx, &pk, vec![key(egui::Key::ArrowDown)], Modifiers::NONE);
+    assert_eq!(p1.hovered_part, Some(1));
     let _ = frame(&ctx, &pk, vec![key(egui::Key::ArrowDown)], Modifiers::NONE);
-    let _ = frame(&ctx, &pk, vec![key(egui::Key::ArrowDown)], Modifiers::NONE);
-    let _ = frame(&ctx, &pk, vec![key(egui::Key::ArrowDown)], Modifiers::NONE);
-    let _ = frame(&ctx, &pk, vec![key(egui::Key::ArrowUp)], Modifiers::NONE);
+    let p_back = frame(&ctx, &pk, vec![key(egui::Key::ArrowUp)], Modifiers::NONE);
+    assert_eq!(p_back.hovered_part, Some(1));
     let picked = frame(&ctx, &pk, vec![key(egui::Key::Enter)], Modifiers::NONE);
     assert_eq!(picked.parts, Some(vec![1]), "↓↓↓↑ ↩ picks the second part");
+    assert_eq!(picked.hovered_part, None, "picking and closing clears the preview");
     let _ = frame(&ctx, &pk, Vec::new(), Modifiers::NONE);
     assert!(!super::parts_menu::is_open(&ctx, &pk), "↩ closes it");
     let _ = click(&ctx, &pk, button.center(), Modifiers::NONE);
     assert!(super::parts_menu::is_open(&ctx, &pk));
-    let _ = frame(&ctx, &pk, vec![key(egui::Key::Escape)], Modifiers::NONE);
+    let esc = frame(&ctx, &pk, vec![key(egui::Key::Escape)], Modifiers::NONE);
+    assert_eq!(esc.hovered_part, None, "Esc clears the preview");
     assert!(!super::parts_menu::is_open(&ctx, &pk), "Esc closes it");
 }
 

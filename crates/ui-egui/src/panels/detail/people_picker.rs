@@ -63,6 +63,8 @@ pub(crate) struct Picked {
     pub parts_add: bool,
     /// The overflow button: fold or open the card.
     pub toggle_fold: bool,
+    /// The part row currently hovered or keyboard-focused in the open parts menu (`parts` index).
+    pub hovered_part: Option<usize>,
 }
 
 /// The selection after clicking item `clicked` of `current`: a plain click selects that item alone; with `add`
@@ -182,10 +184,12 @@ pub(crate) fn show(ui: &mut egui::Ui, canvas: Rect, pk: &Picker<'_>) -> Picked {
     // the parts dropdown on its own line under the faces, left-aligned with them
     if !pk.parts.is_empty() {
         let rect = Rect::from_min_size(pos2(card.left() + PAD, card.top() + PAD + row1_h + GAP), vec2(drop_w, PART_H));
-        (out.parts, out.parts_add) = match parts_menu::show(ui, pk, rect, card, &drop_text) {
-            Some((parts, add)) => (Some(parts), add),
-            None => (None, false),
-        };
+        let menu = parts_menu::show(ui, pk, rect, card, &drop_text);
+        if let Some((parts, add)) = menu.picked {
+            out.parts = Some(parts);
+            out.parts_add = add;
+        }
+        out.hovered_part = menu.hovered;
     } else {
         parts_menu::set_open(ui.ctx(), pk, false);
     }

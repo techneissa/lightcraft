@@ -8,16 +8,22 @@
 //! In both menus a plain click makes or selects that part's mask (via `selectPeople.pick`) and closes the menu;
 //! ⌘-click adds or removes a part and keeps the menu open.
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
 use egui::{Align2, Rect, Sense, pos2, vec2};
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{DevelopSettings, MaskShape};
+use lightcraft_engine::select_people::grid::Selection;
+use lightcraft_engine::select_people::parsing::{NormRect, Parsing, Part, Plane};
 use lightcraft_engine::select_people::{Pick, current, mask_of, person_at, person_name};
 use serde_json::{Value, json};
 
 use super::detail::CanvasMap;
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
-use crate::state::RightPanel;
+use crate::state::{PeoplePartPreview, RightPanel};
 use crate::theme::Tokens;
 use crate::widgets::{announce_selected, carrying, context_menu_close, register};
 
@@ -25,6 +31,8 @@ const ROW_H: f32 = 22.0;
 const HEAD_H: f32 = 18.0;
 const MIN_W: f32 = 176.0;
 const DOT: f32 = 6.0;
+/// Maximum long-edge resolution (pixels) of the live part-hover preview plane.
+const PREVIEW_MAX_EDGE: usize = 512;
 
 /// Which person the photo right-click menu opened for (kept across frames while the popup stays open).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -236,7 +244,14 @@ fn draw_parts(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, id_pre
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let font = t.font(11.5);
-    let ready = app.session.people_of(photo).ready;
+    // Start the photo's one-time people parse when the menu opens (no-op once ready, running, or failed),
+    // so hovering a part previews it as soon as the parse finishes without starting a model run per hover.
+    app.session.people_find(photo, false);
+    let st = app.session.people_of(photo);
+    if st.busy {
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let ready = st.ready;
     let active = active_part(app, photo);
     let now = active.as_ref().and_then(|shape| current(shape, ready.as_deref()));
     let pending = pending_for(&ctx, photo);
@@ -277,6 +292,8 @@ fn draw_parts(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, id_pre
     let max_h = (ctx.content_rect().height() - 48.0).clamp(200.0, 620.0);
 
     let mut picked: Option<(Pick, bool)> = None;
+    let mut hovered_part: Option<Pick> = None;
+    let mut focused_part: Option<Pick> = None;
     egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         for (i, &p) in Pick::ALL.iter().enumerate() {
@@ -295,6 +312,12 @@ fn draw_parts(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, id_pre
             let on = selected.contains(&p);
             announce_selected(&row, crate::i18n::tr(p.label()).to_string(), on);
             if row.hovered() {
+                hovered_part = Some(p);
+            }
+            if row.has_focus() {
+                focused_part = Some(p);
+            }
+            if row.hovered() || row.has_focus() {
                 ui.painter().rect_filled(r, 4.0, t.hover);
             }
             if on {
@@ -312,6 +335,11 @@ fn draw_parts(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, id_pre
             }
         }
     });
+
+    let closing = matches!(picked, Some((_, false)));
+    if !closing && let Some(part) = hovered_part.or(focused_part) {
+        app.ui.part_hover = Some(PeoplePartPreview { photo, person: shown_face, part });
+    }
 
     if let Some((click_part, add)) = picked {
         let face_val = |f: Option<usize>| f.map_or(json!("all"), |k| json!(k));
@@ -353,6 +381,139 @@ fn run_or_queue(
     }
     app.session.people_find(photo, true);
     ctx.data_mut(|d| d.insert_temp(pending_id(), PendingPick { photo, parts, face, how }));
+}
+
+/// Valid planes for one person, split vs non-split, with their bounding box for fast rejection.
+struct PersonPlanes<'a> {
+    bounds: NormRect,
+    split: Vec<&'a Plane>,
+    other: Vec<&'a Plane>,
+}
+
+fn collect_planes<'a>(parsing: &'a Parsing, people: &[usize], parts: &[Part]) -> Vec<PersonPlanes<'a>> {
+    people
+        .iter()
+        .filter_map(|&k| {
+            let person = parsing.people.get(k)?;
+            let mut split = Vec::new();
+            let mut other = Vec::new();
+            let mut bounds: Option<NormRect> = None;
+            for &part in parts {
+                for pl in person.parts.get(&part).into_iter().flatten().filter(|pl| pl.is_valid()) {
+                    bounds = Some(match bounds {
+                        Some(b) => b.union(&pl.rect),
+                        None => pl.rect,
+                    });
+                    if pl.split {
+                        split.push(pl);
+                    } else {
+                        other.push(pl);
+                    }
+                }
+            }
+            Some(PersonPlanes { bounds: bounds?, split, other })
+        })
+        .collect()
+}
+
+/// Sample planes at parse coordinates `(u, v)`, matching `select_people::grid::fill_planes`:
+/// split planes add across people (max within a person), non-split planes join by max.
+fn sample_group(groups: &[PersonPlanes<'_>], u: f32, v: f32) -> f32 {
+    let mut split_sum = 0.0f32;
+    let mut other_max = 0.0f32;
+    for g in groups {
+        let b = &g.bounds;
+        if u < b.x0 || u > b.x1 || v < b.y0 || v > b.y1 {
+            continue;
+        }
+        if !g.split.is_empty() {
+            let mut pmax = 0.0f32;
+            for pl in &g.split {
+                pmax = pmax.max(pl.sample(u, v));
+            }
+            split_sum = (split_sum + pmax).min(1.0);
+        }
+        for pl in &g.other {
+            other_max = other_max.max(pl.sample(u, v));
+        }
+    }
+    split_sum.max(other_max)
+}
+
+/// Compute the live hover-preview alpha plane for `photo` from its saved people parse, if a preview
+/// is active and the parse is already ready. Returns `(signature, Some((w, h, alpha)))` when the
+/// plane needs uploading, or `(signature, None)` when `existing_sig` already matches. Never starts
+/// a model run or mutates develop settings / masks.
+pub(crate) fn preview_plane(
+    app: &mut LightcraftApp,
+    photo: PhotoId,
+    d: &DevelopSettings,
+    frame: &lightcraft_pipeline::geometry::Frame,
+    existing_sig: Option<u64>,
+) -> Option<(u64, Option<(usize, usize, Vec<u8>)>)> {
+    let preview = app.ui.people_part_preview.filter(|p| p.photo == photo)?;
+    let parsed = app.session.people_of(photo).ready?;
+    let aspect = frame.aspect().max(1e-3);
+    let (w, h) = if aspect >= 1.0 {
+        (PREVIEW_MAX_EDGE, ((PREVIEW_MAX_EDGE as f64 / aspect).round() as usize).max(1))
+    } else {
+        (((PREVIEW_MAX_EDGE as f64 * aspect).round() as usize).max(1), PREVIEW_MAX_EDGE)
+    };
+    let mut hasher = DefaultHasher::new();
+    photo.0.hash(&mut hasher);
+    (Arc::as_ptr(&parsed.parsing) as usize).hash(&mut hasher);
+    preview.person.hash(&mut hasher);
+    preview.part.hash(&mut hasher);
+    w.hash(&mut hasher);
+    h.hash(&mut hasher);
+    d.orientation.hash(&mut hasher);
+    for c in frame.out_to_norm(w, h).0 {
+        c.to_bits().hash(&mut hasher);
+    }
+    let warped = frame.for_mask(true).mask_warp().is_some();
+    warped.hash(&mut hasher);
+    if warped {
+        app.session.settings_hash(photo).hash(&mut hasher);
+    }
+    let sig = hasher.finish();
+    if existing_sig == Some(sig) {
+        return Some((sig, None));
+    }
+
+    let sel = Selection::of(preview.person, &[preview.part]);
+    let parsing = &parsed.parsing;
+    let people: Vec<usize> = match sel.person {
+        Some(k) if k < parsing.people.len() => vec![k],
+        Some(_) => Vec::new(),
+        None => (0..parsing.people.len()).collect(),
+    };
+    let part_groups = collect_planes(parsing, &people, &sel.parts);
+    let body_groups = if sel.background { collect_planes(parsing, &people, &[Part::EntirePerson]) } else { Vec::new() };
+    let mut alpha = vec![0u8; w.saturating_mul(h)];
+    if !part_groups.is_empty() || sel.background {
+        let mask_map = frame.for_mask(true).out_to_mask(w, h);
+        let back = d.orientation.inverse();
+        for y in 0..h {
+            let py = y as f64 + 0.5;
+            let row = y * w;
+            for x in 0..w {
+                let m = mask_map.apply(lightcraft_geom::Point::new(x as f64 + 0.5, py));
+                let (u, v) = back.map(m.x, m.y, 1.0, 1.0);
+                let (u, v) = (u as f32, v as f32);
+                if !(0.0..=1.0).contains(&u) || !(0.0..=1.0).contains(&v) {
+                    continue;
+                }
+                let mut val = sample_group(&part_groups, u, v);
+                if sel.background {
+                    val = val.max(1.0 - sample_group(&body_groups, u, v));
+                }
+                if val > 0.0 {
+                    alpha[row + x] = (val.clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+    }
+    Some((sig, Some((w, h, alpha))))
 }
 
 #[cfg(test)]
@@ -532,5 +693,103 @@ mod tests {
 
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+
+    fn wait_for_main_render(h: &mut Headless, id: lightcraft_catalog::PhotoId) -> u64 {
+        let end = Instant::now() + crate::headless::HANG;
+        loop {
+            if let Some(tex) = h.app.renderer.textures.get(&crate::render::Slot::Main).filter(|t| t.photo == id) {
+                return tex.key;
+            }
+            assert!(Instant::now() < end, "timed out waiting for main loupe render");
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn preview_halves(h: &Headless) -> (u8, u8) {
+        let planes = h.app.renderer.tints.preview_planes().expect("preview plane built");
+        let alpha = planes.plane(0).expect("preview alpha");
+        let half = planes.width / 2;
+        let left_max = (0..planes.height).flat_map(|y| (0..half).map(move |x| alpha[y * planes.width + x])).max().unwrap_or(0);
+        let right_max = (0..planes.height).flat_map(|y| (half..planes.width).map(move |x| alpha[y * planes.width + x])).max().unwrap_or(0);
+        (left_max, right_max)
+    }
+
+    fn assert_no_edits(h: &Headless, id: lightcraft_catalog::PhotoId, initial_dev: &lightcraft_develop::DevelopSettings) {
+        assert_eq!(h.app.session.develop_of(id).map(|d| d.masks.len()).unwrap_or(0), 0, "hover preview must not add a mask");
+        assert!(h.app.session.undo.is_empty(), "hover preview must not add an undo step");
+        assert_eq!(h.app.session.develop_of(id).unwrap().as_ref(), initial_dev, "hover preview must not edit develop settings");
+    }
+
+    #[test]
+    fn hovering_or_previewing_a_part_shows_overlay_without_creating_mask_or_undo() {
+        let (mut h, dir) = setup("hover-preview");
+        let id = h.app.session.active().unwrap();
+        let main_key = wait_for_main_render(&mut h, id);
+        let initial_dev = h.app.session.develop_of(id).unwrap().as_ref().clone();
+        assert_no_edits(&h, id, &initial_dev);
+        assert!(!h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key));
+
+        // 1. Photo right-click menu on Ann (person 0, left side x in 0.08..0.36): hover Hair
+        let img = rect_of(&mut h, "canvas:image").expect("canvas:image");
+        pointer_click(&mut h, (img[0] + img[2] * 0.22) as f32, (img[1] + img[3] * 0.25) as f32, true, false);
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": "personMenu:part:hair"}), T)["ok"], true);
+        h.step();
+        h.step();
+        assert_eq!(
+            h.app.ui.people_part_preview,
+            Some(crate::state::PeoplePartPreview { photo: id, person: Some(0), part: lightcraft_engine::select_people::Pick::Hair }),
+            "hovering Hair previews person 0's hair"
+        );
+        assert!(h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key), "overlay tint is drawn while hovering");
+        let (left_max, right_max) = preview_halves(&h);
+        assert!(left_max > 128 && right_max == 0, "only person 0 (left) is tinted: left={left_max} right={right_max}");
+        assert_no_edits(&h, id, &initial_dev);
+
+        // Moving pointer off the menu clears the preview
+        hover(&mut h, (img[0] + 10.0) as f32, (img[1] + 10.0) as f32);
+        assert_eq!(h.app.ui.people_part_preview, None, "moving off the row clears preview");
+        assert!(!h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key), "overlay tint is cleared");
+
+        // 2. Subject tile "Part of a Person" submenu: hover Neck, then close menu
+        right_click_widget(&mut h, "maskNew:subject");
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": "tileMenu:subject:personParts"}), T)["ok"], true);
+        h.step();
+        h.step();
+        assert_eq!(h.request("ui.hoverWidget", json!({"id": "tileMenu:subject:part:neck"}), T)["ok"], true);
+        h.step();
+        h.step();
+        assert_eq!(
+            h.app.ui.people_part_preview,
+            Some(crate::state::PeoplePartPreview { photo: id, person: None, part: lightcraft_engine::select_people::Pick::Neck }),
+            "hovering Neck in tile menu previews Neck"
+        );
+        assert!(h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key), "tile menu hover draws preview tint");
+        assert_no_edits(&h, id, &initial_dev);
+        // Click outside to close the menu: clears preview
+        pointer_click(&mut h, (img[0] + 10.0) as f32, (img[1] + 10.0) as f32, false, false);
+        assert_eq!(h.app.ui.people_part_preview, None, "closing the menu clears preview");
+        assert!(!h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key));
+
+        // 3. Automation command `selectPeople.preview` sets and clears without masks or undo
+        let r = h.request("engine.execute", json!({"command": "selectPeople.preview", "params": {"part": "lips", "person": 1}}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["result"]["ready"], true, "{r}");
+        h.step();
+        h.step();
+        assert!(h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key), "command sets preview tint");
+        let (left_max, right_max) = preview_halves(&h);
+        assert!(left_max == 0 && right_max > 128, "only person 1 (right) is tinted: left={left_max} right={right_max}");
+        assert_no_edits(&h, id, &initial_dev);
+
+        let r = h.request("engine.execute", json!({"command": "selectPeople.preview", "params": {}}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.step();
+        h.step();
+        assert_eq!(h.app.ui.people_part_preview, None);
+        assert!(!h.app.renderer.tints.drawn(crate::render::Slot::Main, id, main_key), "clearing command removes preview tint");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -233,6 +233,15 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // request renders: the loupe at display resolution (drafts during drags)
     let interacting = app.session.interaction.is_some();
     let overlay = view_overlay(app, d, ui.ctx().cumulative_frame_nr());
+    if tint_outside_render(app) && !app.ui.fullscreen && app.ui.right == RightPanel::Masking {
+        match super::person_parts_menu::preview_plane(app, id, d, &frame, app.renderer.tints.preview_signature(id)) {
+            Some((sig, Some((w, h, alpha)))) => app.renderer.tints.set_preview(id, sig, w, h, alpha),
+            Some((_, None)) => {}
+            None => app.renderer.tints.clear_preview(),
+        }
+    } else {
+        app.renderer.tints.clear_preview();
+    }
     let tint = mask_tint(app, d, ui.ctx().cumulative_frame_nr(), overlay);
     // (the zoom window's grey for Color Overlay on B&W is made from its pixels)
     app.renderer.tints.keep_region = tint.sel.is_some_and(|s| s.view == lightcraft_pipeline::MaskView::ColorOnBw);
@@ -1555,8 +1564,10 @@ pub(crate) fn mask_tint(app: &LightcraftApp, d: &DevelopSettings, frame: u64, re
     use crate::mask_tint::{Pick, TintSel};
     use lightcraft_pipeline::{MaskView, Overlay};
     let none = MaskTintAsk { open: false, sel: None };
+    let preview_sig =
+        app.ui.people_part_preview.filter(|p| app.session.active() == Some(p.photo)).and_then(|p| app.renderer.tints.preview_signature(p.photo));
     // (a selected mask that is hidden still shows its overlay: any mask with something in it opens the tint)
-    let any = d.masks.iter().any(|m| !m.components.is_empty());
+    let any = preview_sig.is_some() || d.masks.iter().any(|m| !m.components.is_empty());
     if !tint_outside_render(app) || app.ui.fullscreen || app.ui.right != RightPanel::Masking || !any {
         return none;
     }
@@ -1566,10 +1577,12 @@ pub(crate) fn mask_tint(app: &LightcraftApp, d: &DevelopSettings, frame: u64, re
     }
     let (view, color) = (MaskView::parse(&app.ui.mask_overlay_mode).unwrap_or_default(), display_color(app, app.ui.mask_overlay_color));
     let opacity = app.ui.mask_overlay_opacity.clamp(0.0, 100.0).round() as u8;
-    // the same rule as `view_overlay`: a slider at work shows the effect, the all-masks overlay first, then the
-    // mask `overlay_mask` picks (O, the pointer on its pin or rows, or a mask without settings)
+    // the same rule as `view_overlay`: a slider at work shows the effect, a live person-part preview first, then
+    // the all-masks overlay, then the mask `overlay_mask` picks (O, the pointer on its pin or rows)
     let pick = if adjusting(app) {
         None
+    } else if let Some(sig) = preview_sig {
+        Some(Pick::Preview(sig))
     } else if app.ui.mask_overlay_all && all_masks_showable(d, app.session.segmenter.busy()) {
         Some(Pick::All)
     } else {
@@ -1589,6 +1602,7 @@ pub(crate) fn shown_overlay(app: &LightcraftApp, d: &DevelopSettings, frame: u64
         Some(sel) if rendered == Overlay::None => match sel.pick {
             Pick::One(id) => Overlay::Mask { id: id.min(u32::from(u16::MAX)) as u16, view: sel.view, color: sel.color, opacity: sel.opacity },
             Pick::All => Overlay::AllMasks { view: sel.view, color: sel.color, opacity: sel.opacity },
+            Pick::Preview(_) => rendered,
         },
         _ => rendered,
     }

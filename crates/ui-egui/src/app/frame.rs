@@ -501,6 +501,8 @@ impl LightcraftApp {
         panels::book::preview::sync(self);
         // (and the mask pin or component row under the pointer: the overlay shows that mask)
         self.ui.mask_hover_prev = self.ui.mask_hover.take();
+        // (and any person-part menu row hovered or keyboard-focused: live overlay preview)
+        self.ui.part_hover_prev = self.ui.part_hover.take();
         self.end_drags(&ctx);
         if self.ui.fullscreen {
             // full-screen preview: the photo alone on black
@@ -535,6 +537,7 @@ impl LightcraftApp {
                 panels::notices::restore_prompt_pointer(self, &ctx);
             }
             self.repaint_on_mask_hover_change(&ctx);
+            self.sync_people_part_preview(&ctx);
             (self.next_widgets, self.next_widget_hits) = widgets::take_registries(&ctx);
             self.end_frame(&ctx, t0);
             return;
@@ -594,6 +597,7 @@ impl LightcraftApp {
             panels::notices::restore_prompt_pointer(self, &ctx);
         }
         self.repaint_on_mask_hover_change(&ctx);
+        self.sync_people_part_preview(&ctx);
         (self.next_widgets, self.next_widget_hits) = widgets::take_registries(&ctx);
         self.text_focus = ctx.egui_wants_keyboard_input();
         self.end_frame(&ctx, t0);
@@ -604,6 +608,28 @@ impl LightcraftApp {
     /// the new one at once rather than at the next input (CodeRabbit on #2920).
     pub(crate) fn repaint_on_mask_hover_change(&self, ctx: &egui::Context) {
         if self.ui.mask_hover != self.ui.mask_hover_prev {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Sync the live person-part preview through the registered `selectPeople.preview` command whenever
+    /// menu hover/focus changes, and drop stale previews when leaving the photo or Masking panel.
+    fn sync_people_part_preview(&mut self, ctx: &egui::Context) {
+        if self.ui.part_hover != self.ui.part_hover_prev {
+            let params = match self.ui.part_hover {
+                Some(p) => serde_json::json!({
+                    "part": p.part.id(),
+                    "person": p.person.map_or(serde_json::json!("all"), |k| serde_json::json!(k)),
+                }),
+                None => serde_json::json!({}),
+            };
+            let _ = self.run("selectPeople.preview", params);
+            ctx.request_repaint();
+        }
+        if let Some(p) = self.ui.people_part_preview
+            && (self.session.active() != Some(p.photo) || self.ui.right != state::RightPanel::Masking)
+        {
+            let _ = self.run("selectPeople.preview", serde_json::json!({}));
             ctx.request_repaint();
         }
     }

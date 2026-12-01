@@ -31,6 +31,8 @@ pub enum Pick {
     One(u32),
     /// Every visible mask at once.
     All,
+    /// A live preview plane supplied directly (not a mask in `DevelopSettings`), keyed by its signature.
+    Preview(u64),
 }
 
 /// What to draw: the mask, how, in which colour, at which opacity (0..100).
@@ -49,6 +51,13 @@ struct Held {
     pick: Pick,
     /// The key of the photo render the planes were last found to be the right ones for.
     for_key: u64,
+}
+
+/// A live preview plane supplied directly for [`Pick::Preview`] (kept beside `held` so real masks stay cached).
+struct PreviewHeld {
+    photo: PhotoId,
+    signature: u64,
+    planes: MaskPlanes,
 }
 
 /// The last ask made for a slot (not made twice).
@@ -85,6 +94,7 @@ pub struct MaskTints {
     held: HashMap<Slot, Held>,
     asked: HashMap<Slot, Asked>,
     built: HashMap<Slot, Built>,
+    preview: Option<PreviewHeld>,
     sel: Option<TintSel>,
     /// The view shown makes its grey from the photo's pixels (Color Overlay on B&W): the zoom window keeps its pixels, and a draft is
     /// not left on the GPU.
@@ -103,7 +113,7 @@ impl MaskTints {
     /// The ask to make beside the photo render `base` (of `photo`) in `slot`, if it is not made already: the planes of `pick`,
     /// and the signature of the ones held, which need not come again.
     pub fn ask(&mut self, slot: Slot, photo: PhotoId, base: u64, pick: Pick) -> Option<PlanesAsk> {
-        if !tinted(slot) {
+        if !tinted(slot) || matches!(pick, Pick::Preview(_)) {
             return None;
         }
         let held = self.held.get(&slot).filter(|h| h.photo == photo && h.pick == pick);
@@ -115,9 +125,33 @@ impl MaskTints {
             want: match pick {
                 Pick::One(id) => MaskWant::One(id),
                 Pick::All => MaskWant::All,
+                Pick::Preview(_) => return None,
             },
             known: held.map(|h| h.planes.signature),
         })
+    }
+
+    /// Supply a live preview alpha plane (`width × height`, 0..255) for `photo` under `signature`
+    /// (drawn through the same overlay renderer without creating a mask or running a render).
+    pub fn set_preview(&mut self, photo: PhotoId, signature: u64, width: usize, height: usize, alpha: Vec<u8>) {
+        self.preview =
+            Some(PreviewHeld { photo, signature, planes: MaskPlanes { signature, unchanged: false, width, height, planes: vec![(0, alpha)] } });
+    }
+
+    /// Drop any live preview plane.
+    pub fn clear_preview(&mut self) {
+        self.preview = None;
+    }
+
+    /// Signature of the live preview plane held for `photo`, if any.
+    pub fn preview_signature(&self, photo: PhotoId) -> Option<u64> {
+        self.preview.as_ref().filter(|p| p.photo == photo).map(|p| p.signature)
+    }
+
+    /// The live preview planes held now.
+    #[cfg(test)]
+    pub(crate) fn preview_planes(&self) -> Option<&MaskPlanes> {
+        self.preview.as_ref().map(|p| &p.planes)
     }
 
     /// The ask was made as job `job`.
@@ -149,6 +183,9 @@ impl MaskTints {
         self.held.remove(&slot);
         self.asked.remove(&slot);
         self.built.remove(&slot);
+        if slot == Slot::Main {
+            self.preview = None;
+        }
     }
 
     /// Let go of everything (the loupe shows no masks).
@@ -156,6 +193,7 @@ impl MaskTints {
         self.held.clear();
         self.asked.clear();
         self.built.clear();
+        self.preview = None;
         self.sel = None;
         self.keep_region = false;
     }
@@ -174,48 +212,64 @@ impl MaskTints {
     /// Memory held (bytes): the planes and the tint textures.
     pub fn bytes(&self) -> usize {
         let planes: usize = self.held.values().map(|h| h.planes.bytes()).sum();
+        let preview = self.preview.as_ref().map_or(0, |p| p.planes.bytes());
         let tints: usize = self.built.values().map(|b| b.tint.byte_size() + b.grey.as_ref().map_or(0, TextureHandle::byte_size)).sum();
-        planes + tints
+        planes + preview + tints
+    }
+
+    /// Make or reuse the tint texture for `slot` from `planes`.
+    fn build_slot(&mut self, ctx: &egui::Context, slot: Slot, tex: &Tex, planes: &MaskPlanes, sel: TintSel) {
+        let signature = planes.signature;
+        let fresh = |b: &Built| b.signature == signature && b.pick == sel.pick && b.view == sel.view && b.color == sel.color;
+        if self.built.get(&slot).is_some_and(fresh) {
+            // (the grey under Color Overlay on B&W, once the photo's pixels are there)
+            if sel.view == MaskView::ColorOnBw
+                && let Some(b) = self.built.get_mut(&slot).filter(|b| b.grey.is_none())
+            {
+                b.grey = tex.pixels.as_ref().map(|p| ctx.load_texture(format!("{slot:?} grey"), grey_of(p), TextureOptions::LINEAR));
+            }
+            return;
+        }
+        let Some(image) = tint_image(planes, sel) else {
+            self.built.remove(&slot);
+            return;
+        };
+        // the tint made before goes into the same texture (issue #436): a new texture each time left the old one to be
+        // freed after the next frame shown, and while the window shows none (covered, hidden) every old tint stayed in GPU
+        // memory
+        let (old_tint, old_grey) = self.built.remove(&slot).map_or((None, None), |b| (Some(b.tint), b.grey));
+        let tint = reuse(ctx, old_tint, format!("{slot:?} tint"), image);
+        let grey = (sel.view == MaskView::ColorOnBw)
+            .then(|| tex.pixels.as_ref().map(|p| reuse(ctx, old_grey, format!("{slot:?} grey"), grey_of(p))))
+            .flatten();
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+        self.built.insert(slot, Built { signature, pick: sel.pick, view: sel.view, color: sel.color, tint, grey });
     }
 
     /// What the frame draws (`None`: hidden). Makes the tint textures it needs that aren't made yet.
     pub fn show(&mut self, ctx: &egui::Context, textures: &HashMap<Slot, Tex>, sel: Option<TintSel>) {
         self.sel = sel;
         let Some(sel) = sel else { return };
+        if let Pick::Preview(sig) = sel.pick {
+            let Some(tex) = textures.get(&Slot::Main) else { return };
+            let Some(preview) = self.preview.take() else { return };
+            if preview.photo == tex.photo && preview.signature == sig {
+                self.build_slot(ctx, Slot::Main, tex, &preview.planes, sel);
+            }
+            self.preview = Some(preview);
+            return;
+        }
         for slot in [Slot::Main, Slot::Region] {
             let (Some(tex), Some(held)) = (textures.get(&slot), self.held.get(&slot)) else { continue };
             // (planes of another mask than the one selected now wait for their replacement)
             if held.photo != tex.photo || held.pick != sel.pick {
                 continue;
             }
-            let signature = held.planes.signature;
-            let fresh = |b: &Built| b.signature == signature && b.pick == sel.pick && b.view == sel.view && b.color == sel.color;
-            if self.built.get(&slot).is_some_and(fresh) {
-                // (the grey under Color Overlay on B&W, once the photo's pixels are there)
-                if sel.view == MaskView::ColorOnBw
-                    && let Some(b) = self.built.get_mut(&slot).filter(|b| b.grey.is_none())
-                {
-                    b.grey = tex.pixels.as_ref().map(|p| ctx.load_texture(format!("{slot:?} grey"), grey_of(p), TextureOptions::LINEAR));
-                }
-                continue;
-            }
-            let Some(image) = tint_image(&held.planes, sel) else {
-                self.built.remove(&slot);
-                continue;
-            };
-            // the tint made before goes into the same texture (issue #436): a new texture each time left the old one to be
-            // freed after the next frame shown, and while the window shows none (covered, hidden) every old tint stayed in GPU
-            // memory
-            let (old_tint, old_grey) = self.built.remove(&slot).map_or((None, None), |b| (Some(b.tint), b.grey));
-            let tint = reuse(ctx, old_tint, format!("{slot:?} tint"), image);
-            let grey = (sel.view == MaskView::ColorOnBw)
-                .then(|| tex.pixels.as_ref().map(|p| reuse(ctx, old_grey, format!("{slot:?} grey"), grey_of(p))))
-                .flatten();
-            #[cfg(test)]
-            {
-                self.builds += 1;
-            }
-            self.built.insert(slot, Built { signature, pick: sel.pick, view: sel.view, color: sel.color, tint, grey });
+            let planes = held.planes.clone();
+            self.build_slot(ctx, slot, tex, &planes, sel);
         }
     }
 
@@ -228,7 +282,16 @@ impl MaskTints {
     /// Whether `slot`'s texture (the render `key`, of `photo`) has its tint drawn by [`Self::paint`]. The whole frame takes the
     /// planes it has (a late answer leaves the last tint up); a window only its own (it is cut from where it is).
     pub fn drawn(&self, slot: Slot, photo: PhotoId, key: u64) -> bool {
-        let (Some(sel), Some(held), Some(b)) = (self.sel, self.held.get(&slot), self.built.get(&slot)) else { return false };
+        let (Some(sel), Some(b)) = (self.sel, self.built.get(&slot)) else { return false };
+        if let Pick::Preview(sig) = sel.pick {
+            return slot == Slot::Main
+                && self.preview.as_ref().is_some_and(|p| p.photo == photo && p.signature == sig)
+                && b.signature == sig
+                && b.pick == sel.pick
+                && b.view == sel.view
+                && b.color == sel.color;
+        }
+        let Some(held) = self.held.get(&slot) else { return false };
         held.photo == photo
             && b.signature == held.planes.signature
             && b.pick == sel.pick
@@ -281,6 +344,7 @@ fn tint_image(planes: &MaskPlanes, sel: TintSel) -> Option<ColorImage> {
     let alpha: std::borrow::Cow<'_, [u8]> = match sel.pick {
         Pick::One(id) => planes.plane(id)?.into(),
         Pick::All => planes.union().into(),
+        Pick::Preview(_) => planes.plane(0)?.into(),
     };
     if alpha.len() != planes.width.checked_mul(planes.height)? || alpha.is_empty() {
         return None;

@@ -103,6 +103,9 @@ fn switch_library(app: &mut LightcraftApp, path: &str) -> Result<Value, String> 
     // (the hovered mask is keyed by photo ID too)
     app.ui.mask_hover = None;
     app.ui.mask_hover_prev = None;
+    app.ui.people_part_preview = None;
+    app.ui.part_hover = None;
+    app.ui.part_hover_prev = None;
     // a keyword picked in the Keyword List belongs to the library being left
     app.ui.keyword_list_selected = None;
     if app.ui.view == crate::state::ViewMode::Reference {
