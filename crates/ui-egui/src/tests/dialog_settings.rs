@@ -240,12 +240,17 @@ fn library_default_stays_on_the_line_of_the_smart_previews_folder_whatever_its_l
         let mut session = lightcraft_engine::Session::new().with_fs();
         session.open_library(&dir, true).unwrap();
         let mut h = headless(session, [1600.0, 1000.0]);
-        // When Performance is scrolled to the foot of its page
+        // When Performance is scrolled until the smart previews folder is in view (rows below it vary)
         show(&mut h, "performance");
         let window = rect(&h, "dialog:window");
         h.request("ui.move", json!({"x": window.center().x, "y": window.center().y}), T);
-        for _ in 0..6 {
-            h.request("ui.scroll", json!({"dy": -400.0}), T);
+        for _ in 0..60 {
+            h.settle(T);
+            let room = rect(&h, "settings:pageRoom");
+            if room.contains_rect(rect(&h, "text:settingsSmartFolder")) {
+                break;
+            }
+            h.request("ui.scroll", json!({"dy": -60.0}), T);
             h.step();
         }
         h.settle(T);
