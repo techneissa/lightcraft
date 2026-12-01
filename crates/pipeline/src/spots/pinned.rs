@@ -302,8 +302,10 @@ mod tests {
         for p in [Process::V8, Process::V10, Process::V13] {
             assert_eq!(HealMethod::of(&on(p)), HealMethod::Averaged, "{p:?}");
         }
-        assert_eq!(HealMethod::of(&on(Process::V14)), HealMethod::Pinned);
-        assert_eq!(Process::LATEST, Process::V14);
+        // (V15 and V16 are the fork's, on top of V14: `Process::LATEST` is V16 in the fork)
+        for p in [Process::V14, Process::V15, Process::V16] {
+            assert_eq!(HealMethod::of(&on(p)), HealMethod::Pinned, "{p:?}");
+        }
         assert_eq!(HealMethod::of(&DevelopSettings::default()), HealMethod::Pinned, "new photos get the latest process");
     }
 

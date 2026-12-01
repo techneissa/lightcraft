@@ -164,7 +164,8 @@ fn the_render_key_of_camera_matching_ignores_the_users_folder() {
     put(&dir, "ILCE-7M4.json", &for_model("ILCE-7M4", None));
     assert_eq!(bundled_key(), before, "adding local profiles does not move the key");
     assert_eq!(before, formula());
-    assert_eq!(cache_key(), before);
+    // (the official key also holds the lens database's identity: the profiles' part is still `before`)
+    assert_eq!(cache_key(), cache_key_with_lens(before, crate::lens_profiles::cache_key()));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

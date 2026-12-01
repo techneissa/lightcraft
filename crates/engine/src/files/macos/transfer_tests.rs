@@ -44,11 +44,13 @@ fn arw_tiles(model: &str) -> Vec<u8> {
     TiffWriter::new(ByteOrder::Little, false).write(&[ifd0]).unwrap()
 }
 
-/// A denoise product of `bytes` that is its plain develop (a "denoised" picture equal to the plain one).
+/// A denoise product of `bytes` that is its plain develop (a "denoised" picture equal to the plain one): demosaiced
+/// white balanced as shot, as the loader develops the plain picture (issue #1328).
 fn product_of(bytes: &[u8], name: &str) -> (DenoiseSpec, std::path::PathBuf) {
     let dir = crate::tests_xmp::temp_dir(name);
-    let raw = lightcraft_raw::decode(bytes).unwrap();
-    let camera = raw.develop(lightcraft_raw::Method::Ahd).unwrap();
+    let mut raw = lightcraft_raw::decode(bytes).unwrap();
+    let (_, t, _) = crate::camera_preview::starting_colour(&mut raw, bytes, None, None, CameraColour::Auto);
+    let (camera, _) = raw.take_develop_balanced_masked(lightcraft_raw::Method::Ahd, t.wb, crate::files::HIGHLIGHT_CLIP).unwrap();
     let path = dir.join("plain.lcdn");
     lightcraft_denoise::product::write(&path, &camera, "k").unwrap();
     (DenoiseSpec { product: path, key: "k".into(), make: None }, dir)

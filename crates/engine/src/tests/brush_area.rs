@@ -26,6 +26,13 @@ fn ring(n: usize, turn: f64) -> Vec<[f64; 2]> {
     ring_at(0.5, 0.5, 0.2, n, turn)
 }
 
+/// The points `spot.add` stores for `pts` brushed as a plain stroke (lasso off): thinned to the brush spacing.
+fn as_stroke(pts: &[[f64; 2]], size: f64) -> Vec<Point> {
+    let mut s = Session::with_demo();
+    s.execute("spot.add", &json!({"mode": "remove", "points": pts, "size": size, "lasso": false})).unwrap();
+    spots(&s)[0].points.clone()
+}
+
 // Given a stroke that comes back to its start, the spot is one shape (a lasso) with no source, one undo step
 #[test]
 fn a_closed_stroke_is_a_lasso() {
@@ -74,9 +81,10 @@ fn other_strokes_stay_strokes() {
 #[test]
 fn a_small_loop_stays_a_stroke() {
     let mut s = Session::with_demo();
-    s.execute("spot.add", &json!({"mode": "remove", "points": ring_at(0.4, 0.4, 0.03, 40, 6.15), "size": 0.02})).unwrap();
+    let pts = ring_at(0.4, 0.4, 0.03, 40, 6.15);
+    s.execute("spot.add", &json!({"mode": "remove", "points": pts, "size": 0.02})).unwrap();
     let all = spots(&s);
-    assert!(all[0].area.is_none() && all[0].points.len() == 40);
+    assert!(all[0].area.is_none() && all[0].points == as_stroke(&pts, 0.02), "the stroke it is with the lasso off");
     assert!(all[0].source_offset.is_some(), "a Classic Remove stroke copies from a source");
 }
 
@@ -115,7 +123,8 @@ fn make_stroke_gives_back_the_stroke() {
     s.execute("spot.makeStroke", &json!({"index": 0})).unwrap();
     assert_eq!(s.commits(), commits + 1, "one undo step");
     let sp = &spots(&s)[0];
-    let want: Vec<Point> = pts.iter().map(|p| Point::new(p[0], p[1])).collect();
+    // (the stroke as `spot.add` stores one: thinned to the brush spacing)
+    let want: Vec<Point> = as_stroke(&pts, 0.03);
     assert!(sp.area.is_none());
     assert_eq!((&sp.points, sp.size, sp.feather, sp.opacity, sp.mode), (&want, 0.03, 70.0, 80.0, SpotMode::Remove), "lossless");
     assert!(sp.source_offset.is_some(), "a Classic Remove stroke picks its source again");
