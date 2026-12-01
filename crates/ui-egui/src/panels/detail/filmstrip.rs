@@ -218,13 +218,14 @@ pub(crate) fn film_spoken(file_name: &str, failed: bool) -> String {
     }
 }
 
-/// Rating, flag and edited badges in the cell's `bar` (Settings → Interface). The shade behind them spans the whole
-/// cell (`cell`) so they read on a light photo; the badges keep the bar's place, inside the photo's margins.
+/// Rating, flag, colour label and edited badges in the cell's `bar` (Settings → Interface). The shade behind them spans
+/// the whole cell (`cell`) so they read on a light photo; the badges keep the bar's place, inside the photo's margins.
+/// The label is a dot, as in the grid's marks row (`thumb::marks_row`).
 fn film_badges(p: &egui::Painter, t: &Tokens, bar: Rect, cell: Rect, ph: &lightcraft_catalog::Photo) {
     use crate::icons::{Icon, paint};
     use lightcraft_catalog::Flag;
     let edited = ph.is_edited();
-    if ph.rating == 0 && ph.flag == Flag::None && !edited {
+    if ph.rating == 0 && ph.flag == Flag::None && ph.label.is_none() && !edited {
         return;
     }
     // (a point short of each edge, so neighbouring cells' shades don't run together)
@@ -238,7 +239,12 @@ fn film_badges(p: &egui::Painter, t: &Tokens, bar: Rect, cell: Rect, ph: &lightc
         Flag::Reject => paint(p, Rect::from_min_size(pos2(x, y - 5.0), vec2(10.0, 10.0)), Icon::FlagReject, t.reject),
         Flag::None => {}
     }
+    let mut right = bar.right() - 3.0;
     if edited {
-        paint(p, Rect::from_min_size(pos2(bar.right() - 13.0, y - 5.0), vec2(10.0, 10.0)), Icon::Sliders, t.text_label);
+        paint(p, Rect::from_min_size(pos2(right - 10.0, y - 5.0), vec2(10.0, 10.0)), Icon::Sliders, t.text_label);
+        right -= 13.0;
+    }
+    if let Some(l) = ph.label {
+        p.circle(pos2(right - 5.0, y), 4.0, crate::theme::label_color(l), egui::Stroke::new(1.0, Color32::from_black_alpha(120)));
     }
 }
