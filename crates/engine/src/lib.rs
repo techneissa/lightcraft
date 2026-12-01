@@ -1179,7 +1179,15 @@ impl Session {
             }
             op => Op::Batch { ops: std::iter::once(op).chain(std::mem::take(&mut e.retry_inverse)).collect() },
         };
-        Some(UndoEntry { label: e.label.clone(), op, folder: None, retry_inverse: Vec::new(), retry_sidecars: Vec::new(), answered_offer: None, book: None })
+        Some(UndoEntry {
+            label: e.label.clone(),
+            op,
+            folder: None,
+            retry_inverse: Vec::new(),
+            retry_sidecars: Vec::new(),
+            answered_offer: None,
+            book: None,
+        })
     }
 
     pub fn redo_step(&mut self) -> Result<String> {

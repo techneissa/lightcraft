@@ -1,9 +1,9 @@
 //! Issue #102: catalog format versions. Older formats load and are upgraded; a newer format is
 //! refused with a clear error and left untouched (never read in part, truncated or set aside).
 
+use crate::fork_format::BEFORE_UPGRADE;
 use crate::journal::{LOG, SNAPSHOT, VERSION, encode_record};
 use crate::*;
-use crate::fork_format::BEFORE_UPGRADE;
 
 fn photo(c: &mut Catalog) -> Op {
     let id = c.alloc_photo_id();

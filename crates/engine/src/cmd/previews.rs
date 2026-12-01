@@ -1409,7 +1409,9 @@ mod smart_provenance_tests {
         let source = session.media.source_ref(&photo, SourceLevel::Preview);
         assert!(matches!(&source, SourceRef::File { fallback: Some(p), .. } if p == &legacy));
         assert!(source.load_source().unwrap().from_proxy, "the renderer can still use the offline fallback");
-        let counts = smart_run(&dir, false, false, vec![(photo.id, shard.clone(), Some(source), Ages::of(&photo), crate::smart::LocalWant::No)], None).unwrap();
+        let counts =
+            smart_run(&dir, false, false, vec![(photo.id, shard.clone(), Some(source), Ages::of(&photo), crate::smart::LocalWant::No)], None)
+                .unwrap();
         assert_eq!((counts.built, counts.repaired, counts.refreshed, counts.stale_kept, counts.failed.len()), (0, 0, 0, 0, 1));
         assert_eq!(std::fs::read(&shard).unwrap(), b"broken", "a failed repair leaves its destination untouched");
         assert_eq!(std::fs::read(&legacy).unwrap(), old);
@@ -1417,7 +1419,9 @@ mod smart_provenance_tests {
 
         session.media.file_loader = Some(Arc::new(move |_, _, _, _| Ok((image.clone(), Default::default()))));
         let source = session.media.source_ref(&photo, SourceLevel::Preview);
-        let counts = smart_run(&dir, false, false, vec![(photo.id, shard.clone(), Some(source), Ages::of(&photo), crate::smart::LocalWant::No)], None).unwrap();
+        let counts =
+            smart_run(&dir, false, false, vec![(photo.id, shard.clone(), Some(source), Ages::of(&photo), crate::smart::LocalWant::No)], None)
+                .unwrap();
         assert_eq!((counts.built, counts.repaired, counts.refreshed, counts.failed.len()), (1, 1, 0, 0));
         assert!(crate::smart::is_valid(&shard));
         assert!(!crate::smart::is_stale_for(&shard, true));
@@ -1444,14 +1448,26 @@ mod smart_provenance_tests {
         ];
         for (i, source) in sources.into_iter().enumerate() {
             let target = dir.join(format!("missing-{i}.lcsp"));
-            let counts =
-                smart_run(&dir, false, false, vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)], None).unwrap();
+            let counts = smart_run(
+                &dir,
+                false,
+                false,
+                vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)],
+                None,
+            )
+            .unwrap();
             assert_eq!((counts.built, counts.repaired, counts.failed.len()), (0, 0, 1));
             assert!(!target.exists());
         }
         let source = SourceRef::Smart { path: legacy.clone() };
-        let counts =
-            smart_run(&dir, false, false, vec![(PhotoId(1), legacy.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)], None).unwrap();
+        let counts = smart_run(
+            &dir,
+            false,
+            false,
+            vec![(PhotoId(1), legacy.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)],
+            None,
+        )
+        .unwrap();
         assert_eq!((counts.built, counts.repaired, counts.failed.len()), (1, 0, 0));
         assert_eq!(std::fs::read(&legacy).unwrap(), bytes);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1626,8 +1642,14 @@ mod smart_provenance_tests {
                 }));
                 let origin = Source::File { path: dir.join("original.arw").to_string_lossy().into_owned() };
                 let source = session.media.origin_ref(&origin, SourceLevel::Preview.max_edge());
-                let counts =
-                    smart_run(&dir, false, false, vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)], None).unwrap();
+                let counts = smart_run(
+                    &dir,
+                    false,
+                    false,
+                    vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)],
+                    None,
+                )
+                .unwrap();
                 assert_ne!(crate::lens_profiles::cache_key(), before);
                 if let Some(bytes) = &existing {
                     assert_eq!(std::fs::read(&target).unwrap(), *bytes, "a reload never replaces the previous destination");
@@ -1646,7 +1668,10 @@ mod smart_provenance_tests {
                 crate::lens_profiles::reload();
                 std::fs::write(&target, &old).unwrap();
                 let source = session.media.origin_ref(&origin, SourceLevel::Preview.max_edge());
-                super::refresh_stale(&dir, vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)]);
+                super::refresh_stale(
+                    &dir,
+                    vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)],
+                );
                 assert_eq!(std::fs::read(&target).unwrap(), old);
                 assert!(!crate::smart::look_checked(&dir));
 
@@ -1654,7 +1679,10 @@ mod smart_provenance_tests {
                 let pixels = image.clone();
                 session.media.file_loader = Some(Arc::new(move |_, _, _, _| Ok((pixels.clone(), Default::default()))));
                 let source = session.media.origin_ref(&origin, SourceLevel::Preview.max_edge());
-                super::refresh_stale(&dir, vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)]);
+                super::refresh_stale(
+                    &dir,
+                    vec![(PhotoId(1), target.clone(), Some(source), Ages { look: true, source: true }, crate::smart::LocalWant::No)],
+                );
                 assert!(!crate::smart::is_stale_for(&target, true));
                 assert!(crate::smart::look_checked(&dir));
                 // Reset the marker before the next race attempt.
@@ -1685,7 +1713,10 @@ mod smart_provenance_tests {
         let ages = Ages { look: true, source: true };
         super::refresh_stale(
             &dir,
-            vec![(PhotoId(1), first.clone(), Some(first_source), ages, crate::smart::LocalWant::No), (PhotoId(2), second.clone(), Some(second_source.clone()), ages, crate::smart::LocalWant::No)],
+            vec![
+                (PhotoId(1), first.clone(), Some(first_source), ages, crate::smart::LocalWant::No),
+                (PhotoId(2), second.clone(), Some(second_source.clone()), ages, crate::smart::LocalWant::No),
+            ],
         );
         assert_eq!(std::fs::read(&first).unwrap(), older, "a reload during decode preserves the first proxy");
         assert_ne!(crate::lens_profiles::cache_key(), key_a);

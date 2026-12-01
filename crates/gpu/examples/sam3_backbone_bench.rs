@@ -100,7 +100,12 @@ fn main() -> Result<(), String> {
         let t = Instant::now();
         let enc = model.encode_pixels(&px).map_err(|e| e.to_string())?;
         println!("CPU (candle):     {:7.1} ms", t.elapsed().as_secs_f64() * 1e3);
-        let want = enc.backbone().ok_or_else(|| "no candle backbone".to_string())?.flatten_all().and_then(|t| t.to_vec1::<f32>()).map_err(|e| e.to_string())?;
+        let want = enc
+            .backbone()
+            .ok_or_else(|| "no candle backbone".to_string())?
+            .flatten_all()
+            .and_then(|t| t.to_vec1::<f32>())
+            .map_err(|e| e.to_string())?;
         let scale = want.iter().fold(0f32, |m, v| m.max(v.abs()));
         let (mut max, mut sum) = (0f32, 0f64);
         for (a, b) in out.iter().zip(&want) {
