@@ -31,6 +31,7 @@ mod capture_time;
 mod carried_right_click;
 mod carried_text_field_menu;
 mod clip_preview;
+mod color_swap_rename;
 mod compare;
 mod copy_paste_dialogs;
 mod crop_rotate;
