@@ -362,12 +362,12 @@ fn a_wall_a_little_behind_a_subject_is_in_its_shadow_from_a_light_at_or_in_front
 #[test]
 fn a_surface_just_behind_a_subject_changes_smoothly_with_its_depth() {
     // a subject 0.2 of the photo tall (so taken to be about 0.15 of its depth deep, fading out to 0.23) with a surface right of it,
-    // the light in front of it and to the left: as the surface goes from 1.13 to 1.33 times the subject's depth, past the subject's
-    // back, its light must not step by more than 0.1 per 0.01 of depth (round 3's surface stepped at 1.08 times). (From 1.13: the
-    // field itself smooths a step under 11.6 % of depth between neighbours away, and changes at once there.)
-    let lit: Vec<f32> = (0..=20)
+    // the light in front of it and to the left: as the surface goes from the subject's depth to 1.33 times it, past the field's own
+    // smoothing of small steps (issue #325: that switched off at one step, and the shadow jumped) and past the subject's back, its
+    // light must not step by more than 0.1 per 0.01 of depth (round 3's surface stepped at 1.08 times)
+    let lit: Vec<f32> = (0..=33)
         .map(|i| {
-            let f = subject_beside_a_surface(1.13 + 0.01 * i as f32);
+            let f = subject_beside_a_surface(1.0 + 0.01 * i as f32);
             wall_light(&f, 0.3, 0.8, (0.57, 0.63))
         })
         .collect();

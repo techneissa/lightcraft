@@ -14,7 +14,9 @@
 //!   point. A band is what stands above or below the lines round it, so an evenly lit sky shows none: the lines above and
 //!   below their neighbours are faint lighter and darker bands over the open sky. Each plane is given in units of its own
 //!   brightest few, so a strength means the same on every photo.
-//! - **The sun's place**, unless placed: the brightest small spot of the sky that stands out most from round it.
+//! - **The sun's place**, unless placed: where the light's own direction shows it, for a sun ahead of the camera
+//!   ([`Field::sun_ahead`]); else the brightest small spot of the sky that stands out most from round it, when that looks like
+//!   a sun; else the brightest open part of the sky, and the panel asks for the sun to be placed.
 //!
 //! The planes are on the shadows' reduced field ([`Field::reduced`]) and brought to the field's size by depth only, so a
 //! band stops at a tree's outline against the sky but passes a cloud's edge smoothly. All of it is drawn from numbers here;
@@ -22,7 +24,8 @@
 
 use rayon::prelude::*;
 
-use crate::field::Field;
+use crate::field::{Field, LENS};
+use crate::kinds::Sun;
 use crate::light::Lobe;
 use crate::occluder::Reduced;
 
@@ -52,14 +55,20 @@ const AIR_FROM: f32 = 0.45;
 /// filled one over a thin rim.
 const PEAK: f32 = 2.0;
 const ROUND: f32 = 1.5;
-/// How much cloud round a spot counts against it as the sun's place (stops of brightness per unit of cloud thickness), and
-/// when the pick is sure: ahead of the runner-up by this score and with less cloud round it than this.
+/// How much cloud round a spot counts against it as the sun's place (stops of brightness per unit of cloud thickness).
 const CLOUDY: f32 = 3.0;
 /// How much a bright neighbourhood counts for a spot: the sun sits in a broad glow (often clipped flat, so it barely stands
 /// out from round it), a sunlit cloud's edge in a dimmer sky.
 const WIDE: f32 = 1.0;
-const SURE_MARGIN: f32 = 0.5;
-const SURE_CLOUD: f32 = 0.3;
+/// When a spot is taken for a sun to be seen (not by the cloud round it: a sunset's sun sits among clouds): this many stops
+/// over the sky's median, its neighbourhood this many (a sun glows; a cloud's lit edge is thin), no more than this share of
+/// the sky within half a stop of it, and no spot far from it within this many stops of it.
+const SUN_OVER: f32 = 1.0;
+const SUN_GLOWS: f32 = 0.15;
+const SUN_SHARE: f32 = 0.12;
+const SUN_ALONE: f32 = 0.25;
+/// A sun ahead of the camera: its direction's part into the scene at least this (about 6° past square to the view).
+const AHEAD: f32 = 0.1;
 /// Two depths (log) closer than the first are one surface to the rays' upsampling; past it a sample fades over the second.
 const SAME_DEPTH: (f32, f32) = (0.05, 0.08);
 /// Softer copies of the cloud thickness (each twice the last), how wide a cloud's penumbra is per pixel of distance from
@@ -158,9 +167,9 @@ pub struct Sky {
     pub(crate) bank: Vec<f32>,
     /// Whether the photo has a sky at all.
     pub(crate) found: bool,
-    /// The brightest place of the sky, and the middle of its lowest edge (the horizon), in normalized photo coordinates.
+    /// The sun's place as the sky shows it, and the middle of its lowest edge (the horizon), in normalized photo coordinates.
     pub(crate) bright: (f32, f32),
-    /// Whether the sun's place found from the sky is a clear pick (no runner-up nearly as good, little cloud round it).
+    /// Whether that place is a sun to be seen.
     pub(crate) bright_sure: bool,
     pub(crate) horizon: (f32, f32),
     /// The colour of the sky's brightest part (luminance 1): the light the beams scatter is the sun's as the sky shows it.
@@ -317,17 +326,25 @@ impl Sky {
         }
         let mut scored: Vec<(usize, f32)> = picks.into_iter().map(|i| (i, score(i) + ROUND * fill(i))).collect();
         scored.sort_by(|a, b| b.1.total_cmp(&a.1));
-        let top = scored.first().map(|p| p.0);
-        // (unsure: a runner-up nearly as good, or cloud round the pick)
-        let margin = match (scored.first(), scored.get(1)) {
-            (Some(a), Some(b)) => a.1 - b.1,
-            _ => 0.0,
-        };
-        let bright_sure = top.is_some_and(|i| margin >= SURE_MARGIN && cloudy.get(i).copied().unwrap_or(1.0) < SURE_CLOUD);
         let at = |i: usize| (((i % w) as f32 + 0.5) / w as f32, ((i / w) as f32 + 0.5) / h as f32);
-        // (an unsure pick is kept a little inside the frame, where its handle is plain to see and to take)
-        let bright = top.map_or((0.5, 0.1), at);
-        let bright = if bright_sure { bright } else { (bright.0.clamp(0.08, 0.92), bright.1.clamp(0.06, 0.94)) };
+        let lum = |v: &[f32], i: usize| v.get(i).copied().unwrap_or(f32::MIN);
+        let typical = percentile(&mut sure.iter().map(|&i| lum(&lums, i)).collect::<Vec<_>>(), 0.5);
+        let seen = scored.first().map(|p| p.0).filter(|&i| {
+            let peak = lum(&small, i);
+            let as_bright = sure.iter().filter(|&&j| lum(&small, j) >= peak - 0.5).count();
+            let rivalled = scored
+                .iter()
+                .any(|&(j, _)| (i % w).abs_diff(j % w).max((i / w).abs_diff(j / w)) > w.max(h) / 4 && lum(&small, j) >= peak - SUN_ALONE);
+            peak - typical >= SUN_OVER && lum(&wide, i) - typical >= SUN_GLOWS && as_bright as f32 <= SUN_SHARE * sure.len() as f32 && !rivalled
+        });
+        let bright_sure = seen.is_some();
+        // (no sun to be seen: the brightest open part of the sky, broad and clear of cloud, not a small lit spot; kept a little
+        // inside the frame, where its handle is plain to see and to take)
+        let bright = seen.map(at).unwrap_or_else(|| {
+            let open = |i: usize| lum(&wide, i) - CLOUDY * cloudy.get(i).copied().unwrap_or(1.0);
+            let (x, y) = sure.iter().copied().max_by(|&a, &b| open(a).total_cmp(&open(b))).map_or((0.5, 0.1), at);
+            (x.clamp(0.08, 0.92), y.clamp(0.06, 0.94))
+        });
         // (the colour of the sky's brightest tenth, without its clipped white)
         let cut = l_hi - 1.0;
         let (sum, n_glow) = sure.iter().map(|&i| colour(i)).filter(|c| lum_of(*c) >= cut).fold(([0f32; 3], 0f32), |(a, n), c| {
@@ -501,26 +518,36 @@ impl Field {
         self.sky.get().map(|s| s.found)
     }
 
-    /// Where the rays centre when they aren't placed (normalized photo coordinates): the sky's brightest place for the sun's
-    /// beams, a little below the middle of its horizon for the point opposite the sun.
-    pub fn rays_centre(&self, rays: Rays) -> (f32, f32) {
+    /// Where a sun shining as `sun` says is on the photo (normalized photo coordinates, often above or beside the frame): for
+    /// a sun ahead of the camera, its direction set into the scene; `None` for one from the camera's side or square to the view.
+    pub fn sun_ahead(&self, sun: &Sun) -> Option<(f32, f32)> {
+        let [x, y, z] = crate::kinds::sun_vector(sun.azimuth, sun.elevation);
+        let long = self.width.max(self.height) as f32;
+        let (w, h) = (self.width.max(1) as f32, self.height.max(1) as f32);
+        (z >= AHEAD).then(|| (0.5 + x / z / LENS * long / w, 0.5 + y / z / LENS * long / h))
+    }
+
+    /// Where the rays of a light shining as `sun` says centre when they aren't placed (normalized photo coordinates): for the
+    /// sun's beams where its direction shows it ([`Field::sun_ahead`]), else the sun's place found from the sky; for the
+    /// point opposite the sun, a little below the middle of the horizon.
+    pub fn rays_centre(&self, rays: Rays, sun: &Sun) -> (f32, f32) {
         let s = self.sky();
         match rays {
-            Rays::Sun => s.bright,
+            Rays::Sun => self.sun_ahead(sun).unwrap_or(s.bright),
             Rays::Opposite => (s.horizon.0, (s.horizon.1 + 0.05).min(1.5)),
         }
     }
 
-    /// Whether the sun's place found from the sky is a clear pick, when a render has already looked (`None` before or without
-    /// a sky). The panel asks the user to drag the sun when it isn't.
+    /// Whether the sun's place found from the sky is a sun to be seen, when a render has already looked (`None` before or
+    /// without a sky). The panel asks the user to drag the sun when it isn't (and the light's direction doesn't place it).
     pub fn rays_centre_sure(&self) -> Option<bool> {
         self.sky.get().filter(|s| s.found).map(|s| s.bright_sure)
     }
 
     /// [`Field::rays_centre`] when a render has already looked at the sky (`None` before, or without a sky: not for the UI's
     /// thread to work out).
-    pub fn rays_centre_known(&self, rays: Rays) -> Option<(f32, f32)> {
-        self.sky.get().filter(|s| s.found).map(|_| self.rays_centre(rays))
+    pub fn rays_centre_known(&self, rays: Rays, sun: &Sun) -> Option<(f32, f32)> {
+        self.sky.get().filter(|s| s.found).map(|_| self.rays_centre(rays, sun))
     }
 
     /// Each reduced cell's headroom below white for `headroom` (see [`Field::opposite_rays`]): by its brightest channel, a deep

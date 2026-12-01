@@ -156,7 +156,8 @@ fn rays_centre(map: &CanvasMap, l: &LightSettings, auto: Option<(f32, f32)>) -> 
 fn auto_centre(app: &LightcraftApp, l: &LightSettings) -> Option<(f32, f32)> {
     let rays = if l.effects.sky_rays > 0.0 { lightcraft_relight::Rays::Sun } else { lightcraft_relight::Rays::Opposite };
     let made = app.session.relight_made(app.session.active()?)?;
-    made.input.field.rays_centre_known(rays)
+    let sun = lightcraft_relight::Sun { azimuth: l.kind.sun_azimuth, elevation: l.kind.sun_elevation };
+    made.input.field.rays_centre_known(rays, &sun)
 }
 
 /// The softbox's half-sizes on the screen, and its corner, turning knob and stem on it.

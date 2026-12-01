@@ -58,6 +58,7 @@ pub mod recolor;
 pub mod redeye;
 /// Fork (issue #288, `fork/relight.md`): Relight's light in the render.
 pub mod relight;
+mod relight_drawn;
 pub mod relight_sky;
 pub mod reshape_step;
 pub mod residual_look;

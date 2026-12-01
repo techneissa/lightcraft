@@ -22,6 +22,7 @@ use lightcraft_relight::{
 use rayon::prelude::*;
 
 use crate::masks::{Evaluated, MaskAlpha};
+use crate::relight_drawn::{Drawn, drawn};
 use crate::{Plan, SourceInfo};
 
 /// A photo's Relight field as renders get it: the field and a key naming it (the photo's depth and guide).
@@ -260,6 +261,7 @@ pub fn forget() {
     GLOW_LOBES.clear();
     ADDED_LOBES.clear();
     HALVED.clear();
+    crate::relight_drawn::forget();
     crate::relight_sky::forget();
 }
 
@@ -1047,8 +1049,29 @@ fn shading_in(input: &Input, scene: &Scene, ev: f64, draft: bool, keep: bool) ->
 
 /// One of the light's planes as a mask the finish stage applies, with `adjust` per unit of it.
 pub(crate) fn evaluated(id: u32, width: usize, height: usize, data: Vec<f32>, adjust: LocalAdjustments) -> Evaluated {
-    Evaluated { id, alpha: Arc::new(MaskAlpha::from_plane(Plane { width, height, data })), amount: 1.0, adjust }
+    of_alpha(id, Arc::new(MaskAlpha::from_plane(Plane { width, height, data })), adjust)
 }
+
+/// [`evaluated`] for a plane already made (one kept from the render before, [`crate::relight_drawn`]).
+pub(crate) fn of_alpha(id: u32, alpha: Arc<MaskAlpha>, adjust: LocalAdjustments) -> Evaluated {
+    Evaluated { id, alpha, amount: 1.0, adjust }
+}
+
+/// `plane` as shares of its strongest value, with that value; `None` while it holds nothing. In place: a second full-size
+/// plane per beam is 96 MB more at 24 MP (the mask keeps only the non-zero part of it, so a source's small glow stays small).
+pub(crate) fn peaked(mut plane: Vec<f32>) -> Option<(Vec<f32>, f32)> {
+    let top = plane.par_iter().copied().reduce(|| 0f32, f32::max);
+    if top <= 1e-6 || !top.is_finite() {
+        return None;
+    }
+    plane.par_iter_mut().for_each(|v| *v = (*v / top).clamp(0.0, 1.0));
+    Some((plane, top))
+}
+
+/// The sets of planes [`drawn`] keeps for one source.
+const BEAM_SET: u8 = 0;
+const FADE_SET: u8 = 1;
+const WATER_SET: u8 = 2;
 
 /// The light's planes for the render `plan` makes, as masks for the finish stage (none while Relight is off or the
 /// photo has no field yet).
@@ -1085,55 +1108,49 @@ pub fn masks(plan: &Plan<'_>) -> Vec<Evaluated> {
     if let Some(green) = p.green {
         out.push(evaluated(IDS[5], w, h, green, LocalAdjustments { tint: -100.0 * f64::from(sh.tint_down), ..LocalAdjustments::default() }));
     }
+    // (what follows stays through a drag of one light, so it is drawn once and kept, `relight_drawn`)
+    let at = |x: f64, y: f64| {
+        let q = map.apply(Point::new(x, y));
+        (q.x, q.y)
+    };
+    let frame = (plan.geo, w, h);
     // (issue #317: each light's beam, light added on top in its own colour)
     for b in &lit.beams {
-        let mut plane = lit.field.plane_at(&b.plane, w, h, &|x, y| {
-            let q = map.apply(Point::new(x, y));
-            (q.x, q.y)
-        });
-        let top = plane.par_iter().copied().reduce(|| 0f32, f32::max);
-        if top <= 1e-6 || !top.is_finite() {
-            continue;
-        }
-        // (in place: a second full-size plane per beam is 96 MB more at 24 MP; the mask keeps only the non-zero part of it, so a
-        // source's small glow stays small)
-        plane.par_iter_mut().for_each(|v| *v = (*v / top).clamp(0.0, 1.0));
-        let alpha = plane;
-        let added = b.colour.map(|c| f64::from(c * top));
+        let set = drawn((&b.plane, BEAM_SET), &lit.field, frame, || vec![peaked(lit.field.plane_at(&b.plane, w, h, &at))]);
+        let Some(Some(d)) = set.first() else { continue };
+        let added = b.colour.map(|c| f64::from(c * d.top));
         let id = if b.shafts { SHAFT_ID } else { BEAM_IDS - b.slot };
-        out.push(evaluated(id, w, h, alpha, LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }));
+        out.push(of_alpha(id, d.alpha.clone(), LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }));
     }
     // (issue #331: the photo's Distance Fade: the photo's light dimmed by the air in front of it, an exposure, and the air's own
     // glow in its colour, light added on top; so a pixel becomes `c · T + air · (1 − T)`, the beams on top of that)
     for (k, f) in lit.fades.iter().enumerate() {
-        let tau = lit.field.plane_at(&f.plane, w, h, &|x, y| {
-            let q = map.apply(Point::new(x, y));
-            (q.x, q.y)
+        let set = drawn((&f.plane, FADE_SET), &lit.field, frame, || {
+            let tau = lit.field.plane_at(&f.plane, w, h, &at);
+            let top = tau.par_iter().copied().reduce(|| 0f32, f32::max);
+            if top <= 1e-6 || !top.is_finite() {
+                return Vec::new();
+            }
+            let dim = tau.par_iter().map(|v| (v / top).clamp(0.0, 1.0)).collect();
+            let glow_top = 1.0 - (-top).exp();
+            let glow = tau.par_iter().map(|v| ((1.0 - (-v.max(0.0)).exp()) / glow_top).clamp(0.0, 1.0)).collect();
+            vec![Some((dim, top)), Some((glow, top))]
         });
-        let top = tau.par_iter().copied().reduce(|| 0f32, f32::max);
-        if top <= 1e-6 || !top.is_finite() {
-            continue;
-        }
-        let dim = tau.par_iter().map(|v| (v / top).clamp(0.0, 1.0)).collect();
-        let glow_top = 1.0 - (-top).exp();
-        let glow = tau.par_iter().map(|v| ((1.0 - (-v.max(0.0)).exp()) / glow_top).clamp(0.0, 1.0)).collect();
+        let [Some(dim), Some(glow)] = set.as_slice() else { continue };
+        let (top, glow_top) = (dim.top, 1.0 - (-dim.top).exp());
         let id = FADE_IDS - 2 * k as u32;
-        out.push(evaluated(id, w, h, dim, LocalAdjustments { exposure: -f64::from(top) / std::f64::consts::LN_2, ..LocalAdjustments::default() }));
+        let exposure = -f64::from(top) / std::f64::consts::LN_2;
+        out.push(of_alpha(id, dim.alpha.clone(), LocalAdjustments { exposure, ..LocalAdjustments::default() }));
         let added = f.colour.map(|c| f64::from(c * glow_top));
-        out.push(evaluated(id - 1, w, h, glow, LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }));
+        out.push(of_alpha(id - 1, glow.alpha.clone(), LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }));
     }
     // (issue #333: the water's colour by distance)
     if let Some(water) = &lit.water {
-        out.extend(water_masks(&lit.field, water, w, h, &|x, y| {
-            let q = map.apply(Point::new(x, y));
-            (q.x, q.y)
-        }));
+        let set = drawn((water, WATER_SET), &lit.field, frame, || water_planes(&lit.field, water, w, h, &at));
+        out.extend(water_masks(&set));
     }
     // (issue #330: each sun's rays between clouds)
-    out.extend(crate::relight_sky::masks(&lit.field, &lit.rays, w, h, &|x, y| {
-        let q = map.apply(Point::new(x, y));
-        (q.x, q.y)
-    }));
+    out.extend(crate::relight_sky::masks(&lit.field, &lit.rays, frame, &at));
     if let Some(t) = t {
         eprintln!("    relight planes ({w} × {h}): {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
     }
@@ -1142,44 +1159,59 @@ pub fn masks(plan: &Plan<'_>) -> Vec<Evaluated> {
 
 /// A plane's values over the render's pixels as the planes of the finish stage's terms: the strongest value `top` (of the sign
 /// asked for) is the term, the plane is each pixel's share of it. `None` while the plane holds no such value.
-fn share(values: &[f32], sign: f32) -> Option<(Vec<f32>, f64)> {
+fn share(values: &[f32], sign: f32) -> Option<(Vec<f32>, f32)> {
     // (on every core: the water's eight planes are each a full-size render plane, issue #374)
     let top = values.par_iter().map(|v| v * sign).filter(|v| v.is_finite()).reduce(|| 0f32, f32::max);
     if top <= 1e-6 {
         return None;
     }
-    Some((values.par_iter().map(|v| (v * sign / top).clamp(0.0, 1.0)).collect(), f64::from(top)))
+    Some((values.par_iter().map(|v| (v * sign / top).clamp(0.0, 1.0)).collect(), top))
 }
 
-/// The water's planes (issue #333) as masks: the exposure and the temperature and tint (the finish stage's own, which together
-/// are one gain per colour), and the veil of the water's light, added on top per colour. See [`lightcraft_relight::water`].
-fn water_masks(field: &Field, p: &WaterPlanes, w: usize, h: usize, to_photo: &(dyn Fn(f64, f64) -> (f64, f64) + Sync)) -> Vec<Evaluated> {
+/// The water's planes (issue #333) over the render's pixels, in the order [`water_masks`] takes them: the exposure, the
+/// temperature (cool, warm), the tint (green, magenta) and the veil's red, green and blue.
+fn water_planes(
+    field: &Field,
+    p: &WaterPlanes,
+    w: usize,
+    h: usize,
+    to_photo: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
+) -> Vec<Option<(Vec<f32>, f32)>> {
     let at = |l: &Lobe| field.plane_at(l, w, h, to_photo);
-    let mut out = Vec::new();
-    let mut id = WATER_IDS;
-    let mut push = |plane: Option<(Vec<f32>, f64)>, adjust: &dyn Fn(f64) -> LocalAdjustments| {
-        id -= 1;
-        if let Some((alpha, top)) = plane {
-            out.push(evaluated(id, w, h, alpha, adjust(top)));
-        }
-    };
     // (a gain below one: the exposure is a stop count under zero)
-    push(share(&at(&p.stops), -1.0), &|top| LocalAdjustments { exposure: -top, ..LocalAdjustments::default() });
-    // (red against blue: the finish stage's temperature, negative towards blue; green against the two: its tint, negative towards green)
+    let stops = share(&at(&p.stops), -1.0);
     let temp = at(&p.temp);
-    push(share(&temp, -1.0), &|top| LocalAdjustments { temp: -100.0 * top, ..LocalAdjustments::default() });
-    push(share(&temp, 1.0), &|top| LocalAdjustments { temp: 100.0 * top, ..LocalAdjustments::default() });
     let tint = at(&p.tint);
-    push(share(&tint, -1.0), &|top| LocalAdjustments { tint: -100.0 * top, ..LocalAdjustments::default() });
-    push(share(&tint, 1.0), &|top| LocalAdjustments { tint: 100.0 * top, ..LocalAdjustments::default() });
-    // (the water's light, one plane per colour: far things take its colour by how far each colour has been absorbed)
-    for c in 0..3 {
-        let veil = at(&p.veil[c]);
-        push(share(&veil, 1.0), &|top| {
-            let mut added = [0.0; 3];
-            added[c] = top;
-            LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }
-        });
+    let mut out = vec![stops, share(&temp, -1.0), share(&temp, 1.0), share(&tint, -1.0), share(&tint, 1.0)];
+    out.extend(p.veil.iter().map(|veil| share(&at(veil), 1.0)));
+    out
+}
+
+/// [`water_planes`] as masks: the exposure and the temperature and tint (the finish stage's own, which together are one
+/// gain per colour), and the veil of the water's light, added on top per colour. See [`lightcraft_relight::water`].
+fn water_masks(set: &[Option<Drawn>]) -> Vec<Evaluated> {
+    let mut out = Vec::new();
+    for (k, d) in set.iter().enumerate() {
+        let Some(d) = d else { continue };
+        let top = f64::from(d.top);
+        let adjust = match k {
+            0 => LocalAdjustments { exposure: -top, ..LocalAdjustments::default() },
+            // (red against blue: the finish stage's temperature, negative towards blue; green against the two: its tint,
+            // negative towards green)
+            1 => LocalAdjustments { temp: -100.0 * top, ..LocalAdjustments::default() },
+            2 => LocalAdjustments { temp: 100.0 * top, ..LocalAdjustments::default() },
+            3 => LocalAdjustments { tint: -100.0 * top, ..LocalAdjustments::default() },
+            4 => LocalAdjustments { tint: 100.0 * top, ..LocalAdjustments::default() },
+            // (the water's light, one plane per colour: far things take its colour by how far each colour has been absorbed)
+            c => {
+                let mut added = [0.0; 3];
+                if let Some(a) = added.get_mut(c - 5) {
+                    *a = top;
+                }
+                LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }
+            }
+        };
+        out.push(of_alpha(WATER_IDS - 1 - k as u32, d.alpha.clone(), adjust));
     }
     out
 }

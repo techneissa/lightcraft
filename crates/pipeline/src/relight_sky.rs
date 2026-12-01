@@ -8,15 +8,14 @@
 
 use std::sync::Arc;
 
-use rayon::prelude::*;
-
 use lightcraft_develop::LocalAdjustments;
 use lightcraft_develop::relight_effects::LightEffects;
 use lightcraft_relight::sun_rays::{MAX_BRIGHT, MAX_DARK};
 use lightcraft_relight::{LightKind, Lobe, MAX_LIGHTS, RayField, RayShape, Rays, SkyRays};
 
 use crate::masks::Evaluated;
-use crate::relight::{Input, Memo, Scene, evaluated, hashed};
+use crate::relight::{Input, Memo, Scene, hashed, of_alpha, peaked};
+use crate::relight_drawn::drawn;
 
 /// A light's rays in the sky as the settings give them: strengths 0..1, the rays' shape, and the centre when it is placed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,9 +61,9 @@ fn strength(s: f64) -> f32 {
 }
 
 /// The share of the headroom below white that Opposite Rays 100 fills at its lighter bands.
-const OPPOSITE_GAIN: f32 = 0.15;
+const OPPOSITE_GAIN: f32 = 0.3;
 /// How much Opposite Rays 100 darkens its dark bands (stops).
-const OPPOSITE: f32 = 0.35;
+const OPPOSITE: f32 = 0.7;
 
 /// One light's rays: its planes, the light the beams add per unit of their plane (scene-linear Rec.2020), and the stops
 /// the shade takes per unit of its plane.
@@ -213,10 +212,8 @@ pub(crate) fn rays_of(input: &Input, scene: &Scene, room: &Headroom) -> Vec<Raye
     let mut out = Vec::new();
     for (i, l) in scene.lights.iter().take(MAX_LIGHTS).enumerate() {
         let Some(sky) = scene.skies.get(i).filter(|s| s.is_on()) else { continue };
-        if !matches!(l.kind, LightKind::Sun(_)) {
-            continue;
-        }
-        let centre = |rays: Rays| sky.at.map_or_else(|| input.field.rays_centre(rays), |(x, y)| (x as f32, y as f32));
+        let LightKind::Sun(sun) = &l.kind else { continue };
+        let centre = |rays: Rays| sky.at.map_or_else(|| input.field.rays_centre(rays, sun), |(x, y)| (x as f32, y as f32));
         let colour = |strength: f32, gain: f32| {
             let (t, s) = scene.effects.get(i).map_or((0.0, 0.0), |e| e.light_colour(l.warmth));
             let c = [1.0 + 0.3 * t, 1.0 - 0.22 * s, (1.0 - 0.3 * t).max(0.0)];
@@ -249,34 +246,32 @@ pub(crate) fn rays_of(input: &Input, scene: &Scene, room: &Headroom) -> Vec<Raye
 /// beams' and the sources' (`u32::MAX - 6` to `- 21`), Distance Fade's (`u32::MAX - 22` down by two per fade) and the water's
 /// (`u32::MAX - 94` to `- 101`, and `- 120`).
 const RAY_IDS: u32 = u32::MAX - 40;
+/// The two sets [`drawn`] keeps for one light's rays.
+const LIGHT_SET: u8 = 0;
+const SHADE_SET: u8 = 1;
 
-/// The rays' planes for a render of `w × h` pixels (`at`: a render pixel's centre in normalized photo coordinates), as masks
-/// for the finish stage: the beams' light added on top, the shade as an exposure.
+/// The rays' planes for the `w × h` render frame keyed `geo` (`at`: a render pixel's centre in normalized photo
+/// coordinates), as masks for the finish stage: the beams' light added on top, the shade as an exposure.
 pub(crate) fn masks(
-    field: &lightcraft_relight::Field,
+    field: &Arc<lightcraft_relight::Field>,
     rays: &[Rayed],
-    w: usize,
-    h: usize,
+    frame @ (_, w, h): (u64, usize, usize),
     at: &(dyn Fn(f64, f64) -> (f64, f64) + Sync),
 ) -> Vec<Evaluated> {
     let mut out = Vec::new();
     for (k, r) in rays.iter().enumerate().take(2 * MAX_LIGHTS) {
         let id = RAY_IDS - 2 * k as u32;
-        let peak = |lobe: &Lobe| {
-            let plane = field.plane_at(lobe, w, h, at);
-            let top = plane.par_iter().copied().reduce(|| 0f32, f32::max);
-            (top > 1e-6 && top.is_finite()).then(|| (plane.par_iter().map(|v| (v / top).clamp(0.0, 1.0)).collect::<Vec<f32>>(), top))
-        };
+        let peak = |set: u8, lobe: &Lobe| drawn((&r.planes, set), field, frame, || vec![peaked(field.plane_at(lobe, w, h, at))]);
         if r.colour.iter().any(|c| *c > 0.0)
-            && let Some((alpha, top)) = peak(&r.planes.light)
+            && let Some(Some(d)) = peak(LIGHT_SET, &r.planes.light).first()
         {
-            let added = r.colour.map(|c| f64::from(c * top));
-            out.push(evaluated(id, w, h, alpha, LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }));
+            let added = r.colour.map(|c| f64::from(c * d.top));
+            out.push(of_alpha(id, d.alpha.clone(), LocalAdjustments { fork_added: added, ..LocalAdjustments::default() }));
         }
         if r.dark > 0.0
-            && let Some((alpha, top)) = peak(&r.planes.shade)
+            && let Some(Some(d)) = peak(SHADE_SET, &r.planes.shade).first()
         {
-            out.push(evaluated(id - 1, w, h, alpha, LocalAdjustments { exposure: -f64::from(r.dark * top), ..LocalAdjustments::default() }));
+            out.push(of_alpha(id - 1, d.alpha.clone(), LocalAdjustments { exposure: -f64::from(r.dark * d.top), ..LocalAdjustments::default() }));
         }
     }
     out
