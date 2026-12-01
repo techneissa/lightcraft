@@ -130,6 +130,9 @@ pub struct Job {
     /// The engine SAM 3 runs on (issue #268): Core ML when its conversion is installed, else candle. A change loads
     /// the model again.
     pub runtime: lightcraft_coreml::Runtime,
+    /// The graphics card is tried first by choice and Core ML is installed: Core ML takes over when it fails
+    /// (issue #511).
+    pub coreml_fallback: bool,
     /// Where Core ML's warm-up after a load shows (issue #268).
     pub activity: Option<crate::activity::Activity>,
 }
@@ -146,6 +149,10 @@ pub struct Outcome {
     /// Finer grids over the selection's edge (fork, issue #240: a refined Subject or Background), stored with it.
     pub detail: Vec<SegMask>,
 }
+
+/// The notice of the job after which Core ML runs the model although the graphics card is preferred (issue #511).
+pub const CARD_FAILED: &str =
+    "The graphics card couldn't run the AI mask model, so Core ML runs it until LightCraft restarts. Details are in the log.";
 
 /// The notice of the job after which the model runs on the CPU.
 pub const GPU_FAILED: &str =
@@ -242,6 +249,8 @@ pub struct Shared {
     /// Why SAM 3 runs on the CPU for the rest of the session: it failed on candle's GPU and works on the CPU (`None`:
     /// it didn't). Set by the worker's loop, read where the model loads ([`wanted`]).
     pub gpu_failed: Mutex<Option<String>>,
+    /// Candle's graphics card failed on SAM 3 while preferred and Core ML worked: Core ML for the rest of the session.
+    pub card_failed: AtomicBool,
     /// Where the model runs and how long the last photo took.
     pub backend: Mutex<Backend>,
     /// Tests: a stub segmenter. When set, each request is kept here as the model would get it and answered with
@@ -640,10 +649,18 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
         let is_remote = (job.remote.is_some() || remote::configured().is_some()) && !matches!(job.kind, Kind::BiRefNet { .. });
         let cpu_chosen = job.cpu && !matches!(job.kind, Kind::BiRefNet { .. });
         let retry = (placement == Placement::Gpu && !is_remote && !cpu_chosen).then(|| (job.kind.clone(), job.render.clone()));
+        let sam3 = !matches!(job.kind, Kind::BiRefNet { .. });
+        if job.coreml_fallback && shared.card_failed.load(Ordering::SeqCst) {
+            (job.runtime, job.coreml_fallback) = (lightcraft_coreml::Runtime::Automatic, false);
+        }
         // (a load during the job raises it; it ends with the job)
         let _loading = Flag(&shared.loading);
         let mut result = attempt(&mut state, shared, &mut job, placement);
         let mut notice = None;
+        if let (Err(Failure::Model(why)), true, Some(retry)) = (&result, sam3 && job.coreml_fallback, &retry) {
+            log::warn!("SAM 3 failed on the graphics card ({why}); trying Core ML");
+            (result, notice) = attempt_core_ml(&mut state, shared, &mut job, placement, retry);
+        }
         if matches!(result, Err(Failure::Cancelled)) {
             state.publish(shared);
             drop(done);
@@ -706,6 +723,35 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
             warm_if_idle(&mut state, shared);
         }
     }
+}
+
+/// The graphics card is first by choice and couldn't run `job` (`retry`: what running it took): Core ML before the CPU
+/// (issue #511). Its result, and the notice when Core ML is what ran it.
+fn attempt_core_ml(
+    state: &mut State,
+    shared: &Shared,
+    job: &mut Job,
+    placement: Placement,
+    (kind, render): &(Kind, Option<RenderJob>),
+) -> (Result<Option<SegMask>, Failure>, Option<String>) {
+    *state = State::default();
+    (job.kind, job.render) = (kind.clone(), render.clone());
+    job.runtime = lightcraft_coreml::Runtime::Automatic;
+    let result = attempt(state, shared, job, placement);
+    let mut notice = None;
+    match &result {
+        Ok(_) if state.model.as_ref().is_some_and(|(_, _, m)| m.backend() == "coreml") => {
+            shared.card_failed.store(true, Ordering::SeqCst);
+            notice = Some(CARD_FAILED.to_string());
+        }
+        // Core ML fails too: on to the CPU, as chosen
+        Err(Failure::Model(_)) => {
+            *state = State::default();
+            job.runtime = lightcraft_coreml::Runtime::Candle;
+        }
+        _ => {}
+    }
+    (result, notice)
 }
 
 /// Run `job` with candle's models on `placement` (SAM 3: on the CPU too when [`Shared::gpu_failed`] says the GPU
@@ -1124,6 +1170,7 @@ mod tests {
             plain: None,
             detail: Vec::new(),
             runtime: lightcraft_coreml::Runtime::Automatic,
+            coreml_fallback: false,
             activity: None,
         }
     }

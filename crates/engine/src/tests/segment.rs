@@ -380,6 +380,18 @@ fn the_choice_of_where_ai_masks_run_is_kept() {
     if Segmenter::AVAILABLE {
         assert_eq!(st["backend"]["fallback"], crate::segment::CPU_CHOSEN, "{st}");
     }
+    // the preferred engine (issue #511): with the graphics card chosen, a SAM 3 job runs there first, not on Core ML
+    use crate::model_runtime::{Runtime, SAM3};
+    assert_eq!(s.sam3_job_runtime().0, Runtime::Automatic, "Core ML first by default");
+    s.model_runtimes.set(SAM3, Runtime::CoreMl).unwrap();
+    assert_eq!(s.execute("segment.settings", &json!({"engine": "graphicsCard"})).unwrap()["engine"], "graphicsCard");
+    assert_eq!(s.sam3_job_runtime().0, Runtime::Candle);
+    assert_eq!(s.model_runtimes.get(SAM3), Runtime::Automatic, "the row forcing Core ML gave way");
+    assert!(s.execute("segment.settings", &json!({"engine": "neural"})).is_err());
+    let mut kept = Session::with_demo();
+    kept.segmenter.settings_file = Some(file.clone());
+    kept.segmenter.load_settings();
+    assert_eq!((kept.sam3_job_runtime().0, kept.segmenter.run_on()), (Runtime::Candle, crate::segment::RunOn::Cpu));
     let e = s.execute("segment.settings", &json!({"runOn": "gpu"})).unwrap_err().to_string();
     assert!(e.contains("auto or cpu"), "{e}");
     assert_eq!(s.segmenter.run_on(), crate::segment::RunOn::Cpu);

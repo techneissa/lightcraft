@@ -55,6 +55,7 @@ pub(super) fn release_job(models: MaskModels) -> Job {
         plain: None,
         detail: Vec::new(),
         runtime: Default::default(),
+        coreml_fallback: false,
         activity: None,
     }
 }

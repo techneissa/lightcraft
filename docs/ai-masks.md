@@ -109,6 +109,16 @@ the work ends with its error, and nothing starts on the CPU). Neither is an erro
 (`SAM 3 backbone accelerator unavailable (…)`, `SAM 3 backbone failed on … (…)`), and so do
 Settings and `segment.model.status`.
 
+**Which engine goes first (Mac).** **Settings ▸ Performance ▸ AI masks ▸ AI Masks Run On**, or
+**Photo ▸ AI Tools ▸ AI Masks Run On** (`segment.settings {"engine": …}`): `coreml` (the default)
+runs Core ML when its conversion is installed, else the graphics card; `graphicsCard` runs candle on
+the graphics card and, when that fails and the conversion is installed, Core ML for the rest of the
+session. Both compute on the Mac's graphics chip (SAM 3 doesn't run on the Neural Engine). A model
+loaded for the other engine is let go at the next request. The SAM 3 row of **AI Models**
+(`models.runtime`) still forces one engine; choosing the other one here puts that row back to
+Automatic. The choice is kept beside `runOn` in `sam3-settings.json` (`engine`); a remote worker
+doesn't read it.
+
 **Forcing the CPU.** Choose **Settings ▸ Performance ▸ AI masks ▸ Run on: CPU**
 (`segment.settings {"runOn": "cpu"}`; back with `"auto"`, the default). It puts all of SAM 3 on the
 CPU on every platform, macOS included (candle's CPU device instead of Metal), for a GPU that can't
@@ -318,7 +328,7 @@ Therefore:
 | `mask.refineDetail` | `{id?, component?}` | the zoomed-in detail pass → `{started}` |
 | `segment.prepare` | `{}` | load the model and analyze the active photo → `{busy}` |
 | `segment.model.status` | `{}` | `{available, installed, remote, dir, loaded, busy, analyzing, runOn, backend, sizeBytes, license, licenseUrl, mirrors, download}` |
-| `segment.settings` | `{runOn?: "auto" \| "cpu"}` | where SAM 3 runs ([Where it runs](#where-it-runs)) → `{runOn}` |
+| `segment.settings` | `{runOn?: "auto" \| "cpu", engine?: "coreml" \| "graphicsCard"}` | where SAM 3 runs ([Where it runs](#where-it-runs)) → `{runOn, engine}` |
 | `segment.model.download` | `{acknowledged: true}` | start the download in the background → `{started}` |
 | `segment.model.cancel` | `{}` | stop it (it resumes next time) → `{cancelled}` |
 

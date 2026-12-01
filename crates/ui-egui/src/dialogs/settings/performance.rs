@@ -134,6 +134,17 @@ fn ai_masks(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         return;
     }
     heading(ui, t, "AI masks");
+    // Core ML exists only on the Mac
+    if cfg!(target_os = "macos") {
+        use lightcraft_engine::segment::Engine;
+        let mut engine = app.session.sam3_engine();
+        let options: Vec<(Engine, &str)> = Engine::ALL.into_iter().map(|e| (e, e.label())).collect();
+        if row(ui, t, "AI Masks Run On", |ui| choices(ui, "settingsAiMasksEngine", &options, &mut engine))
+            && let Err(e) = app.run("segment.settings", json!({"engine": engine.name()}))
+        {
+            app.toast(ui.ctx(), e);
+        }
+    }
     let current = app.session.segmenter.run_on().name();
     let mut run_on = current;
     if row(ui, t, "Run on", |ui| choices(ui, "settingsAiMasksRunOn", &[("auto", "Automatic (GPU when available)"), ("cpu", "CPU")], &mut run_on))

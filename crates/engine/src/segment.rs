@@ -21,6 +21,8 @@ pub(crate) mod clicks_request;
 pub(crate) mod describe_messages;
 #[cfg(feature = "sam")]
 pub(crate) mod download;
+mod engine_choice;
+pub use engine_choice::Engine;
 mod kept;
 pub use kept::MaskModels;
 pub(crate) mod request;
@@ -222,6 +224,8 @@ pub const CPU_CHOSEN: &str = "the CPU is chosen in Settings (AI masks)";
 struct Settings {
     /// `auto` or `cpu` (`None` or anything else: `auto`).
     run_on: Option<String>,
+    /// `coreml` or `graphicsCard` (`None` or anything else: `coreml`; issue #511).
+    engine: Option<String>,
 }
 
 /// The model (on its worker thread), the download, and AI mask requests in flight.
@@ -230,10 +234,11 @@ pub struct Segmenter {
     pub dir: Option<PathBuf>,
     /// The user's list of download mirrors (one base URL per line), if any.
     pub mirrors_file: Option<PathBuf>,
-    /// Where [`Segmenter::run_on`] is kept (`<config>/models/sam3-settings.json` in the app; `None`:
-    /// only for this session).
+    /// Where [`Segmenter::run_on`] and [`Segmenter::engine`] are kept (`<config>/models/sam3-settings.json` in the
+    /// app; `None`: only for this session).
     pub settings_file: Option<PathBuf>,
     run_on: RunOn,
+    engine: Engine,
     /// Run requests in the background and apply them in [`Session::segment_poll`] (the
     /// desktop app); otherwise commands wait for their result (CLI, MCP, tests).
     pub background: bool,
@@ -268,6 +273,7 @@ impl Default for Segmenter {
             mirrors_file: None,
             settings_file: None,
             run_on: RunOn::Auto,
+            engine: Engine::default(),
             background: false,
             remote: None,
             birefnet: birefnet::Settings::default(),
@@ -331,26 +337,42 @@ impl Segmenter {
         self.run_on
     }
 
-    /// Read the choice of where SAM 3 runs from [`Segmenter::settings_file`] (a missing or damaged
-    /// file is [`RunOn::Auto`]).
+    /// The engine the user prefers for SAM 3 ([`Session::sam3_engine`]: what runs first).
+    pub fn engine(&self) -> Engine {
+        self.engine
+    }
+
+    /// Read the choices of where SAM 3 runs from [`Segmenter::settings_file`] (a missing or damaged
+    /// file is [`RunOn::Auto`] and [`Engine::CoreMl`]).
     pub fn load_settings(&mut self) {
         let read = self.settings_file.as_deref().and_then(|f| crate::denoise::read_capped(f, 4096));
         let st: Settings = read.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         self.run_on = st.run_on.as_deref().and_then(RunOn::parse).unwrap_or_default();
+        self.engine = st.engine.as_deref().and_then(Engine::parse).unwrap_or_default();
     }
 
     /// Choose where SAM 3 runs, and keep the choice in [`Segmenter::settings_file`]. A loaded model
     /// moves at its next request (it loads again).
     pub fn set_run_on(&mut self, run_on: RunOn) -> Result<(), String> {
-        if let Some(f) = &self.settings_file {
-            if let Some(parent) = f.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-            }
-            let st = Settings { run_on: Some(run_on.name().to_string()) };
-            crate::denoise::write_atomic(f, &serde_json::to_vec_pretty(&st).map_err(|e| e.to_string())?)?;
-        }
+        self.save_settings(run_on, self.engine)?;
         self.run_on = run_on;
         Ok(())
+    }
+
+    /// Keep the preferred engine in [`Segmenter::settings_file`] ([`Session::set_sam3_engine`]).
+    fn set_engine(&mut self, engine: Engine) -> Result<(), String> {
+        self.save_settings(self.run_on, engine)?;
+        self.engine = engine;
+        Ok(())
+    }
+
+    fn save_settings(&self, run_on: RunOn, engine: Engine) -> Result<(), String> {
+        let Some(f) = &self.settings_file else { return Ok(()) };
+        if let Some(parent) = f.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+        }
+        let st = Settings { run_on: Some(run_on.name().to_string()), engine: Some(engine.name().to_string()) };
+        crate::denoise::write_atomic(f, &serde_json::to_vec_pretty(&st).map_err(|e| e.to_string())?)
     }
 
     /// The configured remote AI worker endpoint, if any.
@@ -892,6 +914,7 @@ impl Session {
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let remote = self.segmenter.remote_endpoint();
         let cpu = self.segmenter.run_on == RunOn::Cpu;
+        let (runtime, coreml_fallback) = self.sam3_job_runtime();
         Ok(worker::Job {
             refine,
             plain,
@@ -907,7 +930,8 @@ impl Session {
             tag,
             reply,
             remote,
-            runtime: self.model_runtimes.get(crate::model_runtime::SAM3),
+            runtime,
+            coreml_fallback,
             activity: Some(self.activity.clone()),
         })
     }
