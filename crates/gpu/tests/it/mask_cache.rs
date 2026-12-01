@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use lightcraft_develop::{BrushStroke, DevelopSettings, LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
 use lightcraft_geom::Point;
-use lightcraft_pipeline::masks::{MaskWant, PlanesAsk, mask_evaluations, strokes_rasterized};
+use lightcraft_pipeline::masks::{MaskWant, PlanesAsk, mask_evaluations, mask_passes, strokes_rasterized};
 use lightcraft_pipeline::{RenderRequest, SourceInfo, StageCache, render};
 use lightcraft_raster::{Rgb32f, Rgba8};
 
@@ -156,7 +156,7 @@ fn many_strokes_pressure_erase_auto_and_submasks_match_the_cpu() {
 }
 
 /// A slider drag over masks (a mask's own effect, its Amount, the global Exposure) evaluates no mask on the
-/// device and renders what a fresh render does.
+/// device but the gradient, one pass a render (issue #413), and renders what a fresh render does.
 #[test]
 fn an_effect_drag_evaluates_no_mask_on_the_device() {
     if !gpu() {
@@ -192,8 +192,10 @@ fn an_effect_drag_evaluates_no_mask_on_the_device() {
     assert_eq!(lightcraft_gpu::stage_bytes(&cache), 0);
     lightcraft_gpu::render(&src, &info, &s, &req, Some(&cache)).expect("gpu");
     assert_eq!(lightcraft_gpu::stage_bytes(&cache), with_alphas);
-    assert!(with_alphas >= 2 * w * h * 4, "two masks' alphas are held: {with_alphas} bytes");
-    let mut evaluated = 0;
+    // (the brush's alpha is kept as the rows its strokes reach, the gradient's not at all: issue #413)
+    let alphas = lightcraft_gpu::stage_parts(&cache).alphas;
+    assert!(with_alphas > alphas && alphas > 0 && alphas < w * h * 4, "the brush's rows are held, less than one plane: {alphas} bytes");
+    let (mut evaluated, passes) = (0, mask_passes());
     for k in 1..7 {
         match k % 3 {
             0 => s.masks[0].adjust.exposure = 0.1 * k as f64,
@@ -207,6 +209,7 @@ fn an_effect_drag_evaluates_no_mask_on_the_device() {
         assert_eq!(warm.image, fresh.image, "tick {k}");
     }
     assert_eq!(evaluated, 0, "a slider drag evaluated {evaluated} masks on the device");
+    assert_eq!(mask_passes() - passes, 12, "the gradient, once in each warm and fresh render");
     // what a mask is made of does count
     s.masks[1].refine = 40.0;
     let before = mask_evaluations();
@@ -561,11 +564,13 @@ fn edits_after_the_masks_are_applied_build_no_alpha() {
             let (mean, max) = diff(&warm, &run(&s, None));
             assert!(mean < 0.01 && max <= 1, "{path} {name}: the warm render differs from a fresh one ({mean:.4}, {max})");
         }
-        // moving the gradient builds the gradient's alpha and no other
+        // moving the gradient builds the gradient's alpha and no other (the device keeps none of a gradient's: it
+        // evaluates it in one pass on every render, issue #413)
         s.masks[2].components[0].shape = MaskShape::Linear { start: Point::new(0.5, 0.1), end: Point::new(0.5, 0.7) };
-        let before = mask_evaluations();
+        let (before, passes) = (mask_evaluations(), mask_passes());
         run(&s, Some(&cache));
-        assert_eq!(mask_evaluations() - before, 1, "{path}: moving one gradient");
+        let moved = if device { (0, 1) } else { (1, 0) };
+        assert_eq!((mask_evaluations() - before, mask_passes() - passes), moved, "{path}: moving one gradient");
     }
     assert!(failed.is_empty(), "{failed:#?}");
 }

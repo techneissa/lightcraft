@@ -293,7 +293,7 @@ fn before_option(out: &[Timing], unit: Unit, rules: &Rules, later: &mut bool) ->
 }
 
 /// Measure each of `probe`'s options in turn, after those in `done` (an earlier measurement of the same key that did
-/// not finish: its options are kept, and only the reference runs again, for its output). `save` gets the options so
+/// not finish: its options are kept, and only the reference runs again, for its output, when another option loads now). `save` gets the options so
 /// far after each one, and whether all are in, so a quit loses at most the option under way.
 ///
 /// Without a reference output the others are still timed but none can match. A Neural Engine option is left for later
@@ -303,9 +303,18 @@ pub fn measure(probe: Arc<dyn Probe>, clock: Arc<dyn Clock>, rules: &Rules, done
     let mut out = done;
     let mut reference: Option<Vec<f32>> = None;
     let mut later = false;
-    for (i, unit) in probe.options().into_iter().enumerate() {
+    let options = probe.options();
+    // (a reference measured before runs again only when an option still to measure loads now: else each launch would load
+    // a second copy of a model that is in use, about 5 GB for BiRefNet, only to leave the rest for later; issue #402)
+    let needed = options.iter().skip(1).any(|u| !out.iter().any(|t| t.unit() == Some(*u)) && before_option(&out, *u, rules, &mut false).is_none());
+    let mut kept_reference = false;
+    for (i, unit) in options.into_iter().enumerate() {
         match out.iter().position(|t| t.unit() == Some(unit)) {
-            // (the reference runs again for its output, unless it could not run)
+            // (the reference runs again for its output, unless it could not run or no option needs it now)
+            Some(_) if i == 0 && !needed => {
+                kept_reference = true;
+                continue;
+            }
             Some(at) if i == 0 && out.get(at).is_some_and(|t| t.outcome == Outcome::Ok) => {
                 out.remove(at);
             }
@@ -330,6 +339,11 @@ pub fn measure(probe: Arc<dyn Probe>, clock: Arc<dyn Clock>, rules: &Rules, done
             }
             // (the reference is never "not loaded" for another Neural Engine option's cap)
             _ => {}
+        }
+        if kept_reference {
+            // (one that may load since the start waits for a measurement with its reference)
+            later = true;
+            continue;
         }
         let Some((mut t, output)) = one(&probe, &clock, unit, rules) else { return End::Stopped };
         match (i, output) {

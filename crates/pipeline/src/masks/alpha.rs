@@ -17,6 +17,7 @@ use crate::for_rows;
 
 thread_local! {
     static EVALUATIONS: Cell<usize> = const { Cell::new(0) };
+    static PASSES: Cell<usize> = const { Cell::new(0) };
 }
 
 /// How many masks have been evaluated (a mask's whole alpha built from its components) on this
@@ -28,6 +29,17 @@ pub fn mask_evaluations() -> usize {
 /// Count one mask evaluation ([`mask_evaluations`]): for a renderer that evaluates masks itself.
 pub fn note_evaluation() {
     EVALUATIONS.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
+/// How many masks the device evaluated again in one kernel pass a part on this thread (gradients and luminance ranges
+/// without Refine Edges: it keeps no alpha of theirs, issue #413). They are not counted in [`mask_evaluations`].
+pub fn mask_passes() -> usize {
+    PASSES.with(Cell::get)
+}
+
+/// Count one mask evaluated in one pass a part ([`mask_passes`]).
+pub fn note_pass() {
+    PASSES.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
 /// An alpha plane covering a `width × height` frame, stored for its non-zero bounds only: a small
