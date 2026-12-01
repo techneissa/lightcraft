@@ -2526,6 +2526,26 @@ fn reflections_are_in_the_remove_panel_and_reset_is_undoable() {
     assert_eq!(h.app.session.develop_of(id).unwrap().reflection.correction, "test.lcr");
 }
 
+/// techneissa's report: opening Reflections (longer labels, "Detail Protection") moved the Remove sliders right.
+#[test]
+fn remove_sliders_keep_their_place_when_reflections_open() {
+    let app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services::default());
+    let mut h = Headless::new(app, [1200.0, 1000.0], 1.0);
+    h.app.ui.right = RightPanel::Remove;
+    let left = |h: &Headless, name: &str| h.app.widgets.iter().find(|(n, _)| n == name).map(|(_, r)| r.left()).unwrap_or_else(|| panic!("{name}"));
+    let mut places = Vec::new();
+    for open in [false, true] {
+        if h.app.reflection_open != open {
+            let r = h.request("engine.execute", json!({"command": "reflection.panel", "params": {}}), T);
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        h.settle(SETTLE);
+        assert_eq!(h.app.reflection_open, open);
+        places.push((left(&h, "sliderLabel:ui.spotsThreshold"), left(&h, "slider:ui.spotsThreshold")));
+    }
+    assert_eq!(places[0], places[1], "the Remove sliders moved when Reflections opened");
+}
+
 #[test]
 fn reflection_instructions_use_the_native_browser_service() {
     let opened = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
