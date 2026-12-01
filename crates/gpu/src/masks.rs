@@ -9,8 +9,8 @@ use lightcraft_pipeline::finish::{MASK_TERMS, effect_terms_with};
 use lightcraft_pipeline::geometry::Frame;
 use lightcraft_pipeline::masks::grid::{PosGrid, Ramp};
 use lightcraft_pipeline::masks::{
-    AlphaKeys, BRUSH_ENTRIES, BrushCache, BrushCtx, MaskAlpha, Mattes, alpha_key, brush_base, brush_chain, brush_dabs, held_brush, note_evaluation, note_stroke,
-    rasterize_brush,
+    AlphaKeys, BRUSH_ENTRIES, BrushCache, BrushCtx, MaskAlpha, Mattes, alpha_key, brush_base, brush_chain, brush_dabs, held_brush, note_evaluation,
+    note_stroke, rasterize_brush,
 };
 use lightcraft_raster::Rgb32f;
 

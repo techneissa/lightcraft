@@ -61,9 +61,9 @@ fn strength(s: f64) -> f32 {
 }
 
 /// The share of the headroom below white that Opposite Rays 100 fills at its lighter bands.
-const OPPOSITE_GAIN: f32 = 0.15;
+const OPPOSITE_GAIN: f32 = 0.3;
 /// How much Opposite Rays 100 darkens its dark bands (stops).
-const OPPOSITE: f32 = 0.35;
+const OPPOSITE: f32 = 0.7;
 
 /// One light's rays: its planes, the light the beams add per unit of their plane (scene-linear Rec.2020), and the stops
 /// the shade takes per unit of its plane.

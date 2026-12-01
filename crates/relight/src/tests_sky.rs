@@ -236,7 +236,8 @@ fn glowing(base: f32, glows: &[(f32, f32, f32, f32)], cloud: impl Fn(usize, usiz
                 colour.push([0.06 * base, 0.1 * base, 0.04 * base]);
                 continue;
             }
-            let more: f32 = glows.iter().map(|&(gx, gy, r, gain)| gain * (-((x as f32 - gx).powi(2) + (y as f32 - gy).powi(2)) / (r * r)).exp()).sum();
+            let more: f32 =
+                glows.iter().map(|&(gx, gy, r, gain)| gain * (-((x as f32 - gx).powi(2) + (y as f32 - gy).powi(2)) / (r * r)).exp()).sum();
             let v = base * (1.0 + more) * if cloud(x, y) { 0.3 } else { 1.0 };
             lz.push(1.5);
             colour.push([v, 1.02 * v, 1.08 * v]);

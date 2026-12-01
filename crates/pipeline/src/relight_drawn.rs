@@ -17,9 +17,10 @@ pub(crate) struct Drawn {
     pub top: f32,
 }
 
-/// The most bytes of planes kept (a drag's loupe frame takes a few MB a plane). A set past a quarter of it, an export's,
-/// is not kept.
-const KEEP_BYTES: usize = 96 << 20;
+/// The frames whose planes are kept: any view's, not an export's.
+const KEEP_PIXELS: usize = 5 << 20;
+/// The most bytes of planes kept: the water's eight planes of the largest frame kept, and a little more.
+const KEEP_BYTES: usize = 192 << 20;
 
 struct Entry {
     /// The source plane's address, which of its sets, the field's address and the frame ([`crate::Plan::geo`]).
@@ -69,7 +70,7 @@ pub(crate) fn drawn<S: Any + Send + Sync>(
             x1.saturating_sub(x0) * y1.saturating_sub(y0) * 4
         })
         .sum();
-    if bytes <= KEEP_BYTES / 4 {
+    if w.saturating_mul(h) <= KEEP_PIXELS {
         let weak = Arc::downgrade(source);
         let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
         // (a source let go is drawn from no more)
