@@ -11,7 +11,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Background Tasks",
             [],
             None,
-            "{} → {tasks: [{id, kind, label, done, total, unit: count|bytes|percent, detail, cancellable, cancelling, ageMs, parent?, batch, failed, background, etaMs?}], finished: [{id, seq, kind, label, done, failed, total, cancelled, reasons, seconds}]} — the long-running tasks in flight (imports, exports, preview builds, downloads, the face scan…), oldest first; total 0 = not known yet. `background: true` marks work the app started by itself to get photos ready (preview preparation, the face scan, reading focus points, the full-size view): the desktop app shows those as the ring in the top bar and not in the activity stack, and every other task as a row. A batch (AI Denoise, AI masks, export, Remove Dust on many photos) is one row with `batch: true`, the photos done and `failed`, and `etaMs` (time left, from the time per photo so far); its per-photo rows name it as `parent`. `finished`: what the last batches did when they ended (newest last)",
+            "{} → {tasks: [{id, kind, label, done, total, unit: count|bytes|percent, detail, cancellable, cancelling, ageMs, parent?, batch, failed, background, etaMs?, waiting, place, lane}], finished: [{id, seq, kind, label, done, failed, total, cancelled, reasons, seconds}]} — the long-running tasks in flight (imports, exports, preview builds, downloads, the face scan…), oldest first, then those waiting in line for a task of their lane (waiting: true, place: 1 = next in its lane, lane: previews; done and total 0); total 0 = not known yet. `background: true` marks work the app started by itself to get photos ready (preview preparation, the face scan, reading focus points, the full-size view): the desktop app shows those as the ring in the top bar and not in the activity stack, and every other task as a row. A batch (AI Denoise, AI masks, export, Remove Dust on many photos) is one row with `batch: true`, the photos done and `failed`, and `etaMs` (time left, from the time per photo so far); its per-photo rows name it as `parent`. `finished`: what the last batches did when they ended (newest last)",
             always,
             |s, _| Ok(json!({"tasks": s.activity.list(), "finished": s.activity.finished()}))
         ),
@@ -20,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Cancel Background Task",
             [],
             None,
-            "{id} | {all: true} → {cancelled: n} — ask a task (or every cancellable task) to stop; it stops at its next file or photo (a preview build also stops between a photo's own previews). An unknown id (it may have just finished) or a task that can't be cancelled is an error",
+            "{id} | {all: true} → {cancelled: n} — ask a task (or every cancellable task) to stop; it stops at its next file or photo (a preview build also stops between a photo's own previews). A task waiting in line is taken out of it and never runs; all also empties the line. An unknown id (it may have just finished) or a task that can't be cancelled is an error",
             always,
             |s, p| {
                 const C: &str = "activity.cancel";

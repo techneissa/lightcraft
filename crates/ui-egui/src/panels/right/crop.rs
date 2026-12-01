@@ -68,6 +68,9 @@ fn custom_aspect(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     ui.data_mut(|d| d.insert_temp(key, (w, h)));
 }
 
+/// The Crop and Geometry panels for photo `id`: the aspect ratio and its lock, the angle, the
+/// Overlay dropdown (with Flip Overlay for Triangle and Spiral) and the Upright dropdown, where
+/// Guided starts drawing guides on the photo and any other mode stops it.
 pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let d = app.session.develop_of(id).unwrap_or_default();
     header(ui, "Crop");
@@ -106,6 +109,14 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 let _ = app.run("crop.aspect", json!({"aspect": "toggle"}));
             }
         });
+        // the size the crop gives at full resolution, kept up to date while it is dragged (issue #4106)
+        if let Some(size) = crate::panels::detail::crop_size_text(app, id) {
+            ui.horizontal(|ui| {
+                ui.label(crate::i18n::tr("Size"));
+                let r = ui.label(egui::RichText::new(size).color(Tokens::get(ui.ctx()).text_dim));
+                register(ui, "cropSize", r.rect);
+            });
+        }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             if text_button(ui, "cropRotateLeft", crate::i18n::tr("Rotate Left"), false).clicked() {
@@ -195,80 +206,42 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     });
     padded(ui, |ui| {
-        ui.label(crate::i18n::tr("Overlay"));
+        use crate::state::CropOverlay as O;
+        let overlays = [
+            (O::Thirds, "Thirds", "thirds"),
+            (O::Grid, "Grid", "grid"),
+            (O::Golden, "Golden Ratio", "golden"),
+            (O::Diagonal, "Diagonal", "diagonal"),
+            (O::Triangle, "Triangle", "triangle"),
+            (O::Spiral, "Spiral", "spiral"),
+            (O::None, "None", "none"),
+        ];
+        if let Some(o) = crate::widgets::labeled_dropdown(ui, "cropOverlay", "Overlay", "", &overlays, app.ui.crop_overlay) {
+            app.ui.crop_overlay = o;
+        }
+        if matches!(app.ui.crop_overlay, O::Triangle | O::Spiral)
+            && text_button(ui, "cropOverlayOrient", crate::i18n::tr("Flip Overlay (⇧O)"), false).clicked()
         {
-            use crate::state::CropOverlay as O;
-            let opts = [
-                (O::Thirds, "Thirds", "thirds"),
-                (O::Grid, "Grid", "grid"),
-                (O::Golden, "Golden", "golden"),
-                (O::Diagonal, "Diagonal", "diagonal"),
-                (O::Triangle, "Triangle", "triangle"),
-                (O::Spiral, "Spiral", "spiral"),
-                (O::None, "None", "none"),
-            ];
-            let items: Vec<(&str, &str)> = opts.iter().map(|(_, l, k)| (*l, *k)).collect();
-            let active = opts.iter().position(|(o, _, _)| *o == app.ui.crop_overlay);
-            if let Some(i) = crate::widgets::segmented_tips(
-                ui,
-                "cropOverlay",
-                &items,
-                &[
-                    "Rule of Thirds Overlay",
-                    "Grid Overlay",
-                    "Golden Ratio Overlay",
-                    "Diagonal Overlay",
-                    "Golden Triangle Overlay",
-                    "Golden Spiral Overlay",
-                    "No Overlay",
-                ],
-                active,
-                4,
-            ) {
-                app.ui.crop_overlay = opts[i].0;
-            }
-            if matches!(app.ui.crop_overlay, O::Triangle | O::Spiral)
-                && text_button(ui, "cropOverlayOrient", crate::i18n::tr("Flip Overlay (⇧O)"), false).clicked()
-            {
-                let _ = app.run("view.cropOverlayOrientation", json!({}));
-            }
+            let _ = app.run("view.cropOverlayOrientation", json!({}));
         }
     });
     divider(ui);
     header(ui, "Geometry");
     padded(ui, |ui| {
-        ui.label(crate::i18n::tr("Perspective Correction"));
-        {
-            use lightcraft_develop::Upright;
-            let modes = [
-                ("Off", Upright::Off, "off"),
-                ("Auto", Upright::Auto, "auto"),
-                ("Guided", Upright::Guided, "guided"),
-                ("Level", Upright::Level, "level"),
-                ("Vertical", Upright::Vertical, "vertical"),
-                ("Full", Upright::Full, "full"),
-            ];
-            let items: Vec<(&str, &str)> = modes.iter().map(|(l, _, k)| (*l, *k)).collect();
-            let active = modes.iter().position(|(_, m, _)| *m == d.geometry.upright);
-            if let Some(i) = crate::widgets::segmented_tips(
-                ui,
-                "upright",
-                &items,
-                &[
-                    "Perspective Correction Off",
-                    "Auto Perspective Correction",
-                    "Guided Perspective With Lines",
-                    "Level Horizon Only",
-                    "Level and Vertical",
-                    "Full Perspective Correction",
-                ],
-                active,
-                3,
-            ) {
-                let (_, mode, key) = modes[i];
-                let _ = app.run("geometry.upright", json!({"mode": key}));
-                app.ui.tool = if mode == Upright::Guided { "guidedUpright".into() } else { String::new() };
-            }
+        use lightcraft_develop::Upright;
+        let modes = [
+            (Upright::Off, "Off", "off"),
+            (Upright::Auto, "Auto", "auto"),
+            (Upright::Guided, "Guided", "guided"),
+            (Upright::Level, "Level", "level"),
+            (Upright::Vertical, "Vertical", "vertical"),
+            (Upright::Full, "Full", "full"),
+        ];
+        if let Some(mode) = crate::widgets::labeled_dropdown(ui, "upright", "Perspective Correction", "", &modes, d.geometry.upright) {
+            let r = app.run("geometry.upright", json!({"mode": mode}));
+            upright_note(app, ui.ctx(), r.as_ref().ok());
+            // Guided starts drawing guides on the photo; any other mode stops it
+            app.ui.tool = if mode == Upright::Guided { "guidedUpright".into() } else { String::new() };
         }
         let guided = d.geometry.upright == lightcraft_develop::Upright::Guided;
         ui.horizontal_wrapped(|ui| {
@@ -279,7 +252,8 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                     .clicked()
             {
                 let mode = serde_json::to_value(d.geometry.upright).unwrap_or_default();
-                let _ = app.run("geometry.upright", json!({"mode": mode}));
+                let r = app.run("geometry.upright", json!({"mode": mode}));
+                upright_note(app, ui.ctx(), r.as_ref().ok());
             }
             if guided {
                 let drawing = app.ui.tool == "guidedUpright";
@@ -314,6 +288,9 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     }
 }
 
+/// The Remove panel for photo `id`: the Mode dropdown, where None (shown while no brush is chosen)
+/// lets spots be selected and moved without painting new ones, Find Dust Spots, the brush settings
+/// (which edit the selected spot too) and the Tool Overlay choice.
 pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     let d = app.session.develop_of(id).unwrap_or_default();
     super::remove_fill::heading(app, ui);
@@ -507,4 +484,11 @@ pub(super) fn red_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         });
     });
+}
+
+/// Upright that found nothing to correct says why, as a note over the photo.
+fn upright_note(app: &mut LightcraftApp, ctx: &egui::Context, result: Option<&serde_json::Value>) {
+    if let Some(note) = result.and_then(|r| r.get("note")).and_then(serde_json::Value::as_str) {
+        app.toast_for(ctx, note.to_string(), 8.0);
+    }
 }

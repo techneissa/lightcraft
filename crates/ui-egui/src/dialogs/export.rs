@@ -220,48 +220,50 @@ const PPI: ControlSpec = spec("export.ppi", "Resolution (ppi)", 1.0, 1200.0, 240
 /// Image Sizing: full size, or a resize mode and its value(s), don't enlarge, ppi.
 pub(super) fn export_size(ui: &mut egui::Ui, full: &mut bool, r: &mut lightcraft_engine::export::Resize, ppi: &mut u16) {
     use lightcraft_engine::export::ResizeMode as R;
-    const MODES: [(R, &str); 8] = [
-        (R::LongEdge, "Long Edge"),
-        (R::ShortEdge, "Short Edge"),
-        (R::Width, "Width"),
-        (R::Height, "Height"),
-        (R::WidthHeight, "Width & Height"),
-        (R::Dimensions, "Dimensions"),
-        (R::Megapixels, "Megapixels"),
-        (R::Percent, "Percentage"),
+    const MODES: [(R, &str, &str); 8] = [
+        (R::LongEdge, "Long Edge", "longEdge"),
+        (R::ShortEdge, "Short Edge", "shortEdge"),
+        (R::Width, "Width", "width"),
+        (R::Height, "Height", "height"),
+        (R::WidthHeight, "Width & Height", "widthHeight"),
+        (R::Dimensions, "Dimensions", "dimensions"),
+        (R::Megapixels, "Megapixels", "megapixels"),
+        (R::Percent, "Percentage", "percent"),
     ];
     let r_full = ui.checkbox(full, crate::i18n::tr("Full size"));
     crate::widgets::register(ui, "check:exportFullSize", r_full.rect);
     if !*full {
+        let before = r.mode;
         field(ui, "Resize to", |ui| {
             let cur = MODES.iter().find(|m| m.0 == r.mode).map_or("Long Edge", |m| m.1);
-            let before = r.mode;
-            let (c, chosen) = crate::widgets::dropdown_search::pick(
+            // (type to search: `dropdown_search`; each row `exportResizeMode:{key}`, as `choice_combo`)
+            let (c, chosen) = crate::widgets::dropdown_search::pick_with(
                 ui,
                 "exportResizeMode",
                 |c| c.width(150.0).selected_text(crate::i18n::tr(cur)),
                 &MODES,
-                |(m, _)| *m == r.mode,
-                |(_, l)| crate::i18n::tr(l).to_string(),
+                |(m, _, _)| *m == r.mode,
+                |(_, l, _)| crate::i18n::tr(l).to_string(),
+                |ui, (_, _, key), row| crate::widgets::register(ui, format!("exportResizeMode:{key}"), row.rect),
             );
-            crate::widgets::name_combo(&c, crate::i18n::tr("Resize"));
+            crate::widgets::name_combo(&c, crate::i18n::tr("Resize to"));
             crate::widgets::register(ui, "combo:exportResizeMode", c.rect);
-            if let Some((m, _)) = chosen.and_then(|i| MODES.get(i)) {
+            if let Some((m, _, _)) = chosen.and_then(|i| MODES.get(i)) {
                 r.mode = *m;
             }
-            if r.mode != before {
-                // a sensible value for the new unit
-                r.value = match r.mode {
-                    R::Megapixels => 12.0,
-                    R::Percent => 50.0,
-                    _ if matches!(before, R::Megapixels | R::Percent) => 2048.0,
-                    _ => r.value,
-                };
-                if matches!(r.mode, R::Dimensions | R::WidthHeight) && r.height == 0 {
-                    r.height = r.value as u32;
-                }
-            }
         });
+        if r.mode != before {
+            // a sensible value for the new unit
+            r.value = match r.mode {
+                R::Megapixels => 12.0,
+                R::Percent => 50.0,
+                _ if matches!(before, R::Megapixels | R::Percent) => 2048.0,
+                _ => r.value,
+            };
+            if matches!(r.mode, R::Dimensions | R::WidthHeight) && r.height == 0 {
+                r.height = r.value as u32;
+            }
+        }
         let mut v = r.value as f64;
         let spec = match r.mode {
             R::Megapixels => &SIZE_MP,

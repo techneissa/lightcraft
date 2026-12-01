@@ -8,24 +8,33 @@
 //! counters are decremented by drop guards, so they can't stay stuck. The model is unloaded
 //! after [`IDLE_UNLOAD`] without requests (it holds several GB).
 //!
-//! Where the model can run on the GPU (Metal on macOS), a job that fails there (a panic or an
-//! error from candle, e.g. a kernel the GPU's compiler can't build, issue #1974) frees the
-//! model and runs once more on the CPU. When that works, the model stays on the CPU for the rest
-//! of the session and the job's outcome says so; when it fails too, the GPU wasn't the cause and
-//! the next job uses it again. `LIGHTCRAFT_GPU=0` or `LIGHTCRAFT_GPU_BACKEND=off` keep the model on
-//! the CPU from the start.
+//! Where the model runs ([`Sam3Placement`]): on macOS candle runs all of it on the GPU through Metal.
+//! Elsewhere candle runs on the CPU, and the backbone (most of the work) on the GPU with
+//! `lightcraft-gpu`'s wgpu kernels, unless the GPU is switched off (`LIGHTCRAFT_GPU=0`,
+//! `LIGHTCRAFT_GPU_BACKEND=off`, or Settings ▸ Performance ▸ Use the GPU for rendering, as for AI
+//! Denoise and faces); a GPU that can't be used or fails on a photo leaves the backbone to the CPU.
+//! Settings ▸ Performance ▸ AI masks ▸ CPU ([`Job::cpu`]) puts all of it on the CPU, on every
+//! platform, and so do `LIGHTCRAFT_GPU=0` and `LIGHTCRAFT_GPU_BACKEND=off` (macOS included, as
+//! for AI Denoise and the face models).
+//!
+//! Where candle runs the model on the GPU (Metal on macOS), a job that fails there (a panic or an
+//! error from candle, e.g. a kernel the GPU's compiler can't build, issue #1974) frees the model
+//! and runs once more on the CPU. When that works, the model stays on the CPU for the rest of the
+//! session and the job's outcome says so; when it fails too, the GPU wasn't the cause and the next
+//! job uses it again. (The wgpu backbone elsewhere falls back to candle by itself, part by part.)
+//! [`Backend`] tells the session where it ran and how long the last photo took.
 
 use std::collections::VecDeque;
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use lightcraft_develop::SegMask;
 use lightcraft_segment::{
-    Encoded, Sam3,
+    BackboneAccel, Device, Encoded, Sam3, WeightReader,
     remote::{self, Operation, Request, TEXT_THRESHOLD, concept_logits, text_logits},
 };
 
@@ -97,6 +106,8 @@ pub struct Job {
     pub cancel: Arc<AtomicBool>,
     /// The model folder.
     pub dir: PathBuf,
+    /// The user chose the CPU for SAM 3 (Settings ▸ Performance ▸ AI masks).
+    pub cpu: bool,
     /// Which photo and look the request is about (the encode cache's key).
     pub key: u64,
     /// Renders the model input when the cache doesn't hold `key` (always for a detail pass).
@@ -139,7 +150,7 @@ pub struct Outcome {
 pub const GPU_FAILED: &str =
     "The GPU couldn't run the AI mask model, so it runs on the CPU until LightCraft restarts (slower). Details are in the log.";
 
-/// Where the model is loaded.
+/// Where candle runs the models (BiRefNet's device; SAM 3's within [`Sam3Placement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Placement {
     /// On the GPU when there is one (Metal on macOS); a job that fails there is retried on the CPU.
@@ -227,6 +238,152 @@ pub struct Shared {
     /// The job under way loads a model, or runs one for the first time since its load (Core ML plans it then): the
     /// panel says so instead of "Selecting…" (fork, issue #353).
     pub loading: AtomicBool,
+    /// Why SAM 3 runs on the CPU for the rest of the session: it failed on candle's GPU and works on the CPU (`None`:
+    /// it didn't). Set by the worker's loop, read where the model loads ([`wanted`]).
+    pub gpu_failed: Mutex<Option<String>>,
+    /// Where the model runs and how long the last photo took.
+    pub backend: Mutex<Backend>,
+}
+
+/// Where the model runs, and how long the last photo took (`segment.model.status` → `backend`,
+/// Settings ▸ Performance ▸ AI masks).
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Backend {
+    /// What the backbone (the 32-layer ViT, most of the work) runs on: a GPU's name ("NVIDIA
+    /// GeForce RTX 5070 (Vulkan)"), "Metal GPU" or "CPU". `None` until the model first loads.
+    pub device: Option<String>,
+    /// What runs the backbone: "wgpu" (LightCraft's GPU kernels) or "candle".
+    pub runtime: Option<String>,
+    /// What runs the rest (the necks and the click and text heads): "CPU" or "Metal GPU", with the parts the GPU
+    /// accelerator runs ("CPU; the necks on the GPU").
+    pub heads: Option<String>,
+    /// Why the backbone runs on the CPU where it could use the GPU: the GPU is switched off, there
+    /// is no usable one, or it failed on a photo.
+    pub fallback: Option<String>,
+    /// The last photo's backbone run, in milliseconds.
+    pub encode_ms: Option<u64>,
+    /// The last photo's whole analysis before the first click (backbone and click features), in
+    /// milliseconds.
+    pub analyze_ms: Option<u64>,
+}
+
+/// Where the model runs on this machine.
+#[derive(Clone, Debug, PartialEq)]
+enum Sam3Placement {
+    /// All of it in candle on its best device (Metal on macOS).
+    Best,
+    /// The backbone on the GPU (wgpu), the rest in candle on the CPU.
+    GpuBackbone,
+    /// All of it in candle on the CPU: the CPU is chosen, or the GPU is switched off (why).
+    Cpu(String),
+}
+
+/// Where the model runs, for candle's best device being the CPU (`best_is_cpu`), the GPU switched
+/// off (`switched_off`: why) or not, and the CPU chosen in Settings (`cpu`) or not. The choice wins
+/// on every platform; the GPU switches only govern the wgpu backbone (macOS keeps Metal).
+fn placement(best_is_cpu: bool, switched_off: Option<String>, cpu: bool) -> Sam3Placement {
+    match (cpu, best_is_cpu, switched_off) {
+        (true, _, _) => Sam3Placement::Cpu(super::CPU_CHOSEN.into()),
+        (false, false, _) => Sam3Placement::Best,
+        (false, true, None) => Sam3Placement::GpuBackbone,
+        (false, true, Some(why)) => Sam3Placement::Cpu(why),
+    }
+}
+
+/// Where the model is to run now: [`placement`], unless candle's GPU failed on it this session (`failed`: why;
+/// the CPU until LightCraft restarts) or the environment switches the GPU off (`LIGHTCRAFT_GPU=0`,
+/// `LIGHTCRAFT_GPU_BACKEND=off`), which keeps it off Metal too.
+fn wanted(best_is_cpu: bool, cpu: bool, failed: Option<&str>) -> Sam3Placement {
+    if cpu {
+        return placement(best_is_cpu, None, true);
+    }
+    if let Some(why) = failed {
+        return Sam3Placement::Cpu(why.into());
+    }
+    if let Some(why) = lightcraft_gpu::env_off_reason() {
+        return Sam3Placement::Cpu(why.into());
+    }
+    placement(best_is_cpu, lightcraft_gpu::switched_off(), false)
+}
+
+/// Whether a model loaded for `loaded` runs somewhere else than `wanted` (it must load again), candle's best device
+/// being the CPU or not (`best_is_cpu`). Two reasons for the CPU are the same place, and so is candle's best device
+/// when that is the CPU.
+fn moves(loaded: &Sam3Placement, wanted: &Sam3Placement, best_is_cpu: bool) -> bool {
+    #[derive(PartialEq)]
+    enum Runs {
+        Cpu,
+        Metal,
+        Wgpu,
+    }
+    let runs = |p: &Sam3Placement| match p {
+        Sam3Placement::Best if best_is_cpu => Runs::Cpu,
+        Sam3Placement::Best => Runs::Metal,
+        Sam3Placement::GpuBackbone => Runs::Wgpu,
+        Sam3Placement::Cpu(_) => Runs::Cpu,
+    };
+    runs(loaded) != runs(wanted)
+}
+
+/// Builds the GPU backbone from the checkpoint (`lightcraft_gpu::sam3::backbone`; tests use fakes).
+type MakeAccel = fn(&WeightReader) -> Result<Box<dyn BackboneAccel>, String>;
+
+/// Load the model in `dir` as `placement` says, on `best` (candle's best device), through `runtime` (Core ML when its
+/// conversion is installed, fork issue #268; the GPU backbone is LightCraft's wgpu kernels whatever it says).
+fn load(
+    dir: &Path,
+    best: Device,
+    placement: &Sam3Placement,
+    runtime: lightcraft_coreml::Runtime,
+    make: MakeAccel,
+) -> lightcraft_segment::Result<Sam3> {
+    match placement {
+        Sam3Placement::Best => Sam3::load_with(dir, best, runtime),
+        Sam3Placement::Cpu(_) => Sam3::load_with(dir, Device::Cpu, runtime),
+        Sam3Placement::GpuBackbone => Sam3::load_accelerated(dir, Device::Cpu, make),
+    }
+}
+
+/// Note where the model `m`, just loaded for `placement`, runs.
+fn note_loaded(shared: &Shared, m: &Sam3, placement: &Sam3Placement) {
+    let mut b = shared.backend.lock().unwrap_or_else(PoisonError::into_inner);
+    *b = Backend {
+        device: Some(m.backbone_device()),
+        runtime: Some(if m.accelerated() { "wgpu" } else { "candle" }.into()),
+        heads: Some(m.heads_device()),
+        fallback: match placement {
+            Sam3Placement::Cpu(why) => Some(why.clone()),
+            _ => m.backbone_fallback(),
+        },
+        encode_ms: None,
+        analyze_ms: None,
+    };
+}
+
+/// Note where the backbone ran a photo (it may have moved to the CPU on the way) and, when it
+/// succeeded, how long it took (`encode`).
+fn note_run(shared: &Shared, m: &Sam3, encode: Option<Duration>) {
+    let mut b = shared.backend.lock().unwrap_or_else(PoisonError::into_inner);
+    b.device = Some(m.backbone_device());
+    b.runtime = Some(if m.accelerated() { "wgpu" } else { "candle" }.into());
+    b.heads = Some(m.heads_device());
+    if let Some(why) = m.backbone_fallback() {
+        b.fallback = Some(why);
+    }
+    if let Some(d) = encode {
+        b.encode_ms = Some(millis(d));
+    }
+}
+
+/// Note where the backbone ran a detail pass (a zoomed-in region): not how long it took, since the last photo's
+/// times are its whole analysis and the backbone run in it.
+fn note_detail(shared: &Shared, m: &Sam3) {
+    note_run(shared, m, None);
+}
+
+fn millis(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 /// Decrements a counter when dropped (also when unwinding).
@@ -318,6 +475,11 @@ impl Worker {
         *self.shared.sam3_backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    /// Where the model runs (ran, once unloaded) and how long the last photo took.
+    pub fn backend(&self) -> Backend {
+        self.shared.backend.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// Queue `job`; returns at once.
     pub fn submit(&mut self, job: Job) -> Result<(), String> {
         if self.dead() {
@@ -366,6 +528,8 @@ impl Worker {
 #[derive(Default)]
 struct State {
     model: Option<(PathBuf, lightcraft_coreml::Runtime, Sam3)>,
+    /// Where the model was loaded to run, and whether candle's best device was the CPU then.
+    placement: Option<(Sam3Placement, bool)>,
     /// Core ML's warm-up of the loaded model, and where its row shows (issue #268).
     warm: Option<(Arc<dyn warm::Steps>, Option<crate::activity::Activity>)>,
     birefnet: Option<(PathBuf, lightcraft_coreml::Runtime, lightcraft_birefnet::BiRefNet)>,
@@ -417,6 +581,8 @@ fn warm_if_idle(state: &mut State, shared: &Shared) {
     }
 }
 
+/// The worker's loop. `placement`: where candle may run the models; a job that fails on its GPU (Metal on macOS) is
+/// retried on the CPU, which then keeps them for the rest of the session ([`Shared::gpu_failed`]).
 fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement: Placement) {
     let mut state = State::default();
     let mut queue: VecDeque<Job> = VecDeque::new();
@@ -464,9 +630,11 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
             let _ = job.reply.send(Outcome { id: job.id, tag: job.tag, result: Ok(None), superseded: true, notice: None, detail: Vec::new() });
             continue;
         }
-        // what a retry on the CPU needs (running the job takes them)
+        // on candle's GPU: what a retry on the CPU needs (running the job takes them); SAM 3 on the CPU chosen in
+        // Settings has nothing to retry
         let is_remote = (job.remote.is_some() || remote::configured().is_some()) && !matches!(job.kind, Kind::BiRefNet { .. });
-        let retry = (placement == Placement::Gpu && !is_remote).then(|| (job.kind.clone(), job.render.clone()));
+        let cpu_chosen = job.cpu && !matches!(job.kind, Kind::BiRefNet { .. });
+        let retry = (placement == Placement::Gpu && !is_remote && !cpu_chosen).then(|| (job.kind.clone(), job.render.clone()));
         // (a load during the job raises it; it ends with the job)
         let _loading = Flag(&shared.loading);
         let mut result = attempt(&mut state, shared, &mut job, placement);
@@ -477,16 +645,18 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
             let _ = job.reply.send(Outcome { id: job.id, tag: job.tag, result: Ok(None), superseded: true, notice: None, detail: Vec::new() });
             continue;
         }
-        let gpu_failed = match &result {
+        let failed_why = match &result {
             Err(Failure::Model(why)) => Some(why.clone()),
             _ => None,
         };
-        if let (Some(why), Some((kind, render))) = (gpu_failed, retry) {
+        if let (Some(why), Some((kind, render))) = (failed_why, retry) {
             // the GPU may be the cause (e.g. a kernel its compiler can't build, issue #1974): free
             // the model there and try once on the CPU
             log::warn!("SAM 3 failed on the GPU ({why}); trying the CPU");
             state = State::default();
             (job.kind, job.render) = (kind, render);
+            let reason = format!("the GPU couldn't run it ({why}); the CPU until LightCraft restarts");
+            *shared.gpu_failed.lock().unwrap_or_else(PoisonError::into_inner) = Some(reason);
             match attempt(&mut state, shared, &mut job, Placement::Cpu) {
                 Ok(r) => {
                     log::warn!("SAM 3 runs on the CPU from now on: it failed on the GPU and works on the CPU");
@@ -495,6 +665,8 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
                     result = Ok(r);
                 }
                 Err(Failure::Cancelled) => {
+                    // (not known whether the CPU works: the next job uses the GPU again)
+                    *shared.gpu_failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     state.publish(shared);
                     drop(done);
                     let _ =
@@ -504,6 +676,7 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
                 Err(e) => {
                     // the CPU fails too, so the GPU isn't the cause: the next job uses it again
                     log::warn!("SAM 3 failed on the CPU too: {}", e.message());
+                    *shared.gpu_failed.lock().unwrap_or_else(PoisonError::into_inner) = None;
                     state = State::default();
                 }
             }
@@ -530,8 +703,8 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
     }
 }
 
-/// Run `job` with the model on `placement`. A panic is a [`Failure::Model`] and drops what the
-/// model kept.
+/// Run `job` with candle's models on `placement` (SAM 3: on the CPU too when [`Shared::gpu_failed`] says the GPU
+/// failed this session). A panic is a [`Failure::Model`] and drops what the model kept.
 fn attempt(state: &mut State, shared: &Shared, job: &mut Job, placement: Placement) -> Result<Option<SegMask>, Failure> {
     match std::panic::catch_unwind(AssertUnwindSafe(|| run_job(state, shared, job, placement))) {
         Ok(r) => r,
@@ -545,11 +718,27 @@ fn attempt(state: &mut State, shared: &Shared, job: &mut Job, placement: Placeme
     }
 }
 
-/// The model for the job's folder and runtime, loading it on `placement` (candle's device) when needed.
-fn model<'a>(state: &'a mut State, shared: &Shared, job: &Job, placement: Placement) -> Result<&'a mut Sam3, Failure> {
-    let (dir, runtime) = (job.dir.as_path(), job.runtime);
-    if state.model.as_ref().is_none_or(|(d, r, _)| d != dir || *r != runtime) {
+/// The model for the job's folder and runtime, loading it when needed (and again when the GPU was switched on or off,
+/// or the CPU chosen or not: [`Job::cpu`]; or the GPU failed this session: [`Shared::gpu_failed`], see [`wanted`]).
+fn model<'a>(state: &'a mut State, shared: &Shared, job: &Job) -> Result<&'a mut Sam3, Failure> {
+    let (dir, runtime, cpu) = (job.dir.as_path(), job.runtime, job.cpu);
+    let failed = shared.gpu_failed.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let failed = failed.as_deref();
+    let now = state.placement.as_ref().map(|(_, best_is_cpu)| wanted(*best_is_cpu, cpu, failed));
+    let stale = state.placement.as_ref().zip(now.as_ref()).is_some_and(|((p, best_is_cpu), now)| moves(p, now, *best_is_cpu));
+    if let (false, Some((p, _)), Some(now)) = (stale, state.placement.as_mut(), now) {
+        // the same device for another reason (the choice, a GPU switch): the model stays, the reason it shows changes
+        if *p != now {
+            shared.backend.lock().unwrap_or_else(PoisonError::into_inner).fallback = match &now {
+                Sam3Placement::Cpu(why) => Some(why.clone()),
+                _ => None,
+            };
+            *p = now;
+        }
+    }
+    if stale || state.model.as_ref().is_none_or(|(d, r, _)| d != dir || *r != runtime) {
         state.model = None;
+        state.placement = None;
         state.cache = None;
         // (a running warm-up of the model before was paused by this job's `submit`)
         state.warm = None;
@@ -557,14 +746,24 @@ fn model<'a>(state: &'a mut State, shared: &Shared, job: &Job, placement: Placem
         // (until the job ends: Core ML plans each part at its first run, fork issue #353)
         shared.loading.store(true, Ordering::SeqCst);
         let t = web_time::Instant::now();
-        let device = match placement {
-            Placement::Gpu => lightcraft_segment::best_device(),
-            Placement::Cpu => lightcraft_segment::Device::Cpu,
-        };
-        let m = Sam3::load_with(dir, device, runtime)?;
-        log::info!("SAM 3 loaded in {:?} ({}, candle on the {})", t.elapsed(), m.backend(), if m.device().is_cpu() { "CPU" } else { "GPU" });
+        // with the CPU chosen (or forced) candle's best device isn't asked for (on macOS that sets up Metal):
+        // it counts as Metal on macOS and the CPU elsewhere when the choice changes back
+        let skip = cpu || failed.is_some() || lightcraft_gpu::env_off_reason().is_some();
+        let best = if skip { Device::Cpu } else { lightcraft_segment::best_device() };
+        let best_is_cpu = if skip { !cfg!(target_os = "macos") } else { best.is_cpu() };
+        let placement = wanted(best_is_cpu, cpu, failed);
+        let m = load(dir, best, &placement, runtime, lightcraft_gpu::sam3::backbone)?;
+        log::info!(
+            "SAM 3 loaded in {:?} ({}): the backbone on the {}, the rest on the {}",
+            t.elapsed(),
+            m.backend(),
+            m.backbone_device(),
+            m.heads_device()
+        );
+        note_loaded(shared, &m, &placement);
         state.warm = m.warm_up().map(|w| (Arc::new(w) as Arc<dyn warm::Steps>, job.activity.clone()));
         state.model = Some((dir.to_path_buf(), runtime, m));
+        state.placement = Some((placement, best_is_cpu));
         state.publish(shared);
     }
     state.model.as_mut().map(|(_, _, m)| m).ok_or_else(|| "the model did not load".into())
@@ -578,7 +777,7 @@ fn render(job: &mut Job) -> Result<Input, String> {
         Err(e) => {
             return Err(match &job.missing {
                 Some(path) => format!(
-                    "This photo's file is missing (moved or deleted), so it can't be analyzed for AI masks: {path}. Library ▸ Find Missing Photos can relink it."
+                    "This photo's file is missing (moved or deleted), so it can't be analyzed for AI masks: {path}. File → Find Missing Photos… can relink it."
                 ),
                 None => format!("couldn't render the photo for AI masks: {e}"),
             });
@@ -589,11 +788,12 @@ fn render(job: &mut Job) -> Result<Input, String> {
 }
 
 /// The model and the encoded photo `job.key` (rendering and encoding it when needed).
-fn encoded<'a>(state: &'a mut State, shared: &Shared, job: &mut Job, placement: Placement) -> Result<(&'a mut Sam3, &'a mut Encoded), Failure> {
+/// (`_placement` is BiRefNet's, which shares this: SAM 3 follows [`Job::cpu`] and [`Shared::gpu_failed`].)
+fn encoded<'a>(state: &'a mut State, shared: &Shared, job: &mut Job, _placement: Placement) -> Result<(&'a mut Sam3, &'a mut Encoded), Failure> {
     if job.cancel.load(Ordering::Relaxed) {
         return Err(Failure::Cancelled);
     }
-    model(state, shared, job, placement)?;
+    model(state, shared, job)?;
     if job.cancel.load(Ordering::Relaxed) {
         return Err(Failure::Cancelled);
     }
@@ -607,9 +807,25 @@ fn encoded<'a>(state: &'a mut State, shared: &Shared, job: &mut Job, placement: 
         let m = state.model.as_mut().map(|(_, _, m)| m).ok_or("the model did not load")?;
         m.set_cancel(Some(job.cancel.clone()));
         let t = web_time::Instant::now();
-        let mut enc = m.encode(&input.rgb, input.w, input.h)?;
+        let enc = m.encode(&input.rgb, input.w, input.h);
+        let encode = t.elapsed();
+        note_run(shared, m, None);
+        let mut enc = enc?;
         m.prepare_clicks(&mut enc)?;
-        log::info!("SAM 3 encoded {}×{} in {:?}", input.w, input.h, t.elapsed());
+        let analyze = t.elapsed();
+        // both times together, once the whole analysis worked: never one photo's encoder with another's total
+        {
+            let mut b = shared.backend.lock().unwrap_or_else(PoisonError::into_inner);
+            (b.encode_ms, b.analyze_ms) = (Some(millis(encode)), Some(millis(analyze)));
+        }
+        log::info!(
+            "SAM 3 analyzed {}×{} in {analyze:?}: backbone {encode:?} on the {}, click features {:?} on the {}",
+            input.w,
+            input.h,
+            m.backbone_device(),
+            analyze.saturating_sub(encode),
+            m.heads_device()
+        );
         state.cache = Some((job.key, enc));
     }
     let State { model, cache, .. } = state;
@@ -711,7 +927,10 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placeme
         }
         Kind::Text(text) => {
             let (m, enc) = encoded(state, shared, job, placement)?;
-            Ok(text_logits(m, enc, &text, TEXT_THRESHOLD, false)?.map(|l| SegMask::from_logits(side, &l)))
+            let logits = text_logits(m, enc, &text, TEXT_THRESHOLD, false)?;
+            // the text heads may have moved to the CPU on the way (a failure on the GPU)
+            shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
+            Ok(logits.map(|l| SegMask::from_logits(side, &l)))
         }
         Kind::Concept(text, main) => {
             let (m, enc) = encoded(state, shared, job, placement)?;
@@ -722,27 +941,32 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placeme
         Kind::Subject { focus } => {
             let (m, enc) = encoded(state, shared, job, placement)?;
             // (the reference score threshold, as Describe uses)
-            Ok(m.segment_subject(enc, focus, 0.5)?.map(|p| SegMask::from_logits(side, &p.logits)))
+            let subject = m.segment_subject(enc, focus, 0.5)?;
+            // the text heads may have moved to the CPU on the way (a failure on the GPU), as for Describe
+            shared.backend.lock().unwrap_or_else(PoisonError::into_inner).heads = Some(m.heads_device());
+            Ok(subject.map(|p| SegMask::from_logits(side, &p.logits)))
         }
         #[cfg(test)]
         #[allow(clippy::panic)]
         Kind::Panic => panic!("a test panic"),
         #[cfg(test)]
         #[allow(clippy::panic)]
-        Kind::FailOnGpu { panic } => match placement {
-            Placement::Gpu if panic => panic!("a test panic on the GPU"),
-            Placement::Gpu => Err(Failure::Model("a test error on the GPU".into())),
-            Placement::Cpu => Ok(None),
+        Kind::FailOnGpu { panic } => match shared.gpu_failed.lock().unwrap_or_else(PoisonError::into_inner).is_some() || job.cpu {
+            false if panic => panic!("a test panic on the GPU"),
+            false => Err(Failure::Model("a test error on the GPU".into())),
+            true => Ok(None),
         },
         Kind::Detail { prompt, region } => {
             let input = render(job)?;
             if job.cancel.load(Ordering::Relaxed) {
                 return Err(Failure::Cancelled);
             }
-            let m = model(state, shared, job, placement)?;
+            let m = model(state, shared, job)?;
             m.set_cancel(Some(job.cancel.clone()));
             let t = web_time::Instant::now();
-            let mut enc = m.encode(&input.rgb, input.w, input.h)?;
+            let enc = m.encode(&input.rgb, input.w, input.h);
+            note_detail(shared, m);
+            let mut enc = enc?;
             let (rw, rh) = (region[2] - region[0], region[3] - region[1]);
             if !(rw > 0.0 && rh > 0.0) {
                 return Ok(None);
@@ -861,6 +1085,7 @@ mod tests {
             id: 1,
             cancel: Arc::new(AtomicBool::new(false)),
             dir,
+            cpu: false,
             key: 1,
             render: None,
             missing: None,
@@ -915,72 +1140,6 @@ mod tests {
         assert!(!shared.encoding.load(Ordering::SeqCst));
     }
 
-    /// Run `kinds` in turn on a worker that starts on `placement`; their outcomes.
-    fn run_kinds(placement: Placement, kinds: Vec<Kind>) -> Vec<Outcome> {
-        let (tx, rx) = mpsc::channel();
-        let (jtx, jrx) = mpsc::channel();
-        let shared = Shared::default();
-        shared.pending.store(kinds.len(), Ordering::SeqCst);
-        for kind in kinds {
-            let mut j = job(Tag::Wait, &tx);
-            j.kind = kind;
-            jtx.send(j).unwrap();
-        }
-        drop(jtx);
-        run(&jrx, &shared, Duration::from_secs(60), placement);
-        assert_eq!(shared.pending.load(Ordering::SeqCst), 0, "counters reset");
-        assert!(!shared.encoding.load(Ordering::SeqCst));
-        rx.try_iter().collect()
-    }
-
-    #[test]
-    fn a_job_that_panics_on_the_gpu_runs_on_the_cpu_and_so_do_the_next_ones() {
-        // issue #1974: candle panics compiling a Metal kernel the GPU's compiler can't build
-        let out = run_kinds(Placement::Gpu, vec![Kind::FailOnGpu { panic: true }, Kind::FailOnGpu { panic: true }]);
-        assert_eq!(out.len(), 2);
-        assert!(matches!(out[0].result, Ok(None)), "retried on the CPU: {:?}", out[0].result.as_ref().err());
-        assert_eq!(out[0].notice.as_deref(), Some(GPU_FAILED));
-        assert!(matches!(out[1].result, Ok(None)), "the next job starts on the CPU");
-        assert_eq!(out[1].notice, None, "said once");
-    }
-
-    #[test]
-    fn a_model_error_on_the_gpu_is_retried_on_the_cpu_too() {
-        let out = run_kinds(Placement::Gpu, vec![Kind::FailOnGpu { panic: false }]);
-        assert!(matches!(out[0].result, Ok(None)));
-        assert_eq!(out[0].notice.as_deref(), Some(GPU_FAILED));
-    }
-
-    #[test]
-    fn a_job_that_fails_on_the_cpu_too_keeps_the_gpu() {
-        let out = run_kinds(Placement::Gpu, vec![Kind::Panic, Kind::FailOnGpu { panic: true }]);
-        assert!(out[0].result.as_ref().unwrap_err().contains("failed unexpectedly"));
-        assert_eq!(out[0].notice, None);
-        // not the GPU's fault: the next job tries the GPU first again
-        assert!(matches!(out[1].result, Ok(None)));
-        assert_eq!(out[1].notice.as_deref(), Some(GPU_FAILED));
-    }
-
-    #[test]
-    fn a_worker_on_the_cpu_never_tries_the_gpu() {
-        // no GPU in this build, or LIGHTCRAFT_GPU=0 / LIGHTCRAFT_GPU_BACKEND=off
-        let out = run_kinds(Placement::Cpu, vec![Kind::FailOnGpu { panic: true }]);
-        assert!(matches!(out[0].result, Ok(None)));
-        assert_eq!(out[0].notice, None);
-        if !lightcraft_segment::GPU_BUILD {
-            assert_eq!(Placement::initial(), Placement::Cpu);
-        }
-    }
-
-    #[test]
-    fn missing_model_files_are_not_retried_on_the_cpu() {
-        let out = run_kinds(Placement::Gpu, vec![Kind::Prepare]);
-        assert!(out[0].result.as_ref().unwrap_err().contains("not found"));
-        assert_eq!(out[0].notice, None);
-        let missing = lightcraft_segment::Error::Missing(PathBuf::from("models"));
-        assert!(matches!(Failure::from(missing), Failure::Other(_)));
-    }
-
     #[test]
     fn a_newer_request_for_the_same_selection_supersedes_a_queued_one() {
         let (tx, rx) = mpsc::channel();
@@ -1003,5 +1162,297 @@ mod tests {
         assert_eq!(out.len(), 3);
         assert!(out[0].superseded && out[1].superseded && !out[2].superseded);
         assert_eq!(shared.pending.load(Ordering::SeqCst), 0);
+    }
+
+    /// A model folder whose checkpoint holds no tensors: it loads with an accelerator, never in candle.
+    #[allow(clippy::unwrap_used)]
+    fn empty_model(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("lc-sam3-worker-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = 2u64.to_le_bytes().to_vec();
+        st.extend_from_slice(b"{}");
+        std::fs::write(dir.join(lightcraft_segment::WEIGHTS_FILE), st).unwrap();
+        std::fs::write(dir.join("vocab.json"), "{}").unwrap();
+        std::fs::write(dir.join("merges.txt"), "").unwrap();
+        dir
+    }
+
+    /// A GPU backbone that answers with zeros, or fails on every photo.
+    struct FakeGpu(bool);
+
+    impl BackboneAccel for FakeGpu {
+        fn forward(&self, _: &[f32]) -> Result<Vec<f32>, String> {
+            if self.0 { Err("device lost".into()) } else { Ok(vec![0.0; 1024 * 72 * 72]) }
+        }
+        fn device(&self) -> String {
+            "Fake GPU (Vulkan)".into()
+        }
+    }
+
+    fn fake_gpu(_: &WeightReader) -> Result<Box<dyn BackboneAccel>, String> {
+        Ok(Box::new(FakeGpu(false)))
+    }
+
+    fn failing_gpu(_: &WeightReader) -> Result<Box<dyn BackboneAccel>, String> {
+        Ok(Box::new(FakeGpu(true)))
+    }
+
+    fn no_gpu(_: &WeightReader) -> Result<Box<dyn BackboneAccel>, String> {
+        Err("no GPU adapter".into())
+    }
+
+    #[allow(clippy::panic)]
+    fn never(_: &WeightReader) -> Result<Box<dyn BackboneAccel>, String> {
+        panic!("the GPU backbone was built")
+    }
+
+    #[allow(clippy::unwrap_used)]
+    fn backend(shared: &Shared) -> Backend {
+        shared.backend.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn the_backbone_goes_to_the_gpu_only_where_candle_has_none_and_the_gpu_is_on() {
+        // macOS: candle runs everything on Metal, as before (the GPU switches are wgpu's)
+        assert_eq!(placement(false, None, false), Sam3Placement::Best);
+        assert_eq!(placement(false, Some("disabled by LIGHTCRAFT_GPU=0".into()), false), Sam3Placement::Best);
+        // elsewhere: the backbone on the GPU unless it is switched off
+        assert_eq!(placement(true, None, false), Sam3Placement::GpuBackbone);
+        let off = "disabled by the GPU rendering preference (app.gpu)";
+        assert_eq!(placement(true, Some(off.into()), false), Sam3Placement::Cpu(off.into()));
+    }
+
+    #[test]
+    fn the_cpu_chosen_in_settings_wins_on_every_platform() {
+        let chosen = Sam3Placement::Cpu(super::super::CPU_CHOSEN.into());
+        // macOS (Metal) and elsewhere, the GPU on or off
+        for best_is_cpu in [false, true] {
+            for off in [None, Some("disabled by LIGHTCRAFT_GPU=0".to_string())] {
+                assert_eq!(placement(best_is_cpu, off.clone(), true), chosen, "{best_is_cpu} {off:?}");
+            }
+        }
+        assert_eq!(super::super::CPU_CHOSEN, "the CPU is chosen in Settings (AI masks)");
+    }
+
+    #[test]
+    fn switching_the_gpu_or_the_choice_reloads_only_a_model_it_moves() {
+        let cpu = |why: &str| Sam3Placement::Cpu(why.into());
+        let chosen = || placement(true, None, true);
+        // the GPU switch: Metal stays; the wgpu backbone goes to the CPU and back
+        assert!(!moves(&Sam3Placement::Best, &placement(false, Some("off".into()), false), false));
+        assert!(moves(&Sam3Placement::GpuBackbone, &placement(true, Some("off".into()), false), true));
+        assert!(moves(&cpu("off"), &placement(true, None, false), true));
+        // without a GPU backbone candle's best device is the CPU: the GPU switch moves nothing
+        assert!(!moves(&Sam3Placement::Best, &cpu("off"), true));
+        assert!(!moves(&cpu("off"), &Sam3Placement::Best, true));
+        // the choice: Metal (macOS) or the GPU backbone to the CPU and back
+        assert!(moves(&Sam3Placement::Best, &placement(false, None, true), false));
+        assert!(moves(&placement(false, None, true), &placement(false, None, false), false));
+        assert!(moves(&Sam3Placement::GpuBackbone, &chosen(), true));
+        // the CPU for one reason or the other: it stays loaded
+        assert!(!moves(&cpu("disabled by LIGHTCRAFT_GPU=0"), &chosen(), true));
+        assert!(!moves(&chosen(), &cpu("disabled by LIGHTCRAFT_GPU=0"), false));
+        assert!(!moves(&Sam3Placement::GpuBackbone, &placement(true, None, false), true));
+    }
+
+    #[test]
+    fn with_the_cpu_chosen_the_gpu_backbone_is_never_built() {
+        let dir = empty_model("chosen");
+        // candle loads on the CPU (and fails: the checkpoint is empty), without touching the GPU
+        assert!(load(&dir, Device::Cpu, &placement(true, None, true), Default::default(), never).is_err());
+        assert!(load(&dir, Device::Cpu, &placement(false, None, true), Default::default(), never).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_gpu_backbone_loads_and_reports_where_it_runs() {
+        let dir = empty_model("gpu");
+        let mut m = load(&dir, Device::Cpu, &Sam3Placement::GpuBackbone, Default::default(), fake_gpu).unwrap();
+        let shared = Shared::default();
+        note_loaded(&shared, &m, &Sam3Placement::GpuBackbone);
+        let b = backend(&shared);
+        assert_eq!(
+            (b.device.as_deref(), b.runtime.as_deref(), b.heads.as_deref(), b.fallback.as_deref()),
+            (Some("Fake GPU (Vulkan)"), Some("wgpu"), Some("CPU"), None)
+        );
+        let enc = m.encode(&[0; 8 * 8 * 3], 8, 8);
+        note_run(&shared, &m, enc.is_ok().then_some(Duration::from_millis(812)));
+        assert_eq!(backend(&shared).encode_ms, Some(812));
+        let json = serde_json::to_value(backend(&shared)).unwrap();
+        assert_eq!(json["device"], "Fake GPU (Vulkan)");
+        assert_eq!(json["encodeMs"], 812);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn with_the_gpu_switched_off_the_gpu_backbone_is_never_built() {
+        let dir = empty_model("off");
+        let off = Sam3Placement::Cpu("disabled by LIGHTCRAFT_GPU_BACKEND=off".into());
+        // candle loads (and fails: the checkpoint is empty), without touching the GPU
+        assert!(load(&dir, Device::Cpu, &off, Default::default(), never).is_err());
+        assert!(load(&dir, Device::Cpu, &Sam3Placement::Best, Default::default(), never).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_gpu_that_cannot_be_used_leaves_the_backbone_to_the_cpu() {
+        let dir = empty_model("nogpu");
+        // without an adapter candle loads the backbone (failing here only for the empty checkpoint)
+        let e = load(&dir, Device::Cpu, &Sam3Placement::GpuBackbone, Default::default(), no_gpu).err().unwrap();
+        assert!(!e.to_string().contains("no GPU adapter"), "{e}");
+        // a GPU that fails on a photo: the CPU takes over, and the status says why
+        let mut m = load(&dir, Device::Cpu, &Sam3Placement::GpuBackbone, Default::default(), failing_gpu).unwrap();
+        let shared = Shared::default();
+        note_loaded(&shared, &m, &Sam3Placement::GpuBackbone);
+        assert_eq!(backend(&shared).runtime.as_deref(), Some("wgpu"));
+        let enc = m.encode(&[0; 8 * 8 * 3], 8, 8);
+        note_run(&shared, &m, enc.is_ok().then_some(Duration::from_millis(1)));
+        let b = backend(&shared);
+        assert_eq!((b.device.as_deref(), b.runtime.as_deref()), (Some("CPU"), Some("candle")));
+        assert!(b.fallback.as_deref().is_some_and(|f| f.contains("device lost")), "{b:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_environment_switches_and_a_failed_gpu_keep_the_model_on_the_cpu_also_on_macos() {
+        // candle's GPU failed this session: the CPU, with the reason, wherever candle has a GPU or not
+        for best_is_cpu in [false, true] {
+            assert_eq!(wanted(best_is_cpu, false, Some("the GPU couldn't run it")), Sam3Placement::Cpu("the GPU couldn't run it".into()));
+        }
+        // the CPU chosen in Settings still says so
+        assert_eq!(wanted(false, true, Some("x")), Sam3Placement::Cpu(super::super::CPU_CHOSEN.into()));
+        // otherwise as `placement`, with the environment switches deciding for Metal too
+        let want = match lightcraft_gpu::env_off_reason() {
+            Some(why) => Sam3Placement::Cpu(why.into()),
+            None => Sam3Placement::Best,
+        };
+        assert_eq!(wanted(false, false, None), want);
+    }
+
+    /// Run `kinds` in turn on a worker where candle has a GPU (`metal`) or not, the CPU chosen or not; their outcomes.
+    fn run_kinds(metal: bool, cpu: bool, kinds: Vec<Kind>) -> Vec<Outcome> {
+        let (tx, rx) = mpsc::channel();
+        let (jtx, jrx) = mpsc::channel();
+        let shared = Shared::default();
+        shared.pending.store(kinds.len(), Ordering::SeqCst);
+        for kind in kinds {
+            let mut j = job(Tag::Wait, &tx);
+            j.kind = kind;
+            j.cpu = cpu;
+            jtx.send(j).unwrap();
+        }
+        drop(jtx);
+        run(&jrx, &shared, Duration::from_secs(60), if metal { Placement::Gpu } else { Placement::Cpu });
+        assert_eq!(shared.pending.load(Ordering::SeqCst), 0, "counters reset");
+        assert!(!shared.encoding.load(Ordering::SeqCst));
+        rx.try_iter().collect()
+    }
+
+    /// The tests of the CPU fallback assume the GPU isn't switched off in the environment (it never is tried then).
+    fn gpu_allowed() -> bool {
+        let ok = lightcraft_gpu::env_off_reason().is_none();
+        if !ok {
+            lightcraft_testkit::skip!(Gpu, "the GPU is switched off in the environment");
+        }
+        ok
+    }
+
+    #[test]
+    fn a_job_that_panics_on_the_gpu_runs_on_the_cpu_and_so_do_the_next_ones() {
+        if !gpu_allowed() {
+            return;
+        }
+        // issue #1974: candle panics compiling a Metal kernel the GPU's compiler can't build
+        let out = run_kinds(true, false, vec![Kind::FailOnGpu { panic: true }, Kind::FailOnGpu { panic: true }]);
+        assert_eq!(out.len(), 2);
+        assert!(matches!(out[0].result, Ok(None)), "retried on the CPU: {:?}", out[0].result.as_ref().err());
+        assert_eq!(out[0].notice.as_deref(), Some(GPU_FAILED));
+        assert!(matches!(out[1].result, Ok(None)), "the next job starts on the CPU");
+        assert_eq!(out[1].notice, None, "said once");
+    }
+
+    #[test]
+    fn a_model_error_on_the_gpu_is_retried_on_the_cpu_too() {
+        if !gpu_allowed() {
+            return;
+        }
+        let out = run_kinds(true, false, vec![Kind::FailOnGpu { panic: false }]);
+        assert!(matches!(out[0].result, Ok(None)));
+        assert_eq!(out[0].notice.as_deref(), Some(GPU_FAILED));
+    }
+
+    #[test]
+    fn a_job_that_fails_on_the_cpu_too_keeps_the_gpu() {
+        if !gpu_allowed() {
+            return;
+        }
+        let out = run_kinds(true, false, vec![Kind::Panic, Kind::FailOnGpu { panic: true }]);
+        assert!(out[0].result.as_ref().unwrap_err().contains("failed unexpectedly"), "reported as before");
+        assert_eq!(out[0].notice, None);
+        // the next job still starts on the GPU, fails there and works on the CPU
+        assert!(matches!(out[1].result, Ok(None)));
+        assert_eq!(out[1].notice.as_deref(), Some(GPU_FAILED));
+    }
+
+    #[test]
+    fn missing_model_files_are_not_retried_on_the_cpu() {
+        let out = run_kinds(true, false, vec![Kind::Prepare]);
+        assert!(out[0].result.as_ref().unwrap_err().contains("not found"));
+        assert_eq!(out[0].notice, None);
+    }
+
+    #[test]
+    fn a_worker_on_the_cpu_never_tries_the_gpu() {
+        // the CPU chosen in Settings, and a build where candle has no GPU
+        for (metal, cpu) in [(true, true), (false, true)] {
+            let out = run_kinds(metal, cpu, vec![Kind::FailOnGpu { panic: true }]);
+            assert!(matches!(out[0].result, Ok(None)));
+            assert_eq!(out[0].notice, None);
+        }
+        // no GPU path (not macOS): a failure is reported, not retried
+        let out = run_kinds(false, false, vec![Kind::FailOnGpu { panic: false }]);
+        assert!(out[0].result.is_err());
+        assert_eq!(out[0].notice, None);
+    }
+
+    #[test]
+    fn a_cpu_model_kept_for_another_reason_shows_that_reason() {
+        let dir = empty_model("reason");
+        let shared = Shared::default();
+        let mut state = State::default();
+        let chosen = Sam3Placement::Cpu(super::super::CPU_CHOSEN.into());
+        // loaded with the CPU chosen (put there by hand: the empty checkpoint doesn't load)
+        state.placement = Some((chosen.clone(), true));
+        shared.backend.lock().unwrap().fallback = Some(super::super::CPU_CHOSEN.into());
+        // the choice goes back to Automatic while the CPU stays for another reason: the new reason shows (the reload
+        // that follows here is only because no model was in memory)
+        let why = "the GPU couldn't run it";
+        *shared.gpu_failed.lock().unwrap() = Some(why.into());
+        let (tx, _rx) = mpsc::channel();
+        let mut j = job(Tag::Wait, &tx);
+        j.dir = dir.clone();
+        let _ = model(&mut state, &shared, &j);
+        assert_eq!(backend(&shared).fallback.as_deref(), Some(why));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_detail_pass_leaves_the_last_photos_times_alone() {
+        let dir = empty_model("detail");
+        let mut m = load(&dir, Device::Cpu, &Sam3Placement::GpuBackbone, Default::default(), failing_gpu).unwrap();
+        let shared = Shared::default();
+        note_loaded(&shared, &m, &Sam3Placement::GpuBackbone);
+        {
+            let mut b = shared.backend.lock().unwrap();
+            (b.encode_ms, b.analyze_ms) = (Some(812), Some(900));
+        }
+        // the zoomed-in region: the GPU fails on it, and the status says where the backbone runs now
+        let _ = m.encode(&[0; 8 * 8 * 3], 8, 8);
+        note_detail(&shared, &m);
+        let b = backend(&shared);
+        assert_eq!((b.device.as_deref(), b.runtime.as_deref()), (Some("CPU"), Some("candle")));
+        assert!(b.fallback.as_deref().is_some_and(|f| f.contains("device lost")), "{b:?}");
+        assert_eq!((b.encode_ms, b.analyze_ms), (Some(812), Some(900)), "the last photo's times");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

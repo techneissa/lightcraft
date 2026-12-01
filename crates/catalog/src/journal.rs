@@ -47,7 +47,9 @@
 //! # Format versions
 //!
 //! The snapshot's `version` is the catalog format, and it covers the log beside it: the log has
-//! no header of its own, and is only ever appended to under a snapshot of this build's format.
+//! no header of its own, and is appended to under a snapshot of this build's format. (Except
+//! for a library left in an older format because its files could not be kept or its upgrade
+//! written: it goes on as it is, and its log gets this build's ops until a snapshot upgrades it.)
 //!
 //! | Version | Written by | Adds |
 //! |---|---|---|
@@ -67,6 +69,7 @@
 //! | 13 | Lens Blur (official) | `DevelopSettings.lens_blur`, `Mask.adjust.lens_blur` |
 //! | 13 | local camera profiles and macOS Colour (fork; its builds wrote them as 12 before 2026-11-08) | develop settings `profile.camera_colour = local` / `macos` (`CameraColour::{Local, Macos}`) and `profile.camera_profile` |
 //! | 14 | edited camera / lens / exposure values (fork; written as 13 before 2026-11-08) | `Meta.exif` (`ExifOverrides`: `camera`, `lens`, `focal_mm`, `aperture`, `shutter`, `iso`), in `SetMeta` and `AddPhoto` bodies |
+//! | 14 | bursts arranged by hand in Assisted Culling (official) | `Analysis.rank` |
 //! | fork 1 | the fork's own format name `lightcraft-catalog-fork` (2026-11-09) | nothing new: official 12 with the fork's 13 and 14 |
 //! | fork 2 | develop edits and History saved as what changed (#77) | log records `patchDevelop`, `patchPush`, `patchHistory`, `patchBatch` ([`crate::journal_delta`]); `Photo.history` steps after the first as `{label, patch}` ([`crate::history_serde`]) |
 //! | fork 3 | Match Look's residual Look (#90) | develop settings `look` (`ResidualLook`: `amount`, `lightness`, `cast`, `chroma`, `bands`), left out while empty |
@@ -93,12 +96,15 @@
 //! | fork 24 | Relight's rays in the sky (#330, `fork/relight.md`) | each light in `DevelopSettings.fork_relight.lights` may hold `skyRays` and `oppositeRays` (0..100), the rays' shape `rayCount` (3..60), `rayLength`, `rayWidth`, `rayVariation`, `rayDirection` (−180..180), `raySpread` (10..360), `raySoftness` and `rayBlocking`, `raysPlaced` (0 or 1), `raysX` and `raysY` (the rays' centre), each left out at its default (0, 0, 7, 60, 80, 80, 0, 360, 85, 60, 0, 0.5 and 0.1); an older build refuses the library |
 //! | fork 25 | several Reflections boxes (#363) | develop settings `reflection.area` is a list when it holds two or more boxes (up to 32); one box or a mask is written as before; an older build refuses the library |
 //! | fork 26 | Recolor (#460, `fork/color-swap.md`) | develop settings may hold `fork_color_swaps`, a list of up to 8 entries (`name`, `on`, `from` and `to` as `[r, g, b]` or null, `range`, `intensity`, `hue_range`, `sat_range`, `lum_range`, `softness`, `keep_lightness`), left out while empty; an older build refuses the library |
+//! | fork 27 | the official format 14's bursts arranged by hand (official update of 2026-12-01) | `Analysis.rank`, left out while the burst is as culling made it |
 //!
 //! Versions 1–14 are `"format":"lightcraft-catalog"` (13 means the official Lens Blur or the fork's camera
-//! profiles; their fields differ, so either reads exactly); the fork writes `"format":"lightcraft-catalog-fork"` from
+//! profiles, 14 the official bursts arranged by hand or the fork's edited camera values; their fields differ, so
+//! either reads exactly); the fork writes `"format":"lightcraft-catalog-fork"` from
 //! its version 1 on, with its own counter, so an official build refuses a fork library untouched and the same
 //! number never means two formats again ([`crate::fork_format`] says how each header reads). The first upgrade of
-//! an older snapshot keeps it as it was in `catalog.snap.before-upgrade`.
+//! an older snapshot keeps it as it was in `catalog.snap.before-upgrade` (fork), beside the files every upgrade
+//! keeps (next rules; an older fork format's are named `fork<N>` instead of `v<N>`).
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -112,7 +118,27 @@
 //! - **Opening an older format upgrades it**: right after loading, [`Journal::open`] writes a
 //!   snapshot in this build's format (also for a new library), before anything is appended — so a
 //!   library is never a mix, and older builds refuse it from then on instead of reading part of it.
-//!   [`LoadReport::upgraded_from`] says when that happened.
+//!   (Except where the upgrade can't be written or its files can't be kept: see the next rule.)
+//!   [`LoadReport::upgraded_from`] says when the upgrade happened at open.
+//! - **An upgrade keeps what it replaces**: older builds can't read the upgraded library, so the
+//!   files it was are first kept beside it as `catalog.snap.v<format>-<seq>` and
+//!   `catalog.log.v<format>-<seq>` (`seq`: the last change they hold), byte for byte
+//!   ([`LoadReport::kept`]; a damaged log is kept under its own name instead, as it always was).
+//!   A file already there under one of the names above is never replaced or removed (a library
+//!   restored from an older backup can reach the same format and change as a set kept before):
+//!   other bytes make both names end `-2` (then `-3`, … up to 100 sets, then the upgrade is
+//!   refused), the same bytes are the copy already. Put back under
+//!   their own names, they are the library as the older build left it (what a later snapshot
+//!   keeps is the library as it was at open: a torn tail already cut, and what a session of this
+//!   build appended while it stayed in its old format, which an older build may refuse). They stay unless the
+//!   library on disk is known to be in its old format still: an upgrade at open that did not
+//!   happen leaves none of the copies it wrote (one that was there before stays), and one that was written keeps its copy whatever fails after it.
+//!   Nothing removes them afterwards: they are the user's to delete. (Not where the store says
+//!   there is no going back, [`Store::keeps_replaced_formats`].) A library left in its old format
+//!   at open (its files couldn't be kept, or the upgrade couldn't be written) is upgraded by a
+//!   later snapshot (compaction, or closing), which first keeps the files as they were at open
+//!   (the snapshot, and the log up to where it ended then) and is not written when it can't. Those
+//!   files stay even if that snapshot then fails and the library is still in its old format.
 //! - **A newer format is refused, untouched**: a snapshot whose `version` is above [`VERSION`],
 //!   or a log record whose CRC matches (so it is exactly what was written) but whose op doesn't
 //!   parse, fails [`Journal::open`] with [`CatalogError::Newer`] before any file is modified — it
@@ -145,6 +171,29 @@ impl Default for SnapshotPolicy {
     }
 }
 
+/// How much an upgrade to this build's format is needed (see [`Journal::upgrade`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Upgrade {
+    /// The library may go on as it is if it can't be upgraded now.
+    May,
+    /// The library can't be used as it is: its damaged log would be appended to after the damage,
+    /// so the snapshot must also have replaced that log.
+    Repair,
+}
+
+/// The files kept for one upgrade (see [`Journal::keep_replaced`]).
+#[derive(Default)]
+struct Kept {
+    /// All of them: the snapshot, then the log.
+    names: Vec<String>,
+    /// Those this attempt wrote. The others were there already, byte for byte the same.
+    created: Vec<String>,
+}
+
+/// How many sets of kept files with the same format and change can stand side by side before a
+/// further one is refused (an upgrade that can't keep its files is not done).
+const MAX_KEPT_COPIES: u32 = 100;
+
 /// What happened while loading.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LoadReport {
@@ -166,10 +215,19 @@ pub struct LoadReport {
     /// No catalog files existed (a new library).
     pub created: bool,
     /// The library was in an older catalog format (`0` = before format versions: a log without a
-    /// snapshot) and was rewritten in this version's format ([`VERSION`]).
+    /// snapshot) and was rewritten in this version's format ([`VERSION`]). (Fork: also set when the
+    /// rewrite can't be written now, [`Journal::upgrade_pending`]; the number is the fork's own for a
+    /// `lightcraft-catalog-fork` library, see [`crate::fork_format`].)
     pub upgraded_from: Option<u32>,
     /// What [`Catalog::repair`] changed in a damaged snapshot (empty for a sound one).
     pub repaired: Vec<String>,
+    /// The files that upgrade replaced, kept beside the library under these names (the snapshot,
+    /// then the log; a file there was none of has no copy).
+    pub kept: Vec<String>,
+    /// The store keeps the files an upgrade replaces ([`Store::keeps_replaced_formats`]): a
+    /// store that doesn't (the browser's) has no copy of the library as it was, whatever else it
+    /// set aside (a damaged log).
+    pub kept_files: bool,
 }
 
 /// Where persistence time goes (reported by `library.info` → `persistence`; printed to stderr
@@ -236,6 +294,21 @@ pub struct Journal {
     /// `seq` of the last durable op.
     seq: u64,
     snapshot_seq: u64,
+    /// The snapshot in the store is still in an older format (`Some(format)`): the library was
+    /// not upgraded at open, because its files could not be kept or the upgrade could not be
+    /// written. A later snapshot (a compaction, or closing) writes the upgrade then,
+    /// and keeps the files first ([`Journal::keep_before_upgrade`]).
+    behind: Option<Header>,
+    /// What the library was at open while `behind` is set: the `seq` its files held and the
+    /// length of its log. Appends only add to the log after that, so the first `log_len` bytes
+    /// and the snapshot are the library as this session opened it, whatever is appended
+    /// meanwhile (an earlier session of this build may have appended already, while the library
+    /// stayed in its old format: that is in them, and an older build may refuse it).
+    behind_at: (u64, u64),
+    /// The files [`Journal::keep_before_upgrade`] kept for a snapshot that is not written yet,
+    /// and, once that snapshot is, the names for [`Journal::take_kept`].
+    kept_pending: Option<Vec<String>>,
+    kept_written: Vec<String>,
     log_records: u64,
     log_bytes: u64,
     pub policy: SnapshotPolicy,
@@ -336,9 +409,36 @@ fn newer(what: String) -> CatalogError {
     crate::fork_format::newer(what)
 }
 
+/// The number of format `h` as [`LoadReport::upgraded_from`] gives it.
+fn version_of(h: Header) -> u32 {
+    match h {
+        Header::Older { version, .. } => version,
+        Header::Current => VERSION,
+    }
+}
+
+/// How the names of kept files and the messages say format `h`: `v<N>` for an official (`lightcraft-catalog`)
+/// format, `fork<N>` for one of the fork's own (fork, `fork/catalog-format.md`), so two formats of one number never
+/// share a name.
+fn format_label(h: Header) -> String {
+    match h {
+        Header::Older { fork: false, version } => format!("v{version}"),
+        Header::Older { fork: true, version } => format!("fork{version}"),
+        Header::Current => format!("fork{VERSION}"),
+    }
+}
+
+/// How the header of the snapshot `bytes` reads ([`crate::fork_format::check`]); `None` when it can't be read, or is
+/// not one this build reads.
+fn header_of(bytes: &[u8]) -> Option<Header> {
+    let h: SnapHeader = serde_json::from_slice(bytes).ok()?;
+    crate::fork_format::check(&h.format, h.version).ok()
+}
+
 /// Keeps `snap` (the snapshot as read, in an older format) as [`BEFORE_UPGRADE`] before the first upgrade writes
-/// over it; a copy kept by an earlier upgrade stays as it is.
-fn keep_before_upgrade(store: &mut dyn Store, snap: &[u8]) -> Result<()> {
+/// over it; a copy kept by an earlier upgrade stays as it is (fork; every upgrade also keeps its files under their
+/// format's name, [`Journal::upgrade`]).
+fn keep_before_upgrade_copy(store: &mut dyn Store, snap: &[u8]) -> Result<()> {
     // (a cap of 0 bytes: `None` only when there is no copy yet, without reading one that is there)
     match store.read_capped(BEFORE_UPGRADE, 0) {
         Ok(None) => store
@@ -517,12 +617,16 @@ fn log_names_relight_first_form(header: Option<crate::fork_format::Header>) -> b
 
 impl Journal {
     /// Open (or create) the catalog in `store`: load the snapshot, replay the log, repair a torn
-    /// tail. Fails only if the snapshot itself is unreadable (then nothing is modified).
+    /// tail. Fails if the snapshot is unreadable or a newer LightCraft's (then nothing is
+    /// modified), or if the library is in an older format and its damaged log can't be replaced,
+    /// its snapshot can't be kept, or it can't be told whether its upgrade was written (see the
+    /// module docs → *Format versions*).
     pub fn open(mut store: Box<dyn Store>) -> Result<(Journal, Catalog, LoadReport)> {
         let mut report = LoadReport::default();
         let snap = store.read(SNAPSHOT).map_err(io)?;
         let log = store.read(LOG).map_err(io)?;
         report.created = snap.is_none() && log.is_none();
+        report.kept_files = store.keeps_replaced_formats();
         crate::history_serde::take_cut();
         let (mut catalog, snapshot_seq, header) = match &snap {
             Some(bytes) => {
@@ -550,6 +654,10 @@ impl Journal {
             store,
             seq: snapshot_seq,
             snapshot_seq,
+            behind: None,
+            behind_at: (0, 0),
+            kept_pending: None,
+            kept_written: Vec::new(),
             log_records: 0,
             log_bytes: 0,
             policy: SnapshotPolicy::default(),
@@ -639,25 +747,37 @@ impl Journal {
         }
 
         let log_cut = crate::history_serde::take_cut();
+        // (fork: a fork library from before the official update of 2026-12-01 saved the fork's processes as 9 and 10)
+        if let Some(h) = header {
+            crate::fork_format::renumber_processes(&mut catalog, h);
+        }
+        // An older (or snapshot-less) library is brought to this build's format before anything is appended: a
+        // snapshot in this format makes older builds refuse the library instead of misreading ops or dropping fields
+        // they don't know. (A log without a snapshot is format 0: there was no number yet.)
+        let older = (!report.created && header != Some(Header::Current)).then(|| header.unwrap_or(Header::Older { fork: false, version: 0 }));
         // Nothing was refused: an older snapshot is about to be rewritten in this format (upgrade or damage), so
-        // the first time it is kept as it was. A copy that can't be written leaves the library unchanged.
+        // the first time it is kept as it was (fork, `catalog.snap.before-upgrade`; beside the files every upgrade
+        // keeps, `Journal::upgrade`). A copy that can't be written leaves the library unchanged.
         if let (Some(bytes), Some(Header::Older { .. })) = (&snap, header) {
-            keep_before_upgrade(j.store.as_mut(), bytes)?;
+            keep_before_upgrade_copy(j.store.as_mut(), bytes)?;
         }
         // something the files hold didn't load (a record that didn't apply, a History cut short): a copy
         // of what holds it is kept before a snapshot replaces it, so it isn't lost on the next save,
         // and the snapshot gives later patches the state they will be made against
         let lost = Lost { damaged_at, failed: report.failed, log_cut, snap_cut, snapshot_seq };
         let kept = j.keep_what_did_not_load(&lost, &log, snap.as_deref())?;
-        drop(snap);
         j.shadow = Shadow::of(&catalog);
         if !kept.is_empty() {
             report.damaged = Some(kept.join(", "));
-            j.snapshot(&catalog)?;
+            match older {
+                // (its log goes either way: the snapshot it was is kept like any other upgrade's)
+                Some(from) => {
+                    report.kept = j.upgrade(&catalog, from, snap.as_deref(), &[], Upgrade::Repair)?.unwrap_or_default();
+                    report.upgraded_from = Some(version_of(from));
+                }
+                None => j.snapshot(&catalog)?,
+            }
         }
-        // Bring an older (or new, or snapshot-less) library to this version's format before
-        // anything is appended: a snapshot in this format makes older builds refuse the library
-        // instead of misreading ops or dropping fields they don't know.
         let mut log_reset = report.damaged.is_some();
         let mut upgrade_failed = false;
         if report.created {
@@ -666,31 +786,39 @@ impl Journal {
             if let Err(e) = j.store.write_atomic(SNAPSHOT, empty.as_bytes()) {
                 log::warn!("catalog: can't write the new library's snapshot: {e}");
             }
-        } else if report.damaged.is_none() && header != Some(Header::Current) {
-            report.upgraded_from = Some(match header {
-                Some(Header::Older { version, .. }) => version,
-                _ => 0,
-            });
-            match j.snapshot(&catalog) {
-                Ok(()) => {
-                    log_reset = true;
-                    if let Some(v) = report.upgraded_from {
-                        log::info!("catalog: upgraded from format v{v} to v{VERSION}");
-                    }
+        } else if let (Some(from), None) = (older, &report.damaged) {
+            // (fork: says the format it was in also when the upgrade can't be written now)
+            report.upgraded_from = Some(version_of(from));
+            // The library goes on as it is when it can't be upgraded now (its files can't be kept, or the snapshot
+            // can't be written); the next open tries again, and so does the next snapshot, which first keeps the
+            // files as they were at open (`behind_at`). Unlike the official build, nothing is appended meanwhile
+            // (fork, [`Journal::upgrade_pending`]): a record of this format under an older snapshot would be replayed
+            // as the older format's, so the engine writes a snapshot of what is in memory to carry on.
+            let written = j.stats.snapshots;
+            if let Some(kept) = j.upgrade(&catalog, from, snap.as_deref(), &log, Upgrade::May)? {
+                report.kept = kept;
+                log_reset = true;
+                if j.stats.snapshots == written {
+                    // upgraded, but the log could not be emptied: its records are all in the snapshot, so the
+                    // first append cuts them
+                    j.tail_dirty = true;
                 }
-                // nothing lost: the old files are intact and still load; retried on next open
-                Err(e) => {
-                    upgrade_failed = true;
-                    j.upgrade_pending = true;
-                    log::warn!("catalog: can't write the format v{VERSION} snapshot: {e}");
-                }
+            } else {
+                upgrade_failed = true;
+                j.upgrade_pending = true;
+                j.behind = Some(from);
             }
         }
+        drop(snap);
         if damaged_at.is_none() && good_end < log.len() {
             report.torn_bytes = (log.len() - good_end) as u64;
         }
         if !log_reset {
             j.end_log(good_end, log.len(), needs_newline, upgrade_failed)?;
+        }
+        if j.behind.is_some() {
+            // what the library was at open: the files a later snapshot keeps before it upgrades it
+            j.behind_at = (j.seq, j.log_bytes);
         }
         catalog.revision = 0;
         Ok((j, catalog, report))
@@ -719,6 +847,190 @@ impl Journal {
             kept.push(name);
         }
         Ok(kept)
+    }
+
+    /// Bring a library in format `from` to this build's: keep the files it was (`snap` and `log`,
+    /// see [`Journal::keep_replaced`]), then write the snapshot. `Some`: upgraded, with the names
+    /// of the files kept. `None` (only with [`Upgrade::May`]): not upgraded, and as it was, with
+    /// nothing kept. Otherwise that is an error: the library can't be used as it is.
+    ///
+    /// The kept files stay unless the library on disk is known to be in its old format still:
+    /// also when the snapshot was committed and something after it failed (emptying the log),
+    /// and when what is on disk can't be read to say.
+    fn upgrade(&mut self, catalog: &Catalog, from: Header, snap: Option<&[u8]>, log: &[u8], how: Upgrade) -> Result<Option<Vec<String>>> {
+        let label = format_label(from);
+        let refused = |what: &str, e: String| CatalogError::Io(format!("the library is in an older format ({label}) and {what}: {e}"));
+        let kept = match self.keep_replaced(from, snap, log) {
+            Ok(kept) => kept,
+            Err(e) if how == Upgrade::May => {
+                // not upgraded without its way back: it opens as it is; retried on next open
+                log::warn!("catalog: can't keep the format {label} files, so the library is not upgraded: {e}");
+                return Ok(None);
+            }
+            Err(e) => return Err(refused("its files can't be kept before it is upgraded", e.to_string())),
+        };
+        if let Err(e) = self.snapshot(catalog) {
+            match self.on_disk_header() {
+                // Committed all the same (the log could not be emptied): the library is upgraded,
+                // and its way back stays. Its log's records are in the snapshot and are passed
+                // over when it is read. Not so a damaged log, which would be appended to after
+                // its damage: the next open has to deal with it first.
+                Some(Some(Header::Current)) if how != Upgrade::Repair => log::warn!("catalog: upgraded to fork format v{VERSION}, but: {e}"),
+                Some(Some(Header::Current)) => return Err(refused("was upgraded, but its damaged log is still in place", e.to_string())),
+                // what is on disk can't be read to say: the way back stays
+                None => return Err(refused("it can't be told whether its upgrade was written", e.to_string())),
+                // Nothing lost: the old files are intact and still load. No copy of them from this
+                // attempt stays: there is nothing to go back from.
+                Some(_) => {
+                    self.forget_kept(&kept.created);
+                    if how != Upgrade::May {
+                        return Err(refused("can't be upgraded", e.to_string()));
+                    }
+                    log::warn!("catalog: can't write the format v{VERSION} snapshot: {e}");
+                    return Ok(None);
+                }
+            }
+        }
+        log::info!("catalog: upgraded from format {label} to fork v{VERSION}; the files it was are kept as {:?}", kept.names);
+        Ok(Some(kept.names))
+    }
+
+    /// The format of the snapshot in the store: `Some(None)` where there is none, `None` where
+    /// it can't be read to say.
+    fn on_disk_header(&mut self) -> Option<Option<Header>> {
+        match self.store.read(SNAPSHOT) {
+            Ok(None) => Some(None),
+            Ok(Some(bytes)) => header_of(&bytes).map(Some),
+            Err(_) => None,
+        }
+    }
+
+    /// Keep the files of a library in format `from` before an upgrade replaces them: `snap` and
+    /// `log` as they were read, under names that say their format and the last change they hold.
+    /// Returns the names (none where the store keeps none). All or nothing: on an error, what
+    /// this call wrote is removed again.
+    ///
+    /// A file that is in the way is never replaced or removed: a library restored from an older
+    /// backup can reach the same format and change as a set kept before, with other bytes. The
+    /// names then end `-2`, `-3`, … (for both files alike), the first that holds nothing, or
+    /// these very bytes (that file is reused, and is not this call's to remove).
+    fn keep_replaced(&mut self, from: Header, snap: Option<&[u8]>, log: &[u8]) -> std::io::Result<Kept> {
+        let mut kept = Kept::default();
+        if !self.store.keeps_replaced_formats() {
+            return Ok(kept);
+        }
+        let seq = self.seq;
+        let from = format_label(from);
+        let files: Vec<(&str, &[u8])> =
+            [(SNAPSHOT, snap), (LOG, (!log.is_empty()).then_some(log))].into_iter().filter_map(|(name, bytes)| Some((name, bytes?))).collect();
+        // (nothing is written until every name of the set is known to be free or ours)
+        let mut plan: Vec<(String, &[u8], bool)> = Vec::new();
+        'sets: for copy in 1..=MAX_KEPT_COPIES {
+            plan.clear();
+            for &(name, bytes) in &files {
+                let name = if copy == 1 { format!("{name}.{from}-{seq}") } else { format!("{name}.{from}-{seq}-{copy}") };
+                match self.store.read(&name)? {
+                    None => plan.push((name, bytes, true)),
+                    Some(there) if there == bytes => plan.push((name, bytes, false)),
+                    Some(_) => continue 'sets,
+                }
+            }
+            break;
+        }
+        if plan.len() != files.len() {
+            return Err(std::io::Error::other(format!("{MAX_KEPT_COPIES} sets of files kept as format {from} at change {seq} are in the way")));
+        }
+        for (name, bytes, write) in plan {
+            if write {
+                if let Err(e) = self.store.write_atomic(&name, bytes) {
+                    // (a write that says it failed may have landed all the same, a network share that
+                    // dropped its answer: the name was free, so what is there now is this call's)
+                    kept.created.push(name);
+                    self.forget_kept(&kept.created);
+                    return Err(e);
+                }
+                kept.created.push(name.clone());
+            }
+            kept.names.push(name);
+        }
+        Ok(kept)
+    }
+
+    /// Remove kept files that keep nothing (the upgrade they were for did not happen): only
+    /// those a call of [`Journal::keep_replaced`] wrote, never one that was there before.
+    fn forget_kept(&mut self, created: &[String]) {
+        for name in created {
+            if let Err(e) = self.store.remove(name) {
+                log::warn!("catalog: can't remove {name}: {e}");
+            }
+        }
+    }
+
+    /// A library that was left in an older format at open (see `behind`) keeps its files, as
+    /// they were then, before a snapshot upgrades it: the snapshot as it is (nothing writes it
+    /// until the upgrade) and the log up to its length at open (what was appended since is this
+    /// build's, which an older build may refuse). The names are those the open would have kept
+    /// them under (a name taken since ends `-2`, … as there), so files kept for an upgrade that
+    /// did not land are not left behind under other names. Kept once: when a snapshot failed and is tried again, they stay as they are
+    /// (the failed one may have landed all the same, and the snapshot is then no longer what
+    /// could be kept). A snapshot that is already in this build's format (that landed after its
+    /// files were kept, or before them, reporting a failure) is the upgrade done, with nothing
+    /// to keep. An error means they could not be kept (or read): the snapshot is not written, so
+    /// the library stays as it was, with its way back.
+    fn keep_before_upgrade(&mut self) -> Result<()> {
+        let Some(from) = self.behind else { return Ok(()) };
+        if self.kept_pending.is_some() {
+            return Ok(());
+        }
+        let snap = self.store.read(SNAPSHOT).map_err(io)?;
+        if let Some(bytes) = snap.as_deref() {
+            match header_of(bytes) {
+                Some(h) if h == from => {}
+                // the upgrade is written already: the snapshot after it is a plain one
+                Some(Header::Current) => {
+                    self.upgraded_later();
+                    return Ok(());
+                }
+                _ => {
+                    return Err(CatalogError::Io(format!("the snapshot is no longer in format {}, and can't be kept as it was", format_label(from))));
+                }
+            }
+        }
+        let mut log = self.store.read(LOG).map_err(io)?.unwrap_or_default();
+        let (seq, log_len) = self.behind_at;
+        log.truncate(usize::try_from(log_len).unwrap_or(usize::MAX));
+        let at = std::mem::replace(&mut self.seq, seq);
+        let kept = self.keep_replaced(from, snap.as_deref(), &log);
+        self.seq = at;
+        let kept = kept.map_err(io)?;
+        log::info!("catalog: the files of format {} are kept as {:?} before the upgrade", format_label(from), kept.names);
+        self.kept_pending = Some(kept.names);
+        Ok(())
+    }
+
+    /// The snapshot that upgrades a library left behind is durable: the files kept for it are
+    /// now the library's way back, for [`Journal::take_kept`] to tell.
+    fn upgraded_later(&mut self) {
+        self.behind = None;
+        if let Some(kept) = self.kept_pending.take() {
+            self.kept_written.extend(kept);
+        }
+    }
+
+    /// A snapshot reported a failure: one that landed all the same (a share that dropped its answer) and is in this
+    /// build's format did the upgrade, so the files kept for it are the way back now, to be told without waiting for
+    /// a later snapshot that succeeds.
+    fn upgraded_despite_error(&mut self) {
+        if self.behind.is_some() && self.on_disk_header() == Some(Some(Header::Current)) {
+            self.upgraded_later();
+        }
+    }
+
+    /// The files a snapshot kept when it upgraded a library that was left in an older format at
+    /// open (see `behind`), once, after it was written: [`LoadReport::kept`] has only what the
+    /// open kept. Empty when there are none.
+    pub fn take_kept(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.kept_written)
     }
 
     /// After loading, when no snapshot reset the log: cut its torn end (`good_end` of `len`
@@ -820,10 +1132,17 @@ impl Journal {
         }
         let t0 = web_time::Instant::now();
         let seq = self.seq.checked_add(unlogged).ok_or_else(|| CatalogError::Corrupt(format!("{SNAPSHOT}: op counter overflow")))?;
+        if let Err(e) = self.keep_before_upgrade() {
+            // not upgraded without its way back; try again later like any failed snapshot
+            self.stats.failed_snapshots += 1;
+            self.retry_at_records = self.log_records + self.policy.max_records;
+            return Err(e);
+        }
         let mut timing = match write_snapshot(self.store.as_mut(), seq, catalog) {
             Ok(t) => t,
             Err(e) => {
                 // nothing lost (the log is whole); don't retry on every append
+                self.upgraded_despite_error();
                 self.stats.failed_snapshots += 1;
                 self.retry_at_records = self.log_records + self.policy.max_records;
                 return Err(io(e));
@@ -833,6 +1152,7 @@ impl Journal {
         self.seq = seq;
         self.snapshot_seq = seq;
         self.shadow = Shadow::of(catalog);
+        self.upgraded_later();
         let t2 = web_time::Instant::now();
         // A crash here leaves old records in the log; they are skipped by seq on load.
         self.store.write_atomic(LOG, b"").map_err(io)?;
@@ -857,6 +1177,11 @@ impl Journal {
             return Ok(());
         }
         let t0 = web_time::Instant::now();
+        if let Err(e) = self.keep_before_upgrade() {
+            self.stats.failed_snapshots += 1;
+            self.retry_at_records = self.log_records + self.policy.max_records;
+            return Err(e);
+        }
         let Some(mut writer) = self.store.background_writer() else { return self.snapshot(catalog) };
         let copy = catalog.clone();
         let seq = self.seq;
@@ -910,6 +1235,7 @@ impl Journal {
             Ok(t) => t,
             Err(e) => {
                 // the log still holds every record: nothing lost, retry later
+                self.upgraded_despite_error();
                 self.stats.failed_snapshots += 1;
                 self.retry_at_records = self.log_records + self.policy.max_records;
                 log::error!("catalog: background snapshot failed: {e}");
@@ -920,6 +1246,7 @@ impl Journal {
         // Keep exactly the ones appended since (a crash before this rewrite skips the stale ones).
         let t1 = web_time::Instant::now();
         self.snapshot_seq = p.seq;
+        self.upgraded_later();
         if let Err(e) = self.store.write_atomic(LOG, &p.tail) {
             // the log stays whole (stale records are skipped on load); compact again later
             self.retry_at_records = self.log_records + self.policy.max_records;

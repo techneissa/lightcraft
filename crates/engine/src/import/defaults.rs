@@ -101,7 +101,7 @@ pub fn apply_import_defaults(s: &Session, p: &mut Photo) {
     let preset_colour = preset.is_some_and(|pr| pr.settings.pointer("/profile/camera_colour").is_some());
     match preset {
         Some(pr) => {
-            let look = std::sync::Arc::new(pr.apply(&base, 1.0));
+            let look = std::sync::Arc::new(crate::presets::apply_preset_to_photo(pr, &base, None, 1.0, &crate::media::source_info(p)));
             p.develop = look.clone();
             p.import_look = (*look != base).then_some(look);
         }

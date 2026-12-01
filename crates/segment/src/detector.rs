@@ -6,12 +6,16 @@
 //! the Python/PyTorch SAM 3 code of Hugging Face Transformers (`models/sam3/modeling_sam3.py`), Copyright The HuggingFace
 //! Team and Meta Platforms, Inc.; translated to Rust on candle and restructured. See NOTICE.
 
+use std::sync::{Mutex, OnceLock, PoisonError};
+
 use candle_core::{D, Device, IndexOp, Module, Tensor};
-use candle_nn::{Conv2d, Conv2dConfig, GroupNorm, LayerNorm, Linear, VarBuilder};
+use candle_nn::{Conv2d, Conv2dConfig, LayerNorm, Linear, VarBuilder};
 
 use crate::neck::{FPN, Neck};
-use crate::nn::{Attention, DecoderMlp, Mlp, TORCH_LN_EPS, cxcywh_to_xyxy, inverse_sigmoid, linear, ln, padding_bias, sine_grid, to_vec};
-use crate::{Error, Prediction, Result};
+use crate::nn::{
+    Attention, DecoderMlp, GroupNormRelu, Mlp, TORCH_LN_EPS, cxcywh_to_xyxy, inverse_sigmoid, linear, ln, padding_bias, sine_grid, to_vec,
+};
+use crate::{BackboneAccel, Error, Prediction, Result, cpu};
 
 const HIDDEN: usize = FPN;
 const HEADS: usize = 8;
@@ -43,6 +47,17 @@ pub struct Output {
     /// Semantic logits `[288, 288]` flattened: everything the prompt names, one mask without
     /// boundaries between instances.
     pub semantic: Vec<f32>,
+    /// The DETR encoder's memory `[1, 5184, 256]` (tests).
+    pub memory: Tensor,
+}
+
+/// Where the DETR encoder and the mask decoder may run outside candle: the model's accelerator (if it still has one),
+/// and why the encoder (`failed`) or the mask decoder (`masks_failed`) stopped running there (set on its first failure;
+/// from then on candle runs it).
+pub struct EncoderAccel<'a> {
+    pub accel: &'a Mutex<Option<Box<dyn BackboneAccel>>>,
+    pub failed: &'a OnceLock<String>,
+    pub masks_failed: &'a OnceLock<String>,
 }
 
 struct EncoderLayer {
@@ -89,7 +104,7 @@ pub struct Detector {
     prompt_attn: Attention,
     prompt_ln: LayerNorm,
     pixel_convs: Vec<Conv2d>,
-    pixel_norms: Vec<GroupNorm>,
+    pixel_norms: Vec<GroupNormRelu>,
     instance_proj: Conv2d,
     semantic_proj: Conv2d,
     mask_embedder: Vec<Linear>,
@@ -152,16 +167,20 @@ impl Detector {
             prompt_attn: Attention::new(HIDDEN, HIDDEN, HEADS, m.pp("prompt_cross_attn"))?,
             prompt_ln: ln(HIDDEN, TORCH_LN_EPS, m.pp("prompt_cross_attn_norm"))?,
             pixel_convs: (0..3).map(|i| Ok(candle_nn::conv2d(HIDDEN, HIDDEN, 3, conv3, p.pp(format!("conv_layers.{i}")))?)).collect::<Result<_>>()?,
-            pixel_norms: (0..3).map(|i| Ok(candle_nn::group_norm(8, HIDDEN, 1e-5, p.pp(format!("norms.{i}")))?)).collect::<Result<_>>()?,
+            pixel_norms: (0..3).map(|i| GroupNormRelu::new(8, HIDDEN, 1e-5, p.pp(format!("norms.{i}")))).collect::<Result<_>>()?,
             instance_proj: candle_nn::conv2d(HIDDEN, HIDDEN, 1, Conv2dConfig::default(), m.pp("instance_projection"))?,
             semantic_proj: candle_nn::conv2d(HIDDEN, 1, 1, Conv2dConfig::default(), m.pp("semantic_projection"))?,
             mask_embedder: (0..3).map(|i| linear(HIDDEN, HIDDEN, m.pp(format!("mask_embedder.layers.{i}")))).collect::<Result<_>>()?,
         })
     }
 
-    /// The detector's feature pyramid for the backbone output `[1, 1024, 72, 72]`.
-    pub fn features(&self, backbone: &Tensor) -> Result<Features> {
-        let levels = self.neck.forward(backbone, 3)?;
+    /// The detector's feature pyramid for the backbone output `[1, 1024, 72, 72]`, or from its neck's three
+    /// levels when they were computed elsewhere (an accelerator).
+    pub fn features(&self, backbone: &Tensor, levels: Option<Vec<Tensor>>) -> Result<Features> {
+        let levels = match levels {
+            Some(levels) => levels,
+            None => self.neck.forward(backbone, 3)?,
+        };
         let last = levels.last().ok_or_else(|| Error::Model("detector neck".into()))?;
         let (_, _, side, _) = last.dims4()?;
         let flat = last.flatten_from(2)?.transpose(1, 2)?.contiguous()?;
@@ -183,6 +202,9 @@ impl Detector {
         let dx = log_scale(coords.broadcast_sub(&pick(0, 2)?)?)?;
         let ey = self.rpb_y.forward(&dy)?; // [200, side, heads]
         let ex = self.rpb_x.forward(&dx)?;
+        if self.device.is_cpu() {
+            return cpu::box_bias(&ey, &ex);
+        }
         let m = ey.unsqueeze(2)?.broadcast_add(&ex.unsqueeze(1)?)?; // [200, side, side, heads]
         let m = m.reshape((QUERIES, side * side, HEADS))?.permute((2, 0, 1))?; // [heads, 200, side²]
         let m = m.pad_with_zeros(1, 1, 0)?; // the presence token attends everywhere
@@ -203,21 +225,160 @@ impl Detector {
         Ok(Tensor::cat(&[one(1)?, one(0)?, one(2)?, one(3)?], D::Minus1)?)
     }
 
-    /// Run the detector for one prompt's text features `[1, 32, 256]` (`valid` marks its real tokens).
-    pub fn predict(&self, f: &Features, text: &Tensor, valid: &[bool]) -> Result<Output> {
-        self.predict_cancellable(f, text, valid, None, None)?.ok_or_else(|| Error::Model("detector skipped without threshold".into()))
+    /// The DETR encoder: image tokens attend to themselves and to the prompt. Returns the memory `[1, 5184, 256]`.
+    /// `check` stops it between layers (the fork's cancel).
+    fn encode(&self, f: &Features, text: &Tensor, text_bias: &Tensor, check: &dyn Fn() -> Result<()>) -> Result<Tensor> {
+        let mut x = f.flat.clone();
+        for l in &self.encoder {
+            check()?;
+            let h = l.ln1.forward(&x)?;
+            let hp = (&h + &f.pos)?;
+            x = (&x + l.self_attn.forward(&hp, &hp, &h, None)?)?;
+            let h = l.ln2.forward(&x)?;
+            x = (&x + l.cross_attn.forward(&h, text, text, Some(text_bias))?)?;
+            let h = l.ln3.forward(&x)?;
+            x = l.mlp.forward_add(&h, &x)?;
+        }
+        Ok(x)
     }
 
-    /// Run the detector with an optional score `threshold` (when no query exceeds `threshold`, the
-    /// expensive 288×288 pixel decoder is skipped and `Ok(None)` is returned) and an optional
-    /// cancellation flag checked between layers.
+    /// [`Detector::encode`] on the accelerator; `None` when there is none, or it doesn't run the encoder or fails (the
+    /// first failure is logged and noted in `accel.failed`, and the accelerator isn't asked again). `Err` when the app is
+    /// closing.
+    fn encode_accelerated(&self, f: &Features, text: &Tensor, valid: &[bool], accel: &EncoderAccel) -> Result<Option<Tensor>> {
+        if accel.failed.get().is_some() {
+            return Ok(None);
+        }
+        let guard = accel.accel.lock().unwrap_or_else(PoisonError::into_inner);
+        // an accelerator for the backbone only: candle runs this, and that is no failure
+        let Some(a) = guard.as_ref().filter(|a| a.runs_detr_encoder()) else { return Ok(None) };
+        let image = to_vec(&f.flat)?;
+        let want = image.len();
+        // what the decoder can't use is a failure too: a wrong size, or NaN / ∞ from a broken kernel
+        let checked = a.detr_encoder(&image, &to_vec(&f.pos)?, &to_vec(text)?, valid).and_then(|out| {
+            if out.len() != want {
+                Err(format!("it returned {} values instead of {want}", out.len()))
+            } else if out.iter().any(|v| !v.is_finite()) {
+                Err("it returned values that are not numbers".into())
+            } else {
+                Ok(out)
+            }
+        });
+        match checked {
+            Ok(out) => Ok(Some(Tensor::from_vec(out, f.flat.dims(), &self.device)?)),
+            Err(e) if a.closing() => Err(Error::Model(e)),
+            Err(e) => {
+                log::warn!("SAM 3 DETR encoder not run on {} ({e}); using the {} for it from now on", a.device(), crate::device_name(&self.device));
+                let _ = accel.failed.set(format!("{}: {e}", a.device()));
+                Ok(None)
+            }
+        }
+    }
+
+    /// The mask decoder in candle: the per-query mask logits `[200, 288, 288]` for the encoder memory and the mask
+    /// embeddings `e` `[1, 200, 256]`.
+    fn masks(
+        &self,
+        f: &Features,
+        memory: &Tensor,
+        (text, text_bias): (&Tensor, &Tensor),
+        e: &Tensor,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<(Tensor, Vec<f32>)> {
+        // the encoder memory attends to the prompt, then a pixel decoder up to 288²
+        let mem = (memory + self.prompt_attn.forward(&self.prompt_ln.forward(memory)?, text, text, Some(text_bias))?)?;
+        let [l0, l1, _] = &f.levels[..] else { return Err(Error::Model("detector levels".into())) };
+        let mut prev = mem.transpose(1, 2)?.reshape((1, HIDDEN, f.side, f.side))?;
+        for (i, skip) in [l1, l0].into_iter().enumerate() {
+            check()?;
+            let (_, _, sh, sw) = skip.dims4()?;
+            prev = (prev.upsample_nearest2d(sh, sw)? + skip)?;
+            let (Some(conv), Some(norm)) = (self.pixel_convs.get(i), self.pixel_norms.get(i)) else {
+                return Err(Error::Model("pixel decoder".into()));
+            };
+            prev = norm.forward(&conv.forward(&prev)?)?;
+        }
+        check()?;
+        let inst = self.instance_proj.forward(&prev)?; // [1, 256, 288, 288]
+        let semantic = to_vec(&self.semantic_proj.forward(&prev)?)?;
+        let (_, c, mh, mw) = inst.dims4()?;
+        Ok((e.matmul(&inst.reshape((1, c, mh * mw))?)?.reshape((QUERIES, mh, mw))?, semantic))
+    }
+
+    /// [`Detector::masks`] on the accelerator (the semantic mask as one more row of the same product); `None` when there
+    /// is none, or it doesn't run the mask decoder or fails
+    /// (the first failure is logged and noted in `accel.masks_failed`, and the accelerator isn't asked again). `Err` when
+    /// the app is closing.
+    fn masks_accelerated(
+        &self,
+        f: &Features,
+        memory: &Tensor,
+        (text, valid): (&Tensor, &[bool]),
+        e: &Tensor,
+        accel: &EncoderAccel,
+    ) -> Result<Option<(Tensor, Vec<f32>)>> {
+        if accel.masks_failed.get().is_some() {
+            return Ok(None);
+        }
+        let guard = accel.accel.lock().unwrap_or_else(PoisonError::into_inner);
+        // an accelerator for the backbone only: candle runs this, and that is no failure
+        let Some(a) = guard.as_ref().filter(|a| a.runs_mask_decoder()) else { return Ok(None) };
+        let [l0, l1, _] = &f.levels[..] else { return Err(Error::Model("detector levels".into())) };
+        let (_, _, mh, mw) = l0.dims4()?;
+        // the instance projection folded into the embeddings: e · (W x + b) = (e W) x + e b, one product per pixel
+        let e = e.squeeze(0)?; // [200, 256]
+        let rows = e.matmul(&self.instance_proj.weight().reshape((HIDDEN, HIDDEN))?)?;
+        let mut bias = match self.instance_proj.bias() {
+            Some(b) => to_vec(&e.matmul(&b.unsqueeze(1)?)?)?,
+            None => vec![0.0; QUERIES],
+        };
+        // the semantic projection (1 × 1, 256 → 1) is one more row: the last mask is the semantic one
+        let rows = Tensor::cat(&[rows, self.semantic_proj.weight().reshape((1, HIDDEN))?], 0)?;
+        bias.push(match self.semantic_proj.bias() {
+            Some(b) => to_vec(b)?.first().copied().unwrap_or(0.0),
+            None => 0.0,
+        });
+        let want = (QUERIES + 1) * mh * mw;
+        // what the masks can't use is a failure too: a wrong size, or NaN / ∞ from a broken kernel
+        let checked = a.mask_decoder(&to_vec(memory)?, &to_vec(text)?, valid, [&to_vec(l1)?, &to_vec(l0)?], &to_vec(&rows)?, &bias).and_then(|out| {
+            if out.len() != want {
+                Err(format!("it returned {} values instead of {want}", out.len()))
+            } else if !out.iter().fold(true, |ok, v| ok & v.is_finite()) {
+                // without short-cutting, so that it vectorizes (17 M values)
+                Err("it returned values that are not numbers".into())
+            } else {
+                Ok(out)
+            }
+        });
+        match checked {
+            Ok(mut out) => {
+                let semantic = out.split_off(QUERIES * mh * mw);
+                Ok(Some((Tensor::from_vec(out, (QUERIES, mh, mw), &self.device)?, semantic)))
+            }
+            Err(e) if a.closing() => Err(Error::Model(e)),
+            Err(e) => {
+                log::warn!("SAM 3 mask decoder not run on {} ({e}); using the {} for it from now on", a.device(), crate::device_name(&self.device));
+                let _ = accel.masks_failed.set(format!("{}: {e}", a.device()));
+                Ok(None)
+            }
+        }
+    }
+
+    /// Run the detector for one prompt's text features `[1, 32, 256]` (`valid` marks its real tokens), the DETR encoder
+    /// and the mask decoder on `accel` when it runs them.
+    pub fn predict(&self, f: &Features, text: &Tensor, valid: &[bool], accel: &EncoderAccel) -> Result<Output> {
+        self.predict_cancellable(f, text, valid, (None, None), accel)?.ok_or_else(|| Error::Model("detector skipped without threshold".into()))
+    }
+
+    /// [`Detector::predict`] with an optional score `threshold` (when no query exceeds it, the expensive 288×288 pixel
+    /// decoder is skipped and `Ok(None)` is returned) and an optional cancellation flag checked between layers (fork).
     pub fn predict_cancellable(
         &self,
         f: &Features,
         text: &Tensor,
         valid: &[bool],
-        threshold: Option<f32>,
-        cancel: Option<&std::sync::atomic::AtomicBool>,
+        (threshold, cancel): (Option<f32>, Option<&std::sync::atomic::AtomicBool>),
+        accel: &EncoderAccel,
     ) -> Result<Option<Output>> {
         let check = || {
             if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
@@ -229,19 +390,11 @@ impl Detector {
         let text = text.clone();
         let text_bias = padding_bias(valid, &self.device)?;
 
-        // DETR encoder: image tokens attend to themselves and to the prompt
-        let mut x = f.flat.clone();
-        for l in &self.encoder {
-            check()?;
-            let h = l.ln1.forward(&x)?;
-            let hp = (&h + &f.pos)?;
-            x = (&x + l.self_attn.forward(&hp, &hp, &h, None)?)?;
-            let h = l.ln2.forward(&x)?;
-            x = (&x + l.cross_attn.forward(&h, &text, &text, Some(&text_bias))?)?;
-            let h = l.ln3.forward(&x)?;
-            x = (&x + l.mlp.forward(&h)?)?;
-        }
-        let memory = x;
+        let memory = match self.encode_accelerated(f, &text, valid, accel)? {
+            Some(memory) => memory,
+            None => self.encode(f, &text, &text_bias, &check)?,
+        };
+        check()?;
 
         // DETR decoder: presence token + 200 queries with iterative box refinement
         let mut boxes = candle_nn::ops::sigmoid(&self.reference_points)?;
@@ -259,7 +412,7 @@ impl Detector {
             h = l.text_ln.forward(&(&h + l.text_attn.forward(&q, &text, &text, Some(&text_bias))?)?)?;
             let q = (&h + &qpos)?;
             h = l.vision_ln.forward(&(&h + l.vision_attn.forward(&q, &key_pos, &memory, Some(&bias))?)?)?;
-            h = l.mlp_ln.forward(&(&h + l.mlp.forward(&h)?)?)?;
+            h = l.mlp_ln.forward(&l.mlp.forward_add(&h, &h)?)?;
             let qh = self.out_ln.forward(&h.narrow(1, 1, QUERIES)?)?;
             boxes = candle_nn::ops::sigmoid(&(self.box_head.forward(&qh)? + inverse_sigmoid(&boxes)?)?)?;
             let p = self.presence_head.forward(&self.presence_ln.forward(&h.narrow(1, 0, 1)?)?)?;
@@ -291,23 +444,7 @@ impl Detector {
         }
         check()?;
 
-        // masks: the encoder memory attends to the prompt, then a pixel decoder up to 288²
-        let mem = (&memory + self.prompt_attn.forward(&self.prompt_ln.forward(&memory)?, &text, &text, Some(&text_bias))?)?;
-        let [l0, l1, _] = &f.levels[..] else { return Err(Error::Model("detector levels".into())) };
-        let mut prev = mem.transpose(1, 2)?.reshape((1, HIDDEN, f.side, f.side))?;
-        for (i, skip) in [l1, l0].into_iter().enumerate() {
-            check()?;
-            let (_, _, sh, sw) = skip.dims4()?;
-            prev = (prev.upsample_nearest2d(sh, sw)? + skip)?;
-            let (Some(conv), Some(norm)) = (self.pixel_convs.get(i), self.pixel_norms.get(i)) else {
-                return Err(Error::Model("pixel decoder".into()));
-            };
-            prev = norm.forward(&conv.forward(&prev)?)?.relu()?;
-        }
-        check()?;
-        let inst = self.instance_proj.forward(&prev)?; // [1, 256, 288, 288]
-        let semantic = to_vec(&self.semantic_proj.forward(&prev)?)?;
-        let (_, c, mh, mw) = inst.dims4()?;
+        // masks: each query's mask embedding against the mask decoder's per-pixel output
         let mut e = queries.clone();
         for (i, l) in self.mask_embedder.iter().enumerate() {
             e = l.forward(&e)?;
@@ -315,10 +452,13 @@ impl Detector {
                 e = e.relu()?;
             }
         }
-        let masks = e.matmul(&inst.reshape((1, c, mh * mw))?)?.reshape((QUERIES, mh, mw))?;
+        let (masks, semantic) = match self.masks_accelerated(f, &memory, (&text, valid), &e, accel)? {
+            Some(masks) => masks,
+            None => self.masks(f, &memory, (&text, &text_bias), &e, &check)?,
+        };
         let boxes = cxcywh_to_xyxy(&boxes)?;
         let bv = to_vec(&boxes)?;
-        Ok(Some(Output { masks, logits: logits_vec, presence: presence_val, boxes: bv.as_chunks::<4>().0.to_vec(), text, semantic }))
+        Ok(Some(Output { masks, logits: logits_vec, presence: presence_val, boxes: bv.as_chunks::<4>().0.to_vec(), text, semantic, memory }))
     }
 }
 
@@ -491,7 +631,61 @@ pub fn subject(outs: &[Output], threshold: f32, focus: Option<(f32, f32)>) -> Op
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
+    use crate::Sam3;
+
+    /// The real checkpoint in `$LIGHTCRAFT_SAM3_DIR` (as the GPU tests), or `None` (the test skips) without it or when it
+    /// doesn't load.
+    fn model() -> Option<Sam3> {
+        let dir = std::env::var_os("LIGHTCRAFT_SAM3_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)?;
+        if !crate::is_model_dir(&dir) {
+            return None;
+        }
+        match Sam3::load_on(&dir, Device::Cpu) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                eprintln!("the model in {} doesn't load: {e}", dir.display());
+                None
+            }
+        }
+    }
+
+    fn values(t: &Tensor) -> Vec<f32> {
+        t.flatten_all().unwrap().to_vec1().unwrap()
+    }
+
+    #[test]
+    fn the_box_bias_matches_the_tensor_ops_on_random_boxes() {
+        let Some(mut m) = model() else {
+            lightcraft_testkit::skip!(Model, "SAM 3 not installed (set LIGHTCRAFT_SAM3_DIR)");
+            return;
+        };
+        let (det, _, _) = m.detector_parts().unwrap();
+        let side = 72;
+        for _ in 0..3 {
+            let centres = Tensor::rand(0f32, 1.0, (1, QUERIES, 2), &Device::Cpu).unwrap();
+            let sizes = Tensor::rand(0.01f32, 0.6, (1, QUERIES, 2), &Device::Cpu).unwrap();
+            let boxes = Tensor::cat(&[centres, sizes], 2).unwrap();
+            let got = det.rpb(&boxes, side).unwrap();
+            // what the other devices run, from the same row and column terms
+            let xyxy = cxcywh_to_xyxy(&boxes).unwrap().squeeze(0).unwrap();
+            let coords = Tensor::arange(0u32, side as u32, &Device::Cpu).unwrap().to_dtype(candle_core::DType::F32).unwrap();
+            let coords = coords.affine(1.0 / side as f64, 0.0).unwrap().reshape((1, side, 1)).unwrap();
+            let term = |mlp: &DecoderMlp, a: usize, b: usize| {
+                let pick = Tensor::cat(&[xyxy.narrow(1, a, 1).unwrap(), xyxy.narrow(1, b, 1).unwrap()], 1).unwrap().unsqueeze(1).unwrap();
+                let d = (coords.broadcast_sub(&pick).unwrap() * 8.0).unwrap();
+                let d = d.sign().unwrap().mul(&((d.abs().unwrap() + 1.0).unwrap().log().unwrap() / 8f64.ln()).unwrap()).unwrap();
+                mlp.forward(&d).unwrap()
+            };
+            let (ey, ex) = (term(&det.rpb_y, 1, 3), term(&det.rpb_x, 0, 2));
+            let want = ey.unsqueeze(2).unwrap().broadcast_add(&ex.unsqueeze(1).unwrap()).unwrap();
+            let want = want.reshape((QUERIES, side * side, HEADS)).unwrap().permute((2, 0, 1)).unwrap().pad_with_zeros(1, 1, 0).unwrap();
+            assert_eq!(got.dims(), [1, HEADS, 1 + QUERIES, side * side]);
+            assert_eq!(values(&got), values(&want));
+        }
+    }
 
     /// A group in front is kept, the crowd behind isn't; the camera's focus decides: on a person,
     /// that person and the others as large; on nobody, nothing (the object there is the subject).
@@ -556,6 +750,7 @@ mod tests {
             boxes: vec![[0.0; 4]; 3],
             text: Tensor::zeros(1, candle_core::DType::F32, &Device::Cpu).unwrap(),
             semantic: semantic.to_vec(),
+            memory: Tensor::zeros(1, candle_core::DType::F32, &Device::Cpu).unwrap(),
         };
         let semantic = [5.0, 6.0, 4.0, 6.0, 5.0];
         let merged = merge(&output([4.0, 4.0, -6.0], &semantic), 0.5, false).unwrap();
@@ -584,6 +779,7 @@ mod tests {
             boxes: vec![[0.0; 4]; rows.len()],
             text: Tensor::zeros(1, candle_core::DType::F32, &Device::Cpu).unwrap(),
             semantic: vec![],
+            memory: Tensor::zeros(1, candle_core::DType::F32, &Device::Cpu).unwrap(),
         };
         let selected = |m: &Prediction| m.logits.iter().map(|l| *l > 0.0).collect::<Vec<_>>();
         let all = merge(&output([4.0; 3], &rows), 0.5, false).unwrap();

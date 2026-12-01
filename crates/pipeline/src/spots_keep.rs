@@ -325,7 +325,10 @@ pub fn pre_spot_sections(s: &lightcraft_develop::DevelopSettings) -> [bool; 2] {
 /// balance, defringe, the local tone mapping). Red eye is drawn after them either way.
 pub fn key(info: &SourceInfo, p: &Plan<'_>) -> u64 {
     let s = &*p.settings;
-    crate::hash_of((learned_key(p), before_spots(info, s, p.spots_after_wb), format!("{:?}", s.optics), pre_spot_sections(s)))
+    // (the process picks how spots heal and, before them in the new order, which white-balance matrix: Update to
+    // Current Process, undo)
+    let process = ((!s.spots.is_empty()).then(|| crate::spots::HealMethod::of(s)), crate::local::checked_wb(s));
+    crate::hash_of((learned_key(p), before_spots(info, s, p.spots_after_wb), format!("{:?}", s.optics), pre_spot_sections(s), process))
 }
 
 /// What the image the Classic spots read holds beyond the resampled source: in the old order ([`spots_after_wb`]), the
@@ -546,7 +549,7 @@ pub fn lin_cpu_pre_retouch(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>, ke
     };
     let (classic, _) = layer(img, (key(info, p), under.as_deref()), kept.map(|k| &k.classic), cnew, prepare, |img, i| {
         if let Some(sp) = s.spots.get(i) {
-            spots::apply(img, std::slice::from_ref(sp), &p.frame, ppl);
+            spots::apply(img, std::slice::from_ref(sp), &p.frame, ppl, spots::HealMethod::of(s));
         }
         true
     });

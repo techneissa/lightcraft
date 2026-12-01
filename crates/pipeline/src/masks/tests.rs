@@ -494,7 +494,7 @@ fn flow_is_coverage_per_radius_travelled_as_in_lightroom() {
     use lightcraft_develop::Process;
     let line = vec![Point::new(0.1, 0.5), Point::new(0.9, 0.5)];
     for (flow, lightroom) in [(25.0, 0.41), (50.0, 0.76), (100.0, 1.0)] {
-        let a = straight_stroke(Process::V9, flow, line.clone());
+        let a = straight_stroke(Process::V15, flow, line.clone());
         let keep = 1.0 - flow as f32 / 100.0;
         let centre = a.get(200, 50);
         assert!((centre - (1.0 - keep.powi(2))).abs() < 0.03, "Flow {flow}: centre {centre}");
@@ -517,7 +517,7 @@ fn flow_does_not_depend_on_how_fast_the_stroke_was_painted() {
     let fast = vec![Point::new(0.1, 0.5), Point::new(0.9, 0.5)];
     // one sample per output pixel
     let slow: Vec<Point> = (40..=360).map(|x| Point::new(x as f64 / 400.0, 0.5)).collect();
-    let (f, s) = (straight_stroke(Process::V9, 25.0, fast.clone()).get(200, 50), straight_stroke(Process::V9, 25.0, slow.clone()).get(200, 50));
+    let (f, s) = (straight_stroke(Process::V15, 25.0, fast.clone()).get(200, 50), straight_stroke(Process::V15, 25.0, slow.clone()).get(200, 50));
     assert!((f - s).abs() < 0.02, "fast {f} vs slow {s}");
     let (f8, s8) = (straight_stroke(Process::V8, 25.0, fast).get(200, 50), straight_stroke(Process::V8, 25.0, slow).get(200, 50));
     assert!(s8 > f8, "before V9 a slow stroke builds up more: {f8} vs {s8}");
@@ -527,7 +527,7 @@ fn flow_does_not_depend_on_how_fast_the_stroke_was_painted() {
 #[test]
 fn a_click_paints_its_flow() {
     use lightcraft_develop::Process;
-    for p in [Process::V8, Process::V9] {
+    for p in [Process::V8, Process::V15] {
         let a = straight_stroke(p, 40.0, vec![Point::new(0.5, 0.5)]);
         assert!((a.get(200, 50) - 0.4).abs() < 1e-4, "{p:?}: {}", a.get(200, 50));
     }
@@ -937,8 +937,8 @@ fn a_stroke_is_feathered_as_one_dab_is() {
     let r = 20.0;
     for feather in [100.0, 50.0] {
         let hard = r * (1.0 - feather / 100.0);
-        let new = feathered_stroke(Process::V10, 100.0, feather);
-        let old = feathered_stroke(Process::V9, 100.0, feather);
+        let new = feathered_stroke(Process::V16, 100.0, feather);
+        let old = feathered_stroke(Process::V15, 100.0, feather);
         // rows below the line: pixel centre y + 0.5 is that far from it
         for row in 50..72 {
             let dd = row as f64 + 0.5 - 50.0;
@@ -963,8 +963,8 @@ fn a_stroke_is_feathered_as_one_dab_is() {
 fn below_full_flow_the_centre_builds_up_whatever_the_feather_and_the_edge_falls_off() {
     use lightcraft_develop::Process;
     for flow in [25.0, 50.0] {
-        let new = feathered_stroke(Process::V10, flow, 100.0);
-        let hard = feathered_stroke(Process::V10, flow, 0.0);
+        let new = feathered_stroke(Process::V16, flow, 100.0);
+        let hard = feathered_stroke(Process::V16, flow, 0.0);
         let want = 1.0 - (1.0 - flow as f32 / 100.0).powi(2);
         let n = new.get(200, 50);
         assert!((n - want).abs() < 0.03, "Flow {flow}: centre {n}, {want} by Flow per radius travelled");
@@ -974,7 +974,7 @@ fn below_full_flow_the_centre_builds_up_whatever_the_feather_and_the_edge_falls_
             assert!(new.get(200, row) <= hard.get(200, row) + 1e-6, "Flow {flow}: never more than the hard brush (row {row})");
         }
     }
-    let old = feathered_stroke(Process::V9, 25.0, 100.0).get(200, 50);
+    let old = feathered_stroke(Process::V15, 25.0, 100.0).get(200, 50);
     assert!(old < 0.3, "V9's soft brush is weaker at its centre: {old}");
 }
 
@@ -983,7 +983,7 @@ fn below_full_flow_the_centre_builds_up_whatever_the_feather_and_the_edge_falls_
 fn a_hard_brush_is_unchanged_by_the_stroke_feather() {
     use lightcraft_develop::Process;
     for flow in [25.0, 100.0] {
-        assert_eq!(feathered_stroke(Process::V10, flow, 0.0).data, feathered_stroke(Process::V9, flow, 0.0).data, "Flow {flow}");
+        assert_eq!(feathered_stroke(Process::V16, flow, 0.0).data, feathered_stroke(Process::V15, flow, 0.0).data, "Flow {flow}");
     }
 }
 
@@ -1017,7 +1017,7 @@ fn an_auto_mask_stroke_on_a_flat_area_is_feathered_as_one_dab_is() {
         };
         shape_alpha(&MaskShape::Brush { strokes: vec![s] }, &f, w, h, &img, &l, 0.0, None)
     };
-    let (new, old) = (paint(Process::V10), paint(Process::V9));
+    let (new, old) = (paint(Process::V16), paint(Process::V15));
     for row in 50..72 {
         let want = dab_alpha(row as f64 + 0.5 - 50.0, 20.0, 0.0);
         let got = new.get(200, row);

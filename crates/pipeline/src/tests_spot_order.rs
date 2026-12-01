@@ -89,7 +89,7 @@ fn the_old_order_draws_the_spots_on_the_white_balanced_image() {
         let mut img = p.frame.sample(&src, p.w, p.h);
         let mut by_hand = img.clone();
         crate::lin_cpu_pre_retouch(&mut img, &info, &p);
-        let spot = |i: &mut Rgb32f| crate::spots::apply(i, &p.settings.spots, &p.frame, p.px_per_long);
+        let spot = |i: &mut Rgb32f| crate::spots::apply(i, &p.settings.spots, &p.frame, p.px_per_long, crate::spots::HealMethod::of(&p.settings));
         if after_wb {
             crate::local::white_balance(&mut by_hand, &info, &s);
             spot(&mut by_hand);

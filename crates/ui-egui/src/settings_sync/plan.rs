@@ -376,7 +376,6 @@ fn carry_over(old: &mut UiState, next: &mut UiState) {
     keep!(
         toast,
         status,
-        preview_build_seen,
         unsaved_seen,
         frame_rate,
         right_hidden,

@@ -84,7 +84,6 @@ pub fn start_brush(app: &mut LightcraftApp, p: &Value) -> Result<(), String> {
         result?;
         // a Subtract part starts on Erase (it takes away from the mask), any other on Add
         app.ui.brush_erase = p.get("op").and_then(Value::as_str) == Some("subtract");
-        app.ui.mask_overlay = true;
         select_last_part(app);
     }
     if let Some(k) = component {
@@ -174,7 +173,8 @@ pub fn delete_selected(app: &mut LightcraftApp) -> bool {
         return true;
     }
     if app.session.active_mask.is_some() {
-        let _ = app.run("mask.delete", json!({}));
+        // (also forgets whether O hid its overlay: `delete_mask`)
+        crate::panels::masking::delete_mask(app, None);
         return true;
     }
     false
@@ -322,6 +322,11 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
         let sel = selected == Some(i) || chosen.contains(&i);
         announce_selected(&resp, label.clone(), sel);
         register(ui, format!("component:{i}"), r);
+        // the pointer on a part's row shows the whole mask's overlay, to see where it is (the overlay rule:
+        // `panels::detail::overlay_mask`)
+        if ui.rect_contains_pointer(r) {
+            app.ui.mask_hover = app.session.active().map(|photo| (photo, m.id));
+        }
         let hot = sel || resp.hovered() || ui.rect_contains_pointer(r);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

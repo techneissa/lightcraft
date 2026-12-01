@@ -281,7 +281,9 @@ impl Replay {
         if let Some(op) = op {
             let mut ids = Vec::new();
             op_ids(&op, &mut ids);
-            if let Err(e) = catalog.apply(op) {
+            // (a batch that was only partly taken back when it was applied is logged as it was: replaying it is not
+            // damage, see `Catalog::replay_op`)
+            if let Err(e) = catalog.replay_op(op) {
                 // nothing of it applied: every photo it changes missed a change
                 self.broken.extend(ids);
                 skipped.push((PhotoId(0), e.to_string()));

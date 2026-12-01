@@ -104,7 +104,10 @@ impl crate::Session {
         // Temporary "before" settings must not replace the photo's cached develop hash.
         let settings_hash =
             if before { settings.hash64() ^ crate::files::render_key(&settings) } else { self.media.settings_hashes.get(id, &settings) };
-        let salt = self.media.denoise_salt(id, &settings) ^ self.lama.cache_salt(&settings);
+        // AI Defringe's correction, when it is on and made: its key is part of the render's
+        let ai_defringe = if before { None } else { self.aidefringe_for_render(&p, &settings, false).ok().flatten() };
+        let salt =
+            self.media.denoise_salt(id, &settings) ^ self.lama.cache_salt(&settings) ^ ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
         let profile_salt = self.media.camera_profile_salt(&settings.profile.id);
         let lens = super::quick::lens_key(&p);
         let (retouch, faces) = self.retouch_for(&p, &settings);
@@ -180,6 +183,7 @@ impl crate::Session {
             mask_ask: None,
             view_after: None,
             stop: None,
+            ai_defringe,
         })
     }
 
@@ -210,6 +214,7 @@ impl crate::Session {
             job.source = self.media.source_ref(&p, job.level);
         }
         job.settings = settings.clone();
+        job.ai_defringe = self.aidefringe_for_render(&p, settings, false).ok().flatten();
         // (the imported camera profile's file is in the key, as in `render_job`'s: a profile file replaced under the
         // same id is a new picture)
         let profile_salt = self.media.camera_profile_salt(&settings.profile.id);
@@ -230,7 +235,21 @@ impl crate::Session {
         let (relight, relight_in) = self.relight_for(&p, settings);
         job.info.relight = relight_in;
         job.key ^= relight.rotate_left(59);
+        job.key ^= job.ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
         Some(job)
+    }
+
+    /// `ck` with AI Defringe's correction in it, when the render uses one: a thumbnail rendered before the correction
+    /// was there is not taken for one with it.
+    fn with_ai_defringe(ck: Hash128, a: Option<&crate::aidefringe::ForRender>) -> Hash128 {
+        match a {
+            Some(a) => {
+                let mut k = Hasher128::new();
+                k.u64(ck.0 as u64).u64((ck.0 >> 64) as u64).str("aidefringe").u64(a.key());
+                k.finish()
+            }
+            None => ck,
+        }
     }
 
     /// Cache key of a variant thumbnail ([`Self::variant_job`]).
@@ -268,7 +287,10 @@ impl crate::Session {
         // decoded as these settings develop it (their camera profile, or none; their camera colour)
         p.develop = Arc::new(settings.clone());
         let source = self.media.source_ref_for(&p, level, LoadOptions::of(settings));
-        let ck = Self::variant_key(&p, settings, edge, self.media.camera_profile_salt(&settings.profile.id));
+        // with AI Defringe's correction when these settings use it and it is made
+        let ai_defringe = self.aidefringe_for_render(&p, settings, false).ok().flatten();
+        let ck =
+            Self::with_ai_defringe(Self::variant_key(&p, settings, edge, self.media.camera_profile_salt(&settings.profile.id)), ai_defringe.as_ref());
         let (retouch, faces) = self.retouch_for(&p, settings);
         let ck = crate::retouch_input::salted(ck, retouch);
         let (relight, relight_in) = self.relight_for(&p, settings);
@@ -296,6 +318,7 @@ impl crate::Session {
             mask_ask: None,
             view_after: None,
             stop: None,
+            ai_defringe,
         })
     }
 
@@ -330,8 +353,14 @@ impl crate::Session {
         let needed = (edge as f64 * w.max(h) / side).ceil().min(SourceLevel::Preview.max_edge() as f64);
         let level = SourceLevel::for_size(needed as usize);
         let source = self.media.source_ref_for(&p, level, LoadOptions::of(&settings));
-        let ck = Self::variant_key(&p, &settings, edge, self.media.camera_profile_salt(&settings.profile.id));
-        let preview_cut = self.face_preview_cut(&p, rect, edge, needed as usize);
+        // the photo's own look, so with its AI Defringe correction when it is on and made
+        let ai_defringe = self.aidefringe_for_render(&p, &settings, false).ok().flatten();
+        let ck = Self::with_ai_defringe(
+            Self::variant_key(&p, &settings, edge, self.media.camera_profile_salt(&settings.profile.id)),
+            ai_defringe.as_ref(),
+        );
+        // (a raw's embedded preview has no correction: a corrected tile is rendered)
+        let preview_cut = if ai_defringe.is_some() { None } else { self.face_preview_cut(&p, rect, edge, needed as usize) };
         Some(RenderJob {
             request_id: 0,
             cache_generation: self.media.rendered.generation(),
@@ -355,6 +384,7 @@ impl crate::Session {
             mask_ask: None,
             view_after: None,
             stop: None,
+            ai_defringe,
         })
     }
 
@@ -382,6 +412,7 @@ impl crate::Session {
     pub(crate) fn view_key(&self, p: &Photo, apply_crop: bool) -> Hash128 {
         let hash = self.media.settings_hashes.peek(p.id, &p.develop).unwrap_or_else(|| p.develop.hash64() ^ crate::files::render_key(&p.develop));
         let salt = self.media.denoise_salt(p.id, &p.develop)
+            ^ self.aidefringe_salt(p).rotate_left(11)
             ^ self.retouch_salt(p, &p.develop).rotate_left(53)
             ^ self.relight_salt(p, &p.develop).rotate_left(59);
         Self::view_key_with(p, hash, apply_crop, self.media.camera_profile_salt(&p.develop.profile.id), salt)
@@ -424,6 +455,7 @@ impl crate::Session {
         let profile_salt = self.media.camera_profile_salt(&p.develop.profile.id);
         let hash = self.media.settings_hashes.get(id, &p.develop);
         let salt = self.media.denoise_salt(id, &p.develop)
+            ^ self.aidefringe_salt(p).rotate_left(11)
             ^ self.retouch_salt(p, &p.develop).rotate_left(53)
             ^ self.relight_salt(p, &p.develop).rotate_left(59);
         job.view_cache = Some((self.media.rendered.clone(), Self::view_key_with(p, hash, apply_crop, profile_salt, salt)));
@@ -438,6 +470,7 @@ impl crate::Session {
         let profile_salt = self.media.camera_profile_salt(&p.develop.profile.id);
         let hash = self.media.settings_hashes.get(id, &p.develop);
         let salt = self.media.denoise_salt(id, &p.develop)
+            ^ self.aidefringe_salt(p).rotate_left(11)
             ^ self.retouch_salt(p, &p.develop).rotate_left(53)
             ^ self.relight_salt(p, &p.develop).rotate_left(59);
         Some(Self::view_key_with(p, hash, apply_crop, profile_salt, salt))
@@ -489,7 +522,7 @@ impl crate::Session {
             p.height.max(1) as usize,
             &job.settings,
             apply_crop,
-            p.embedded_lens.as_ref(),
+            p.embedded_lens.as_deref(),
         );
         let ppl = frame.px_per_long(full_w);
         lightcraft_pipeline::spots::window_for_reads_checked(&job.settings, &frame, full_w, full_h, ppl, window.clamped(full_w, full_h))?;
@@ -592,7 +625,7 @@ impl crate::Session {
         let profile_salt = self.media.camera_profile_salt(&p.develop.profile.id);
         let hash = self.media.settings_hashes.get(id, &p.develop);
         let retouch = self.retouch_salt(&p, &p.develop).rotate_left(53) ^ self.relight_salt(&p, &p.develop).rotate_left(59);
-        let salt = self.media.denoise_salt(id, &p.develop) ^ retouch;
+        let salt = self.media.denoise_salt(id, &p.develop) ^ self.aidefringe_salt(&p).rotate_left(11) ^ retouch;
         let cached = vec![(self.media.rendered.clone(), Self::view_key_with(&p, hash, apply_crop, profile_salt, salt))];
         let key = Self::quick_key(&p, hash, apply_crop, camera_jpeg, profile_salt) ^ retouch;
         let embedded = self.embedded_of(&p).filter(|_| camera_jpeg).map(|(path, l)| (path, l, max_edge.clamp(1, SourceLevel::Preview.max_edge())));
@@ -785,9 +818,15 @@ impl crate::Session {
                 *denoise = Some(wanted);
             }
         }
+        // …and with AI Defringe's correction, made when the job runs if it isn't yet
+        let p = self.catalog.photo(id).ok_or("no such photo")?.clone();
+        job.ai_defringe = self.aidefringe_for_render(&p, &job.settings, true)?;
         job.request.space = space;
         job.request.depth = depth;
-        job.key ^= (space as u64 + 1).wrapping_mul(0xa076_1d64_78bd_642f) ^ (depth as u64 + 1).wrapping_mul(0xe703_7ed1_a0b4_28db);
+        // an export shrinks with a sharp filter: a preview's soft one leaves a small export blurred (#2970)
+        job.request.downscale = lightcraft_pipeline::Downscale::Sharp;
+        job.key ^=
+            (space as u64 + 1).wrapping_mul(0xa076_1d64_78bd_642f) ^ (depth as u64 + 1).wrapping_mul(0xe703_7ed1_a0b4_28db) ^ 0x9e37_79b9_7f4a_7c15;
         Ok(job)
     }
 

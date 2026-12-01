@@ -464,7 +464,7 @@ fn culling_eyes_are_fork_format_9() {
     const { assert!(VERSION >= 9) };
     let mut c = Catalog::new();
     let id = photo(&mut c, DevelopSettings::default(), None);
-    let old = Analysis { sharpness: 61.0, clipped: 0.01, group: Some(3), best: true, eyes: None };
+    let old = Analysis { sharpness: 61.0, clipped: 0.01, group: Some(3), best: true, eyes: None, rank: None };
     c.apply(Op::SetAnalysis { id, analysis: Some(old) }).unwrap();
     let m = MemStore::new();
     m.set(SNAPSHOT, snapshot(FORK_FORMAT, 8, 1, &c.to_snapshot()));
@@ -924,4 +924,37 @@ fn a_fork_18_log_patch_of_a_hazy_light_is_applied_and_nothing_is_set_aside() {
         "a log was set aside: {:?}",
         m.files.lock().unwrap().keys().collect::<Vec<_>>()
     );
+}
+
+/// Photos edited on the fork before the official update of 2026-12-01 saved its brush processes as 9 and 10: a fork
+/// library older than format 27 opens with them as 15 and 16 (their look kept), in the develop settings and the
+/// history alike; an official library's 10 (the official checked white balance) stays 10.
+#[test]
+fn a_fork_library_before_27_renumbers_the_fork_processes() {
+    use lightcraft_develop::ProcessVersion;
+    let with = |n: u32| DevelopSettings { process: ProcessVersion(n), ..DevelopSettings::default() };
+    let mut c = Catalog::new();
+    let id = photo(&mut c, with(9), None);
+    let other = photo(&mut c, with(10), None);
+    let official = photo(&mut c, with(8), None);
+    Arc::make_mut(c.photos.get_mut(&id).unwrap()).history[1].settings = Arc::new(with(10));
+    let processes = |c: &Catalog, id: PhotoId| {
+        let p = c.photo(id).unwrap();
+        (p.develop.process.0, p.history.iter().map(|h| h.settings.process.0).collect::<Vec<_>>())
+    };
+    let m = MemStore::new();
+    m.set(SNAPSHOT, snapshot(FORK_FORMAT, crate::fork_format::RENUMBERED_PROCESSES - 1, 1, &c.to_snapshot()));
+    let (_, loaded, r) = Journal::open(Box::new(m.clone())).unwrap();
+    assert_eq!(r.upgraded_from, Some(crate::fork_format::RENUMBERED_PROCESSES - 1));
+    assert_eq!(processes(&loaded, id), (15, vec![15, 16]));
+    assert_eq!(processes(&loaded, other).0, 16);
+    assert_eq!(processes(&loaded, official).0, 8);
+    // reopened in this format: nothing renumbered again
+    let (_, again, _) = Journal::open(Box::new(m)).unwrap();
+    assert_eq!(processes(&again, id), (15, vec![15, 16]));
+    // an official library: 10 is the official process
+    let m = MemStore::new();
+    m.set(SNAPSHOT, snapshot(OFFICIAL_FORMAT, OFFICIAL_VERSION, 1, &c.to_snapshot()));
+    let (_, loaded, _) = Journal::open(Box::new(m)).unwrap();
+    assert_eq!(processes(&loaded, other).0, 10);
 }

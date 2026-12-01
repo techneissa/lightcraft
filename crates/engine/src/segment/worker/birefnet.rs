@@ -277,6 +277,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut job = Job {
             id: 1,
+            cpu: false,
             cancel: Arc::new(AtomicBool::new(false)),
             dir: std::env::temp_dir(),
             key: 1,
@@ -308,6 +309,7 @@ mod tests {
         let (tx, _rx) = std::sync::mpsc::channel();
         let mut job = Job {
             id: 1,
+            cpu: false,
             cancel: Arc::new(AtomicBool::new(false)),
             dir: std::env::temp_dir(),
             key: 1,

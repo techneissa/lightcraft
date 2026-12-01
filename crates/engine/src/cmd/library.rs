@@ -17,6 +17,7 @@ mod specs;
 pub(crate) use delete_rejected::specs as delete_rejected_specs;
 pub(crate) use filters::covers_other_disks;
 pub use import::{AutoImportPoll, ImportRequest, import_batch_done, import_params, list_auto_import_folder, poll_auto_import_folder};
+pub(crate) use selection::select_after_deletion;
 pub use specs::specs;
 
 #[cfg(test)]

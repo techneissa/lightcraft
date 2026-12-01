@@ -772,7 +772,7 @@ fn sample(cx: &mut Cx<'_>, src: &Arc<Rgb32f>, src_buf: Arc<Buf>, plan: &Plan<'_>
         Arc::new(out)
     };
     let (base, (bw, bh)) = match sp.prefilter {
-        Some(d) => (Arc::new(resize(cx, &oriented, (sp.ow, sp.oh), d, 3, Filter::Mitchell)), d),
+        Some(d) => (Arc::new(resize(cx, &oriented, (sp.ow, sp.oh), d, 3, fr.downscale)), d),
         None => (oriented, (sp.ow, sp.oh)),
     };
     let mut affine = |xf: &lightcraft_geom::Affine| {
@@ -1708,6 +1708,17 @@ pub(crate) fn draw_spot(cx: &mut Cx<'_>, img: &Buf, plan: &Plan<'_>, spot: &ligh
     let (w, h) = (plan.w, plan.h);
     // (a hidden spot draws nothing: `DevelopSettings::effective` already leaves it out of a render)
     if !spot.hidden {
+        let method = spots::HealMethod::of(&plan.settings);
+        if method == spots::HealMethod::Pinned {
+            // process V14's heal (a membrane solve per spot) has no kernel yet: the spot runs on the CPU between the
+            // device stages, on the image as the earlier spots left it, and is written back in place
+            lightcraft_pipeline::spots_keep::note_spot();
+            let mut host = cx.read_rgb(img, w, h);
+            spots::apply(&mut host, std::slice::from_ref(spot), &plan.frame, plan.px_per_long, method);
+            let drawn = cx.gpu.upload(rgb_words(&host));
+            cx.copy_into(&drawn, img, 0);
+            return;
+        }
         let Some(l) = spots::layout(spot, &plan.frame, w, h, plan.px_per_long) else { return };
         let Some(&first) = l.pts.first() else { return };
         lightcraft_pipeline::spots_keep::note_spot();

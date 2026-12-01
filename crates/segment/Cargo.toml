@@ -21,6 +21,8 @@ candle-nn = { workspace = true }
 lightcraft-fetch = { workspace = true }
 # SAM 3's Core ML conversion (issue #268); a stub off the Mac
 lightcraft-coreml = { workspace = true }
+# the CPU kernels share candle's thread pool
+rayon = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 candle-core = { workspace = true, features = ["metal"] }

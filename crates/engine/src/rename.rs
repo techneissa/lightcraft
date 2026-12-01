@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use lightcraft_catalog::dates::MONTHS;
-use lightcraft_catalog::{Op, Photo, PhotoId, Source};
+use lightcraft_catalog::{CatalogError, Op, Photo, PhotoId, Source};
 use serde::Serialize;
 
 use crate::sidecar::SidecarNaming;
@@ -38,12 +38,12 @@ mod plan;
 mod sidecar;
 mod tokens;
 
+#[cfg(test)]
+use fs::{LIST_FOLDER_AT, ListedSources, folded_path, same_contents};
 pub(crate) use fs::{MoveFs, RealFs};
 #[cfg(test)]
-use fs::{folded_path, same_contents};
-#[cfg(test)]
 pub(crate) use moves::move_file_with;
-pub(crate) use moves::{BatchMoveError, move_all, move_all_with_progress};
+pub(crate) use moves::{BatchMoveError, move_all, move_all_with_progress, rest_after_move_back};
 pub use moves::{MoveError, move_file};
 pub(crate) use plan::{plan_moves, plan_rename_photos_with};
 pub use plan::{plan_rename_photos, rename_photos};
@@ -71,6 +71,10 @@ pub struct RenamePlan {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub to_path: Option<String>,
 }
+
+#[cfg(test)]
+#[path = "rename/tests_listed_sources.rs"]
+mod tests_listed_sources;
 
 #[cfg(test)]
 pub(crate) mod tests;

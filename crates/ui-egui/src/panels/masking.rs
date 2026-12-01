@@ -363,13 +363,15 @@ fn mask_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, id: u32, name: &str, vi
         ui.close();
     }
     if ui.button(crate::i18n::tr("Delete Mask")).clicked() {
-        let _ = app.run("mask.delete", json!({"id": id}));
+        delete_mask(app, Some(id));
         ui.close();
     }
 }
 
 /// Overlay colours offered as swatches (the colour of the selected one is used for the tint).
 pub const OVERLAY_COLORS: [[u8; 3]; 5] = [[230, 30, 40], [40, 200, 70], [40, 110, 240], [250, 210, 30], [255, 255, 255]];
+/// The names of [`OVERLAY_COLORS`], in the same order (View ▸ Mask Overlay lists them).
+pub const OVERLAY_COLOR_NAMES: [&str; 5] = ["Red", "Green", "Blue", "Yellow", "White"];
 
 /// How the selected mask is shown: overlay mode, colour, opacity, pins.
 fn overlay_options(app: &mut LightcraftApp, ui: &mut egui::Ui) {
@@ -869,6 +871,25 @@ fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
         }
     }
+}
+
+/// Deletes mask `id` of the active photo (`None`: the active mask). A deleted mask's id is free for the next new
+/// one, so whether O hid its overlay goes with it.
+pub(crate) fn delete_mask(app: &mut LightcraftApp, id: Option<u32>) {
+    let (photo, target) = (app.session.active(), id.or(app.session.active_mask));
+    let params = id.map_or_else(|| json!({}), |id| json!({"id": id}));
+    if app.run("mask.delete", params).is_ok()
+        && let (Some(photo), Some(target)) = (photo, target)
+    {
+        app.ui.mask_overlay_hidden.retain(|k| *k != (photo, target));
+    }
+}
+
+/// Forgets that O hid the overlay of a mask that no longer exists (undone, stepped back in the history, replaced by
+/// pasted settings): its id goes to the next new mask, which must not start hidden.
+pub(crate) fn forget_missing_overlays(app: &mut LightcraftApp) {
+    let session = &app.session;
+    app.ui.mask_overlay_hidden.retain(|(photo, id)| session.develop_of(*photo).is_some_and(|d| d.masks.iter().any(|m| m.id == *id)));
 }
 
 #[cfg(test)]

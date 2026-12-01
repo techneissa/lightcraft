@@ -127,46 +127,43 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
             }
             let img_area = Rect::from_min_max(cr.min + vec2(10.0, 22.0), cr.max - vec2(10.0, 8.0));
             crate::panels::grid::request_thumb(app, *id, (256.0 * ppp.min(2.0) / 2.0) as usize * 2, 8);
-            let thumb = app.renderer.thumb(*id);
-            if thumb.is_none() {
-                p.rect_filled(img_area, 0.0, t.skeleton);
-                if failed {
-                    p.text(img_area.center(), Align2::CENTER_CENTER, "!", t.semibold(14.0), t.text);
+            let mut badge = None;
+            if let Some(photo) = app.session.catalog.photo(*id).cloned() {
+                // The badge bar sits at one height in every cell and the photo (or its placeholder) is fitted above
+                // it (film_bar.rs); the shared overlay adds the stack badge, copy tag, failure mark and pill.
+                let badges = app.ui.settings.film_badges;
+                let (photo_rect, bar, failure) = if let Some(tex) = app.renderer.thumb(*id) {
+                    let lay = super::film_bar::layout(cr, img_area, tex.size, badges);
+                    p.image(tex.id(), lay.image, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                    crate::panels::grid::selection_ring(p, &t, lay.image, state);
+                    (lay.image, lay.bar, None)
+                } else {
+                    let aspect = crate::panels::grid::photo_aspect(Some(&*photo));
+                    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.01, 100.0) } else { 1.5 };
+                    let lay = super::film_bar::layout(cr, img_area, [(aspect * 1000.0).round() as usize, 1000], badges);
+                    crate::thumb::paint_placeholder(p, lay.image, &t);
+                    crate::panels::grid::selection_ring(p, &t, lay.image, state);
+                    (lay.image, lay.bar, app.renderer.failure(crate::render::Slot::Thumb(*id)).map(str::to_owned))
+                };
+                if badges {
+                    film_badges(p, &t, bar, cr, &photo);
                 }
-            }
-            if let Some(tex) = thumb {
-                let lay = super::film_bar::layout(cr, img_area, tex.size, app.ui.settings.film_badges);
-                let fr = lay.image;
-                p.image(tex.id(), fr, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                crate::panels::grid::selection_ring(p, &t, fr, state);
-                if app.ui.settings.film_badges
-                    && let Some(ph) = app.session.catalog.photo(*id)
-                {
-                    film_badges(p, &t, lay.bar, cr, ph);
-                }
-                if let Some(st) = app.session.catalog.stack_of(*id) {
-                    let collapsed = st.collapsed;
-                    let text =
-                        if collapsed { st.photos.len().to_string() } else { format!("{}/{}", st.position(*id).unwrap_or(0) + 1, st.photos.len()) };
-                    let g = p.layout_no_wrap(text, t.semibold(9.5), Color32::WHITE);
-                    let br = Rect::from_min_size(fr.min + vec2(3.0, 3.0), vec2(g.size().x + 22.0, 15.0));
-                    // like the grid's badge: a click expands / collapses the stack
-                    let badge = ui.interact(br, egui::Id::unique(("film-stack-badge", id.0)), Sense::click()).on_hover_text(if collapsed {
-                        "Stack — click to expand"
-                    } else {
-                        "Stack — click to collapse"
-                    });
-                    crate::widgets::announce(&badge, crate::i18n::tr(if collapsed { "Expand Stack" } else { "Collapse Stack" }));
-                    register(ui, format!("filmstack:{}", id.0), br);
-                    let p = ui.painter();
-                    let fill = if badge.hovered() { Color32::from_black_alpha(230) } else { Color32::from_black_alpha(170) };
-                    p.rect_filled(br, 7.5, fill);
-                    crate::icons::paint(p, Rect::from_min_size(br.min + vec2(4.0, 2.0), vec2(11.0, 11.0)), crate::icons::Icon::Stack, Color32::WHITE);
-                    p.galley(pos2(br.min.x + 17.0, br.center().y - g.size().y / 2.0), g, Color32::WHITE);
-                    if badge.clicked() {
-                        crate::panels::grid::toggle_stack(app, ui.ctx(), *id);
-                    }
-                }
+                let stack = app.session.catalog.stack_of(*id).map(|st| (st.id, st.position(*id).unwrap_or(0)));
+                let overlay = crate::thumb::Thumb {
+                    surface: crate::thumb::Surface::Film,
+                    photo: &photo,
+                    rect: photo_rect,
+                    stack,
+                    // (the marks are in the badge bar under the photo: `film_badges`)
+                    marks: false,
+                    extras: false,
+                    hot: false,
+                    failure,
+                    surround: true,
+                    // (fork: rejected photos are dimmed in the grid only)
+                    dim_rejected: false,
+                };
+                badge = crate::thumb::overlay(app, ui, &overlay);
             }
             if resp.clicked() {
                 let m = ui.input(|i| i.modifiers);
@@ -203,6 +200,9 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
             }
             // the same photo actions as the grid and loupe (Restore / Delete Permanently in Recently Deleted)
             crate::widgets::context_menu(&resp, |ui| crate::panels::photo_menu::show(app, ui, *id));
+            if let Some(badge) = badge {
+                crate::widgets::context_menu(&badge, |ui| crate::panels::photo_menu::show(app, ui, *id));
+            }
         }
     });
 }

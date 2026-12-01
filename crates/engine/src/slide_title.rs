@@ -366,6 +366,7 @@ impl TitleCompose {
             frame: None,
             mask_planes: None,
             changed: None,
+            slide_photo: None,
         }
     }
 }

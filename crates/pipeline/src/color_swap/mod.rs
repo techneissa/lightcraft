@@ -302,7 +302,7 @@ impl ColorSwaps {
     /// photo of `ow × oh` (oriented, before crop). A photo of no size ignores the areas.
     pub fn placed(s: &DevelopSettings, out_to_norm: &lightcraft_geom::Affine, ow: f64, oh: f64) -> ColorSwaps {
         let mut out = ColorSwaps::default();
-        if !s.section_enabled(lightcraft_develop::color_swap::SECTION) || crate::is_bw(s) {
+        if !s.section_enabled(lightcraft_develop::color_swap::SECTION) || is_bw(s) {
             return out;
         }
         let sized = ow > 0.0 && oh > 0.0 && ow.is_finite() && oh.is_finite();
@@ -371,3 +371,8 @@ impl ColorSwaps {
 
 #[cfg(test)]
 mod tests;
+
+/// Whether `s` renders in black and white (the pipeline's own `is_bw` went with the official update of 2026-12-01).
+fn is_bw(s: &DevelopSettings) -> bool {
+    s.treatment == lightcraft_develop::Treatment::Bw || s.profile.id == "lc.mono" || s.profile.id.starts_with("lc.bw.")
+}

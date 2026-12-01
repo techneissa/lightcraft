@@ -21,6 +21,14 @@ mod portrait_drag;
 mod portrait_gpu;
 // fork: `fork/relight.md`
 mod relight;
+#[cfg(feature = "sam")]
+mod sam3_backbone;
+#[cfg(feature = "sam")]
+mod sam3_detr;
+#[cfg(feature = "sam")]
+mod sam3_mask_decoder;
+#[cfg(feature = "sam")]
+mod sam3_necks;
 mod shaped_spot;
 mod spot_cache;
 mod spot_reuse;

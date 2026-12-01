@@ -88,6 +88,9 @@ pub struct RenderJob {
     /// Set once nobody will show this render (the loupe has moved to another photo): the job stops at its next check,
     /// before the source is read and once it is decoded, with the error [`STOPPED`] ([`Self::with_stop`]).
     pub stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// AI Defringe's correction of the source picture ([`crate::aidefringe`]), when it is on and the photo has one
+    /// (or, for an export, will make one).
+    pub ai_defringe: Option<crate::aidefringe::ForRender>,
 }
 
 /// Keep `img` as the view of `key` (a job of `generation`), unless the cache holds one of this look at least as big
@@ -209,6 +212,9 @@ pub struct RenderResult {
     pub mask_planes: Option<Arc<MaskPlanes>>,
     /// Which picture of the view this image is, and what it changed from an earlier one (issue #111).
     pub changed: Option<crate::media::dirty::Changed>,
+    /// A slide job's result: the size in pixels of the photo's render the slide was composed
+    /// from, which sets where the slide's layout put the photo ([`RenderJob::with_slide`]).
+    pub slide_photo: Option<[usize; 2]>,
 }
 
 impl RenderJob {
@@ -384,6 +390,7 @@ impl RenderJob {
             frame: None,
             mask_planes: None,
             changed: None,
+            slide_photo: None,
         }
     }
 
@@ -403,6 +410,7 @@ impl RenderJob {
         let slide = self.slide.clone();
         let mut r = self.run_photo();
         if let (Some(slide), Ok(rendered)) = (slide, r.rendered.as_mut()) {
+            r.slide_photo = Some([rendered.image.width, rendered.image.height]);
             rendered.image = slide.compose(&rendered.image);
             rendered.deep = None;
         }
@@ -482,6 +490,7 @@ impl RenderJob {
                 frame: None,
                 mask_planes: None,
                 changed: None,
+                slide_photo: None,
             };
         }
         let t_job = crate::media::dirty::clock();
@@ -504,6 +513,7 @@ impl RenderJob {
                 frame: None,
                 mask_planes: None,
                 changed: None,
+                slide_photo: None,
             };
         }
         // a face tile of an unedited raw: cut from the camera's embedded preview when it is big enough
@@ -527,6 +537,7 @@ impl RenderJob {
                 frame: None,
                 mask_planes: None,
                 changed: None,
+                slide_photo: None,
             };
         }
         let was_loaded = matches!(self.source, SourceRef::Loaded(_));
@@ -557,6 +568,15 @@ impl RenderJob {
             Ok((source, corrected)) => {
                 // the plain picture, or (Denoise amount above 0 and a denoised picture cached) the mix the amount asks for
                 let src = &corrected;
+                // …with AI Defringe's correction
+                let defringed = match &self.ai_defringe {
+                    Some(a) => match a.apply(src) {
+                        Ok(img) => Some(img),
+                        Err(e) => return self.failed(e),
+                    },
+                    None => None,
+                };
+                let src = defringed.as_ref().unwrap_or(src);
                 let info = source.info_or(self.info);
                 // Views and exports use the GPU when there is one (waiting for the device if it is
                 // still being created). Thumbnails (grid, filmstrip, preset and profile previews)
@@ -583,6 +603,7 @@ impl RenderJob {
                         frame: None,
                         mask_planes: None,
                         changed: None,
+                        slide_photo: None,
                     };
                 }
                 // a job for the masks' planes: the photo is not rendered (the stage caches hold the alphas of the render that went before)
@@ -603,6 +624,7 @@ impl RenderJob {
                         frame: None,
                         mask_planes: Some(planes),
                         changed: None,
+                        slide_photo: None,
                     };
                 }
                 let pixels_needed =
@@ -631,6 +653,7 @@ impl RenderJob {
                             frame: Some(frame),
                             mask_planes: None,
                             changed: None,
+                            slide_photo: None,
                         };
                     }
                     Some(OnScreen::Pixels(r)) => (r, None),
@@ -777,6 +800,7 @@ impl RenderJob {
                     frame: None,
                     mask_planes: None,
                     changed,
+                    slide_photo: None,
                 }
             }
             Err(e) => self.failed(e),

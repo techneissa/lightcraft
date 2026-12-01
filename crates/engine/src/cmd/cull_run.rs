@@ -51,6 +51,10 @@ struct Params {
     pick_best: bool,
     gap: f64,
     same: f32,
+    /// Stack each burst, collapsed with its best photo on top (official `stackGroups`).
+    stack_groups: bool,
+    /// Forget the bursts arranged by hand (official `resetBursts`).
+    reset: bool,
 }
 
 enum EyeWork {
@@ -135,6 +139,14 @@ pub fn plan(s: &mut Session, p: &Value) -> Result<Plan> {
     let reject_below = p.get("rejectBelow").and_then(Value::as_f64).map(|v| v as f32);
     let pick_best = p.get("pickBest").and_then(Value::as_bool).unwrap_or(false);
     let (gap, same) = super::cull::burst_params(p)?;
+    let flag_param = |key: &str| -> Result<bool> {
+        match p.get(key) {
+            None | Some(Value::Null) => Ok(false),
+            Some(v) => v.as_bool().ok_or_else(|| super::bad(super::cull::C, format!("`{key}` must be true or false"))),
+        }
+    };
+    let stack_groups = flag_param("stackGroups")?;
+    let reset = flag_param("resetBursts")?;
     let mode = eyes_mode(p)?;
     let mut items = Vec::with_capacity(ids.len());
     let mut failed = Vec::new();
@@ -158,7 +170,7 @@ pub fn plan(s: &mut Session, p: &Value) -> Result<Plan> {
         items.push(Item { id, time, thumb, eyes });
     }
     let tools = (mode != EyesMode::Off).then(|| Tools::new(s));
-    Ok(Plan { params: Params { reject_below, pick_best, gap, same }, items, tools, failed })
+    Ok(Plan { params: Params { reject_below, pick_best, gap, same, stack_groups, reset }, items, tools, failed })
 }
 
 /// Read one photo: its thumbnail's scores, then its eyes.
@@ -284,17 +296,25 @@ pub fn apply(s: &mut Session, m: Measured) -> Result<Value> {
     rows.retain(|r| s.catalog.photo(r.id).is_some());
     // bursts: consecutive (by capture time) look-alike shots
     rows.sort_by_key(|r| (r.time.unwrap_or(i64::MAX), r.id));
+    // A photo whose burst was arranged by hand keeps it (burst, place, pick): only its scores
+    // are measured again. The others are grouped among themselves, in bursts numbered after
+    // every burst that stays (earlier runs on other photos, the ones arranged by hand). (official)
+    let by_hand = |id: PhotoId| -> Option<Analysis> { s.catalog.photo(id).and_then(|p| p.analysis).filter(|a| !params.reset && a.by_hand()) };
+    let kept_by_hand: Vec<Option<Analysis>> = rows.iter().map(|r| by_hand(r.id)).collect();
+    let auto: Vec<usize> = (0..rows.len()).filter(|i| kept_by_hand[*i].is_none()).collect();
+    let regrouped: std::collections::HashSet<PhotoId> = auto.iter().map(|i| rows[*i].id).collect();
+    let mut next = s.catalog.photos().filter(|p| !regrouped.contains(&p.id)).filter_map(|p| p.analysis.and_then(|a| a.group)).max().unwrap_or(0) + 1;
     let mut group_of: Vec<Option<u32>> = vec![None; rows.len()];
-    let mut next = 1u32;
-    for i in 1..rows.len() {
-        let (a, b) = (&rows[i - 1], &rows[i]);
+    for w in auto.windows(2) {
+        let (i, j) = (w[0], w[1]);
+        let (a, b) = (&rows[i], &rows[j]);
         let close = matches!((a.time, b.time), (Some(x), Some(y)) if (y.saturating_sub(x)).unsigned_abs() as f64 <= params.gap);
         if close && lightcraft_pipeline::cull::similarity(&a.sig, &b.sig) >= params.same {
-            let g = *group_of[i - 1].get_or_insert_with(|| {
+            let g = *group_of[i].get_or_insert_with(|| {
                 next += 1;
                 next - 1
             });
-            group_of[i] = Some(g);
+            group_of[j] = Some(g);
         }
     }
     let mut best: std::collections::HashMap<u32, (usize, f32)> = Default::default();
@@ -313,9 +333,15 @@ pub fn apply(s: &mut Session, m: Measured) -> Result<Value> {
     let mut suggest = Vec::new();
     let (mut measured, mut from_parse, mut kept, mut eye_failed) = (0, 0, 0, 0);
     for (i, r) in rows.iter().enumerate() {
-        let g = group_of[i];
-        let is_best = g.is_some_and(|g| best.get(&g).is_some_and(|b| b.0 == i));
-        let analysis = Analysis { sharpness: r.sharp, clipped: r.clip, group: g, best: is_best, eyes: r.eyes };
+        let analysis = match kept_by_hand[i] {
+            Some(k) => Analysis { sharpness: r.sharp, clipped: r.clip, eyes: r.eyes, ..k },
+            None => {
+                let g = group_of[i];
+                let is_best = g.is_some_and(|g| best.get(&g).is_some_and(|b| b.0 == i));
+                Analysis { sharpness: r.sharp, clipped: r.clip, group: g, best: is_best, eyes: r.eyes, rank: None }
+            }
+        };
+        let (g, is_best) = (analysis.group, analysis.best);
         ops.push(Op::SetAnalysis { id: r.id, analysis: Some(analysis) });
         let flag = s.catalog.photo(r.id).map(|p| p.flag).unwrap_or_default();
         if params.reject_below.is_some_and(|t| r.sharp < t) && flag != Flag::Reject {
@@ -345,7 +371,14 @@ pub fn apply(s: &mut Session, m: Measured) -> Result<Value> {
             (None, None, Some(_)) => eye_failed += 1,
             _ => {}
         }
-        let mut row = json!({"id": r.id.0, "sharpness": (r.sharp * 10.0).round() / 10.0, "clipped": r.clip, "group": g, "best": is_best});
+        let mut row = json!({
+            "id": r.id.0,
+            "sharpness": (r.sharp * 10.0).round() / 10.0,
+            "clipped": r.clip,
+            "group": g,
+            "best": is_best,
+            "byHand": kept_by_hand[i].is_some(),
+        });
         if let Some(e) = &r.eyes {
             row["eyes"] = eyes_json(e);
         }
@@ -357,13 +390,65 @@ pub fn apply(s: &mut Session, m: Measured) -> Result<Value> {
         }
         out.push(row);
     }
+    let mut stacks = 0;
+    if params.stack_groups {
+        // (official) Photos already in a stack stay where they are (like `stack.auto`): a burst is stacked from its
+        // other photos when two or more remain. A burst culling grouped has its best on top; a burst arranged by
+        // hand keeps its order, its pick (place 0) on top.
+        let index = s.catalog.stack_index();
+        let mut members: std::collections::BTreeMap<u32, Vec<(PhotoId, f32)>> = Default::default();
+        let mut arranged: std::collections::BTreeMap<u32, Vec<(u32, PhotoId)>> = Default::default();
+        for (i, r) in rows.iter().enumerate() {
+            if index.contains_key(&r.id) || !s.catalog.photo(r.id).is_some_and(|ph| !ph.deleted) {
+                continue;
+            }
+            match kept_by_hand[i] {
+                Some(k) => {
+                    if let Some(g) = k.group {
+                        arranged.entry(g).or_default().push((k.rank.unwrap_or(u32::MAX), r.id));
+                    }
+                }
+                None => {
+                    if let Some(g) = group_of[i] {
+                        members.entry(g).or_default().push((r.id, frame_score(r)));
+                    }
+                }
+            }
+        }
+        let mut orders: Vec<Vec<PhotoId>> = Vec::new();
+        for group in members.values() {
+            let Some(top) = group.iter().fold(None::<(PhotoId, f32)>, |b, m| if b.is_none_or(|b| m.1 > b.1) { Some(*m) } else { b }) else {
+                continue;
+            };
+            let mut photos = vec![top.0];
+            photos.extend(group.iter().map(|m| m.0).filter(|p| *p != top.0));
+            orders.push(photos);
+        }
+        for group in arranged.values_mut() {
+            group.sort();
+            orders.push(group.iter().map(|m| m.1).collect());
+        }
+        for photos in orders {
+            if photos.len() >= 2
+                && let Some(op) = s.catalog.group_ops(photos[0], &photos, true)
+            {
+                ops.push(op);
+                stacks += 1;
+            }
+        }
+    }
     if !ops.is_empty() {
         s.commit("Assisted Culling", Op::Batch { ops })?;
+    }
+    if stacks > 0 {
+        super::cull::keep_active_shown(s);
     }
     let failed: Vec<Value> = failed.into_iter().map(|(id, e)| json!([id.0, e])).collect();
     Ok(json!({
         "photos": out,
         "groups": best.len(),
+        "kept": kept_by_hand.iter().filter(|k| k.is_some()).count(),
+        "stacks": stacks,
         "rejected": rejected,
         "picked": picked,
         "failed": failed,

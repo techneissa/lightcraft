@@ -14,7 +14,7 @@ fn row(id: PhotoId, t: i64, sharp: f32, e: Option<Eyes>) -> Row {
 }
 
 fn measured(rows: Vec<Row>) -> Measured {
-    let params = Params { reject_below: None, pick_best: false, gap: 10.0, same: 0.93 };
+    let params = Params { reject_below: None, pick_best: false, gap: 10.0, same: 0.93, stack_groups: false, reset: false };
     Measured { params, rows, failed: Vec::new(), eyes_missing: None, mesh_engine: None, stopped: false }
 }
 

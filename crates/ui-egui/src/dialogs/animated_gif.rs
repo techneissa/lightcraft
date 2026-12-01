@@ -122,16 +122,14 @@ pub fn context_menu_item(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// The Export dialog's Format row (ids `button:exportFormat-{index}`), with GIF at its end: GIF
-/// makes one animation of all the photos, not a file each, so it swaps the dialog for Export
-/// Animated GIF (`button:exportFormat-gif`).
-pub(super) fn export_formats<V: PartialEq + Copy>(app: &mut LightcraftApp, ui: &mut egui::Ui, options: &[(V, &str)], value: &mut V) {
+/// The Export dialog's Format row (`dropdown:exportFormat`, items `exportFormat:{key}`), with a GIF
+/// button after it: GIF makes one animation of all the photos, not a file each, so it swaps the
+/// dialog for Export Animated GIF (`button:exportFormat-gif`).
+pub(super) fn export_formats<V: PartialEq + Copy>(app: &mut LightcraftApp, ui: &mut egui::Ui, options: &[(V, &str, &str)], value: &mut V) {
     field(ui, "Format", |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        for (i, (v, l)) in options.iter().enumerate() {
-            if crate::widgets::text_button(ui, &format!("exportFormat-{i}"), l, *value == *v).clicked() {
-                *value = *v;
-            }
+        if let Some(v) = crate::widgets::menu_dropdown(ui, "exportFormat", "Format", "", options, *value) {
+            *value = v;
         }
         if crate::widgets::text_button(ui, "exportFormat-gif", "GIF", false)
             .on_hover_text(crate::i18n::tr("One animated GIF of the selected photos"))

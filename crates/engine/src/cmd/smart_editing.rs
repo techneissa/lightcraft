@@ -29,7 +29,7 @@ pub(crate) fn build_missing(s: &mut Session, ids: &[lightcraft_catalog::PhotoId]
         // (as Build Smart Previews: a smart preview keeps the camera matching, except for a local profile or macOS Colour)
         let (options, local) = smart_local(&ph);
         let source = s.media.source_ref_for(&ph, crate::media::SourceLevel::Preview, options.unwrap_or_default());
-        jobs.push((*id, crate::smart::sharded_file_path(&dir, &ph), Some(source), super::previews::preview_fitted_look(&ph), local));
+        jobs.push((*id, crate::smart::sharded_file_path(&dir, &ph), Some(source), super::previews::Ages::of(&ph), local));
     }
     if jobs.is_empty() {
         return Ok(0);

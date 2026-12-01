@@ -203,15 +203,62 @@ pub(super) fn starting_colour_with(
     (xy, t, look.or_else(|| dark(raw, &t)))
 }
 
+/// Additional profile resolution for this proposal's pooled/DNG routes; CR3 keeps Main's route.
+pub(crate) fn correspondence_correction(raw: &RawImage, bytes: &[u8]) -> Option<lightcraft_develop::EmbeddedLens> {
+    if raw.format == RawFormat::Cr3 {
+        return None;
+    }
+    crate::lens_profiles::for_raw(&raw.info(), || lightcraft_meta::extract(bytes))
+}
+
 /// The colour a raw starts from ([`starting_colour`]) as DNG colour tags, for a DNG of the raw's camera RGB (Photo
 /// Merge, issue #965): without them a merge of CR2s, whose colour comes from a look fitted to their JPEG, rendered
 /// green and dark. `None` when the file has colour matrices of its own (a DNG keeps them).
 pub(crate) fn starting_colour_tags(raw: &mut RawImage, bytes: &[u8]) -> Option<ColorData> {
-    starting_colour_tags_with(raw, |raw| super::local::starting_colour_choice(raw, bytes, None, None, CameraColour::Auto, None))
+    if lightcraft_raw::color::has_matrix(&raw.color) {
+        return None;
+    }
+    let correction = correspondence_correction(raw, bytes);
+    starting_colour_tags_with_correction(raw, bytes, correction.as_ref())
 }
 
-/// [`starting_colour_tags`] with the colour the photo's Profile choice gives (`choice`, [`super::local::starting_colour_choice`]
-/// or a stand-in): a photo on a local camera profile is written with that profile's matrix and table.
+/// Fit DNG colour in the stored sample space. Only a vignette owned by the file's
+/// retained opcodes may enter the fit; external profile geometry still aligns the pairs.
+pub(super) fn starting_colour_tags_with_correction(
+    raw: &mut RawImage,
+    bytes: &[u8],
+    correction: Option<&lightcraft_develop::EmbeddedLens>,
+) -> Option<ColorData> {
+    starting_colour_tags_for(raw, bytes, correction, CameraColour::Auto, None)
+}
+
+/// [`starting_colour_tags_with_correction`] with the photo's Profile choice (`colour`, `profile_key`,
+/// [`super::local::starting_colour_choice`]): a photo on a local camera profile is written with that profile's matrix
+/// and table.
+fn starting_colour_tags_for(
+    raw: &mut RawImage,
+    bytes: &[u8],
+    correction: Option<&lightcraft_develop::EmbeddedLens>,
+    colour: CameraColour,
+    profile_key: Option<u128>,
+) -> Option<ColorData> {
+    let correction = correction.filter(|_| raw.format != RawFormat::Cr3).map(|correction| lightcraft_develop::EmbeddedLens {
+        vignette: crate::files::embedded_lens(&raw.info()).and_then(|lens| lens.vignette),
+        ..*correction
+    });
+    starting_colour_tags_with(raw, |raw| {
+        // Resolve the file warp before removing lens opcodes, just as opening the RAW does.
+        // The fit needs uncorrected sensor samples; the caller still owns the original opcodes.
+        let lens = super::lens_geometry(&raw.opcodes.list3);
+        let list3 = std::mem::take(&mut raw.opcodes.list3);
+        raw.opcodes.list3 = list3.iter().filter(|op| !op.is_lens_correction()).cloned().collect();
+        let chosen = super::local::starting_colour_choice(raw, bytes, lens.as_ref(), correction.as_ref(), colour, profile_key);
+        raw.opcodes.list3 = list3;
+        chosen
+    })
+}
+
+/// The DNG colour tags of the colour `choice` gives ([`super::local::starting_colour_choice`] or a stand-in).
 pub(super) fn starting_colour_tags_with(
     raw: &mut RawImage,
     choice: impl FnOnce(&mut RawImage) -> (Xy, CameraTransform, Option<CameraLook>, super::local::LocalOutcome),
@@ -222,7 +269,6 @@ pub(super) fn starting_colour_tags_with(
     // the white the source shows, decided before `starting_colour` may fill in measured matrices
     let scale = crate::files::WbScaleOf::new(raw.format, &raw.color, raw.wb_multipliers, &raw.metadata);
     let white = scale.dng_white(&raw.color, lightcraft_raw::color::as_shot_white_xy(raw));
-    // (a merge frame arrives without its lens warp: `lightcraft_merge` removes it before calling)
     let (_, t, look, outcome) = choice(raw);
     let mut tags = dng_colour(&raw.color, &white, &t, look.as_ref())?;
     // a local profile whose tone fit failed has LightCraft's default tone: the DNG carries no curve of its own
@@ -243,10 +289,8 @@ pub(crate) fn with_starting_colour_for(raw: &mut RawImage, bytes: &[u8], colour:
     if lightcraft_raw::color::has_matrix(&raw.color) {
         return;
     }
-    let list3 = raw.opcodes.list3.clone();
-    raw.opcodes.list3.retain(|op| !op.is_lens_correction());
-    let tags = starting_colour_tags_with(raw, |raw| super::local::starting_colour_choice(raw, bytes, None, None, colour, profile_key));
-    raw.opcodes.list3 = list3;
+    let correction = correspondence_correction(raw, bytes);
+    let tags = starting_colour_tags_for(raw, bytes, correction.as_ref(), colour, profile_key);
     if let Some(tags) = tags {
         raw.color = tags;
     }

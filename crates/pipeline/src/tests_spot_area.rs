@@ -55,7 +55,7 @@ fn a_shaped_spot_removes_the_object_and_nothing_past_its_margin() {
     let frame = Frame::new(w, h, &DevelopSettings::default(), true);
     let expand_px = 4.0;
     let spot = shaped(shape_of(w, h, OBJ), expand_px / w as f64);
-    apply(&mut img, &[spot], &frame, frame.px_per_long(w));
+    apply(&mut img, &[spot], &frame, frame.px_per_long(w), crate::spots::HealMethod::Averaged);
     let (ox0, oy0, ox1, oy1) = (OBJ[0] * w as f64, OBJ[1] * h as f64, OBJ[2] * w as f64, OBJ[3] * h as f64);
     let mut changed_outside = 0;
     for y in 0..h {
@@ -145,14 +145,14 @@ fn hostile_shapes_draw_nothing_and_never_panic() {
             let mut img = original.clone();
             let spot = Spot { size, ..shaped(good.clone(), 0.01) };
             let spot = Spot { area: Some(SpotArea::new("mask", seg.clone())), ..spot };
-            apply(&mut img, &[spot], &frame, frame.px_per_long(w));
+            apply(&mut img, &[spot], &frame, frame.px_per_long(w), crate::spots::HealMethod::Averaged);
             assert!(img.data.iter().flatten().all(|v| v.is_finite()));
         }
     }
     // a shape whose data is damaged but whose rectangle is fine selects nothing
     let mut img = photo(w, h, OBJ);
     let damaged = SegMask { data: "AAAA".into(), ..good };
-    apply(&mut img, &[shaped(damaged, 0.01)], &frame, frame.px_per_long(w));
+    apply(&mut img, &[shaped(damaged, 0.01)], &frame, frame.px_per_long(w), crate::spots::HealMethod::Averaged);
     assert_eq!(img.data, photo(w, h, OBJ).data);
 }
 

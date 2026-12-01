@@ -305,7 +305,7 @@ fn hostile_spots_do_not_panic() {
         let mut img = Rgb32f::from_fn(40, 30, |x, _| [x as f32 / 40.0; 3]);
         let s = Spot { mode: SpotMode::Fill, points: vec![Point::new(p.0, p.1)], size, fill: SpotFill::Lama, ..Default::default() };
         let done = spots_learned::apply(&mut img, std::slice::from_ref(&s), &frame, frame.px_per_long(40), 40.0, &*fill, false);
-        spots::apply_except(&mut img, &[s], &done, &frame, frame.px_per_long(40));
+        spots::apply_except(&mut img, &[s], &done, &frame, frame.px_per_long(40), spots::HealMethod::Averaged);
         assert!(img.data.iter().flatten().all(|v| v.is_finite()));
     }
     // no points at all, and an empty picture

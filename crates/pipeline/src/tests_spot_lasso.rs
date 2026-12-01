@@ -197,12 +197,12 @@ fn a_lasso_removes_what_it_surrounds_and_a_stroke_only_its_ribbon() {
     assert!(is_loop(&pts, size, PHOTO));
     let stroke = Spot { mode: SpotMode::Fill, points: pts.clone(), size, feather: 0.0, ..Default::default() };
     let mut a = original.clone();
-    apply(&mut a, &[stroke], &frame, frame.px_per_long(w));
+    apply(&mut a, &[stroke], &frame, frame.px_per_long(w), crate::spots::HealMethod::Averaged);
     assert_eq!(a.get(100, 100), original.get(100, 100), "an open stroke leaves the inside alone");
     assert_ne!(a.get(100 + 50, 100), original.get(100 + 50, 100), "the ribbon is covered");
 
     let mut b = original.clone();
-    apply(&mut b, &[lasso_spot(&pts, size, 0.0)], &frame, frame.px_per_long(w));
+    apply(&mut b, &[lasso_spot(&pts, size, 0.0)], &frame, frame.px_per_long(w), crate::spots::HealMethod::Averaged);
     let c = b.get(100, 100);
     assert!(c[1] > 0.35, "the block inside the loop is gone: {c:?}");
     assert_ne!(b.get(100 + 50, 100), original.get(100 + 50, 100), "the ribbon is covered too");

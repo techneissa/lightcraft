@@ -16,21 +16,22 @@
 //! | `lightcraft-catalog` | 0 ..= 11 | official and fork builds alike (shared history) | older format, upgraded |
 //! | `lightcraft-catalog` | 12 | official builds (shared grids) or fork builds (local camera profiles) | older format, upgraded |
 //! | `lightcraft-catalog` | 13 | official builds (Lens Blur) or fork builds (local camera profiles) | older format, upgraded |
-//! | `lightcraft-catalog` | 14 | fork builds only (edited camera values) | older format, upgraded |
+//! | `lightcraft-catalog` | 14 | official builds (bursts arranged by hand) or fork builds before the rename (edited camera values) | older format, upgraded |
 //! | `lightcraft-catalog` | 15 and up | a newer official build | refused, untouched |
 //!
 //! Why 12, 13 and 14 need no guess: a snapshot is read field by field, by name, and every field any of those
 //! formats wrote is known to this build under the name it was written with. The two meanings of 12 use different
 //! fields (`grids` and `SegMask.grid`; `profile.camera_colour = local | macos` and `profile.camera_profile`), and
 //! so do the two meanings of 13 (the official `lens_blur` in develop settings and mask adjustments; the fork's
-//! camera profiles), so a file of either, or one holding both, reads exactly. The official counter is at
-//! [`OFFICIAL_VERSION`] (13, official update of 2026-11-12); no official build has written 14.
+//! camera profiles) and of 14 (the official `Analysis.rank`; the fork's `Meta.exif`), so a file of either, or one
+//! holding both, reads exactly. The official counter is at [`OFFICIAL_VERSION`] (14, official update of
+//! 2026-12-01); no official build has written 15.
 //!
-//! **When the official format passes 13** (an official update changes its `VERSION` in `journal.rs`, which
+//! **When the official format passes 14** (an official update changes its `VERSION` in `journal.rs`, which
 //! clashes with the fork's line there): raise [`OFFICIAL_VERSION`] and the fork's [`VERSION`] (the fork now writes
-//! the official fields too), read the official fields, and decide `lightcraft-catalog` 14 by content, refusing what
-//! is still unclear rather than guessing — an official 14 read as the fork's would drop the official fields this
-//! build doesn't know.
+//! the official fields too), and read the official fields. Every official number above [`LEGACY_FORK_MAX`] is the
+//! official format alone; a number both wrote is read by content, refusing what is still unclear rather than
+//! guessing — an official format read as the fork's would drop the official fields this build doesn't know.
 
 use crate::CatalogError;
 
@@ -40,9 +41,9 @@ pub const FORK_FORMAT: &str = "lightcraft-catalog-fork";
 pub const OFFICIAL_FORMAT: &str = "lightcraft-catalog";
 /// The fork format this build writes (and the newest it reads). Bump it whenever an `Op` variant or a serialized
 /// field is added, and add a row to `journal.rs` → *Format versions*.
-pub const VERSION: u32 = 26;
-/// The newest official format this build reads (official update of 2026-11-12: Lens Blur).
-pub const OFFICIAL_VERSION: u32 = 13;
+pub const VERSION: u32 = 27;
+/// The newest official format this build reads (official update of 2026-12-01: bursts arranged by hand).
+pub const OFFICIAL_VERSION: u32 = 14;
 /// The highest `lightcraft-catalog` version a fork build wrote, before the fork had its own name.
 pub const LEGACY_FORK_MAX: u32 = 14;
 
@@ -73,6 +74,41 @@ pub fn newer(what: String) -> CatalogError {
         "{what}; this version reads fork catalog format v{VERSION} and catalog format v{} and older",
         OFFICIAL_VERSION.max(LEGACY_FORK_MAX)
     ))
+}
+
+/// The first fork format whose develop settings number the fork's own processes above the official ones (official
+/// update of 2026-12-01, `fork/catalog-format.md`): before it the fork saved brush Flow per radius as process 9 and a
+/// stroke's one soft edge as 10, which are V15 and V16 now (9 names no process, 10 is the official checked white
+/// balance).
+pub const RENUMBERED_PROCESSES: u32 = 27;
+
+/// In a fork library older than [`RENUMBERED_PROCESSES`] (`header`), the fork's processes 9 and 10 become 15 and 16
+/// in every settings holder (develop settings, versions, history steps, import look), so photos edited on the fork
+/// keep their look. Any other library is left as it is. Returns how many settings were renumbered.
+pub(crate) fn renumber_processes(catalog: &mut crate::Catalog, header: Header) -> usize {
+    use lightcraft_develop::ProcessVersion;
+    let Header::Older { fork: true, version } = header else { return 0 };
+    if version >= RENUMBERED_PROCESSES {
+        return 0;
+    }
+    let renumbered = |p: ProcessVersion| match p.0 {
+        9 => Some(ProcessVersion(15)),
+        10 => Some(ProcessVersion(16)),
+        _ => None,
+    };
+    let mut n = 0;
+    for p in catalog.photos_mut() {
+        if !p.settings_holders().any(|s| renumbered(s.process).is_some()) {
+            continue;
+        }
+        for s in std::sync::Arc::make_mut(p).settings_holders_mut() {
+            if let Some(to) = renumbered(s.process) {
+                std::sync::Arc::make_mut(s).process = to;
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 /// A copy of the snapshot as it was before its first upgrade, kept beside it.

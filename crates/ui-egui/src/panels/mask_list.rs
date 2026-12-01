@@ -100,9 +100,12 @@ fn title_row(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(crate::i18n::tr("Masks")).font(t.semibold(13.0)).color(t.text_label));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            // lit while the overlay is on to stay; a click does what O does
             let on = app.ui.mask_overlay;
-            if icon_button(ui, "maskOverlay", Icon::Eye, vec2(24.0, 24.0), on, true, "Show overlay (O)").clicked() {
-                app.ui.mask_overlay = !on;
+            if icon_button(ui, "maskOverlay", Icon::Eye, vec2(24.0, 24.0), on, true, "Show overlay (O)").clicked()
+                && let Err(e) = app.run("view.maskOverlay", serde_json::json!({}))
+            {
+                app.toast(ui.ctx(), e);
             }
             let all = app.ui.mask_overlay_all;
             let all_mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;

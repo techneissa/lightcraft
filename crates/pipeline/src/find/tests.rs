@@ -169,7 +169,7 @@ fn remove(img: &Rgba8, plans: &[&Candidate]) -> Rgb32f {
         })
         .collect();
     let frame = Frame::new(w, h, &DevelopSettings::default(), true);
-    crate::spots::apply(&mut lin, &spots, &frame, frame.px_per_long(w));
+    crate::spots::apply(&mut lin, &spots, &frame, frame.px_per_long(w), crate::spots::HealMethod::Averaged);
     lin
 }
 

@@ -147,7 +147,7 @@ pub fn original_size(s: &Session, ids: &[PhotoId]) -> Option<usize> {
             p.height.max(1) as usize,
             &p.develop,
             true,
-            p.embedded_lens.as_ref(),
+            p.embedded_lens.as_deref(),
         );
         let r = f.crop.rect_px(f.ow, f.oh);
         let long = r.width().max(r.height());

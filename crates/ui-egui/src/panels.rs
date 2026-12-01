@@ -2,8 +2,10 @@
 
 pub mod activity;
 pub mod activity_ring;
+pub mod aidefringe;
 pub mod book;
 pub mod bottombar;
+pub mod bursts;
 pub mod camera_colour;
 pub mod chips;
 pub mod clipping;
@@ -56,13 +58,14 @@ pub mod selection_model;
 pub mod selection_order;
 pub mod slideshow;
 pub mod split_divider;
+pub mod spot_outline;
 pub mod strip;
 pub mod tool_strip_order;
 pub mod topbar;
 pub mod topbar_items;
 pub mod unnamed;
 
-use egui::{Align2, Rect, pos2, vec2};
+use egui::{Rect, pos2, vec2};
 
 use crate::LightcraftApp;
 pub use crate::dialogs;
@@ -70,6 +73,7 @@ pub use crate::dialogs::faces;
 pub use crate::dialogs::keymap;
 pub use crate::dialogs::rules_editor;
 pub use crate::dialogs::rules_editor::rules_move;
+pub use crate::dialogs::rules_editor::rules_reorder;
 pub use crate::dialogs::settings;
 pub use crate::dialogs::settings::slide_layout;
 pub use crate::dialogs::settings::slide_overlays;
@@ -153,12 +157,23 @@ fn toast_wake(left: f64) -> std::time::Duration {
     std::time::Duration::try_from_secs_f64(secs).unwrap_or_default()
 }
 
-/// Paint a centred, dimmed message (empty states).
+/// Paint a centred, dimmed message (empty states). Each line wraps to the area, so a long one (a
+/// translation, an album named in it) is not cut off at its edges.
 pub fn empty_message(ui: &egui::Ui, rect: Rect, title: &str, body: &str) {
     let t = Tokens::get(ui.ctx());
     let p = ui.painter();
-    p.text(rect.center() - vec2(0.0, 12.0), Align2::CENTER_CENTER, crate::i18n::tr(title), t.semibold(18.0), t.text_label);
-    p.text(rect.center() + vec2(0.0, 14.0), Align2::CENTER_CENTER, crate::i18n::tr(body), t.font(13.0), t.text_dim);
+    let wrap = (rect.width() - 32.0).max(120.0);
+    let lay = |text: &str, font: egui::FontId, color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, wrap);
+        job.halign = egui::Align::Center;
+        p.layout_job(job)
+    };
+    let title = lay(crate::i18n::tr(title), t.semibold(18.0), t.text_label);
+    let body = lay(crate::i18n::tr(body), t.font(13.0), t.text_dim);
+    // as one block, centred: one line each sits where the two lines always sat
+    let top = rect.center().y - (title.size().y + 8.0 + body.size().y) / 2.0;
+    p.galley(pos2(rect.center().x, top), title.clone(), t.text_label);
+    p.galley(pos2(rect.center().x, top + title.size().y + 8.0), body, t.text_dim);
 }
 
 /// A button under an empty state's message: the command it runs, its label, and the id it is

@@ -311,14 +311,14 @@ pub(crate) fn canvas(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Re
         match &mut app.gesture {
             // a held, unmoving pointer records nothing
             Some(Gesture::Brush { points, .. }) if points.last() == Some(&n) => {}
-            Some(Gesture::Brush { points, pressure }) => {
+            Some(Gesture::Brush { points, pressure, .. }) => {
                 crate::panels::detail::masks::record_pressure(pressure, points.len(), force);
                 points.push(n);
             }
             _ => {
                 let mut pressure = Vec::new();
                 crate::panels::detail::masks::record_pressure(&mut pressure, 0, force);
-                app.gesture = Some(Gesture::Brush { points: vec![n], pressure });
+                app.gesture = Some(Gesture::Brush { points: vec![n], pressure, live: None });
             }
         }
     }
@@ -327,7 +327,7 @@ pub(crate) fn canvas(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Re
         path(&p, &pts, r, colour(mode));
     }
     if (resp.drag_stopped() || resp.clicked())
-        && let Some(Gesture::Brush { points, pressure }) = app.gesture.take()
+        && let Some(Gesture::Brush { points, pressure, .. }) = app.gesture.take()
     {
         let pts: Vec<[f64; 2]> = points.iter().map(|q| [q.x, q.y]).collect();
         let face = super::picked(ui.ctx(), photo);

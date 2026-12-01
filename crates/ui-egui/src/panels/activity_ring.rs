@@ -21,7 +21,8 @@ const CROSS: f32 = 16.0;
 
 /// The tasks the ring shows: top-level ones that have run long enough not to flash, oldest first.
 pub fn tasks(app: &LightcraftApp) -> Vec<TaskInfo> {
-    app.session.activity.list().into_iter().filter(|t| t.parent.is_none() && t.age_ms >= SHOW_AFTER_MS).collect()
+    // (a task waiting in line has nothing to show yet: agents see it in `activity.list`)
+    app.session.activity.list().into_iter().filter(|t| t.parent.is_none() && !t.waiting && t.age_ms >= SHOW_AFTER_MS).collect()
 }
 
 /// How far along the tasks are together: the mean of the fractions of those that know their total. `None` when none

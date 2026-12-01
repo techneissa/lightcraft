@@ -56,6 +56,7 @@ pub fn count_text(t: &TaskInfo) -> String {
     }
 }
 
+/// Format bytes as a decimal megabyte string ("1.2", "42").
 fn megabytes(bytes: u64) -> String {
     let mb = bytes as f64 / 1_048_576.0;
     if mb < 10.0 { format!("{mb:.1}") } else { format!("{:.0}", mb.floor()) }

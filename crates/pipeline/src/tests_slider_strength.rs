@@ -718,3 +718,47 @@ fn vignette_response_is_smooth_and_natural() {
         assert!(old(-100.0) < -8.0 && (old(-50.0) + 1.0).abs() < 0.15 && old(100.0) > 2.0, "{:?}", process.version());
     }
 }
+
+/// Upstream's V13 eases global Shadows, a negative Texture and the Global grading wheel, and its Contrast on a
+/// display-referred file is the legacy one; the fork's processes keep their full strength (techneissa, 2026-12-01).
+/// Guards a merge that lets upstream's slider maths weaken the fork's: each fork slider moves the picture more than
+/// upstream's V13 does at the same value.
+#[test]
+fn the_fork_sliders_stay_stronger_than_upstreams_v13() {
+    use crate::finish::{SHADOWS_EASE, texture_slider, tone_slider};
+    for p in [Process::V15, Process::LATEST] {
+        // Shadows: the strength the local tone operator takes, and what a render lifts the darks by
+        assert_eq!(tone_slider(80.0, SHADOWS_EASE, p), 0.8, "{p:?}");
+        assert!(tone_slider(80.0, SHADOWS_EASE, p) > tone_slider(80.0, SHADOWS_EASE, Process::V13));
+        // a negative Texture smooths at full strength
+        assert_eq!(texture_slider(-27.0, p), -0.27, "{p:?}");
+        assert!(texture_slider(-27.0, p) < texture_slider(-27.0, Process::V13));
+        // the Global wheel tints as much as the other wheels
+        let tint = |p: Process| {
+            let mut s = DevelopSettings { process: p.version(), ..Default::default() };
+            s.grading.global = lightcraft_develop::Wheel { hue: 35.0, sat: 16.0, lum: 10.0 };
+            let ops = crate::colorops::ColorOps::new(&s);
+            let k = ops.grading.expect("grading").0[3];
+            k.a.hypot(k.b)
+        };
+        assert!(tint(p) > tint(Process::V13) * 1.5, "{p:?}: {} vs V13 {}", tint(p), tint(Process::V13));
+    }
+    let darks = |p: Process, shadows: f64| {
+        let src = Rgb32f::from_fn(64, 8, |x, _| [0.002 * 1.12f32.powi(x as i32); 3]);
+        let mut s = DevelopSettings { process: p.version(), ..Default::default() };
+        s.light.shadows = shadows;
+        let img = render_with(&src, &SourceInfo::default(), &s);
+        img.data.iter().take(24).map(|px| px[1] as f32).sum::<f32>() / 24.0
+    };
+    let (none, fork, upstream) = (darks(Process::LATEST, 0.0), darks(Process::LATEST, 80.0), darks(Process::V13, 80.0));
+    assert!(fork > upstream && upstream > none, "Shadows +80 lifts the darks more on the fork: none {none}, fork {fork}, V13 {upstream}");
+    // Contrast on a display-referred file: the fork's one slider model bends the tones further than the legacy curve
+    // upstream keeps there
+    let bend = |model: crate::tone::SliderModel| {
+        let map = crate::tone::ToneMap::display_hdr_with(100.0, 0.0, 0.0, 1.0, model, crate::tone::GREY);
+        (map.apply(0.05) - 0.05).abs() + (map.apply(0.6) - 0.6).abs()
+    };
+    let (fork, upstream) = (bend(crate::tone::SliderModel::Unified), crate::tone::ToneMap::display(100.0, 0.0, 0.0));
+    let upstream = (upstream.apply(0.05) - 0.05).abs() + (upstream.apply(0.6) - 0.6).abs();
+    assert!(fork > upstream, "Contrast +100 bends display tones more on the fork: {fork} vs {upstream}");
+}

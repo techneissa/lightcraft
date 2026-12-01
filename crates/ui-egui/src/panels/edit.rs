@@ -1,4 +1,4 @@
-//! The Edit panel: histogram, Auto/B&W, profile, and the Light / Color / Effects / Detail / Optics
+//! The Edit panel: histogram, the camera, Auto/B&W, profile, and the Light / Color / Effects / Detail / Optics
 //! sections, built from the engine's control specs.
 
 use egui::epaint::{Mesh, Vertex};
@@ -39,7 +39,8 @@ pub(crate) use grading::{WheelGrab, WheelLock, WheelMods, wheel_pick};
 pub(crate) use histogram::histogram;
 use histogram::soft_proofing;
 use lens_blur::lens_blur;
-use mixer::{mixer, point_color};
+use mixer::mixer;
+pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
 pub(crate) use relight::{light_tint, paint_light, topmost};
 use sliders::{REL_TEMP, REL_TINT, hdr_row, header_buttons, k_to_rel, profile_menu, quick_develop, rel_to_k, reset_tip, section};
 pub use sliders::{apply_slider_out, sub_title};
@@ -53,6 +54,22 @@ pub(crate) fn fix_label_column(ui: &egui::Ui) {
         let common =
             |c: &&controls::ControlSpec| matches!(c.section, Section::Light | Section::Color | Section::Effects) && !c.id.starts_with("hdr.");
         controls::CONTROLS.iter().filter(common).chain([&REL_TEMP, &REL_TINT]).map(|c| c.label).collect()
+    });
+}
+
+/// The camera photo `id` was taken with, maker and model ([`lightcraft_catalog::Meta::camera_name`]), on its own line
+/// above the Edit header (widget `edit:camera`). A label, so screen readers read it; a long name is cut short with …
+/// and shown whole on hover. The line keeps its height for a photo that names no camera, so the controls below stay
+/// in place from one photo to the next.
+fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) {
+    let font = t.font(12.5);
+    let height = ui.ctx().fonts_mut(|f| f.row_height(&font));
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 12, bottom: 0 }).show(ui, |ui| {
+        ui.set_min_size(vec2(ui.available_width(), height));
+        if let Some(name) = app.session.catalog.photo(id).and_then(|p| p.meta.camera_name()) {
+            let r = ui.add(egui::Label::new(RichText::new(name).font(font).color(t.text_label)).truncate());
+            register(ui, "edit:camera", r.rect);
+        }
     });
 }
 
@@ -87,9 +104,10 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if app.ui.soft_proof {
         soft_proofing(app, ui, id);
     }
+    camera_line(app, ui, id, &t);
     // header: Edit + Auto / B&W / HDR
     let mut reset_clicked = false;
-    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::hover());
+    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     ui.painter().text(pos2(hr.left() + 24.0, hr.bottom() - 10.0), Align2::LEFT_CENTER, crate::i18n::tr("Edit"), t.semibold(15.0), t.text);
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 14 }).show(ui, |ui| {
         let tip = reset_tip(&app.ui.settings.keymap, ui.ctx().os() == egui::os::OperatingSystem::Mac);
@@ -289,15 +307,7 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             if open {
                 mixer(app, ui, d);
             }
-            if !crate::is_bw(d) {
-                let open = app.ui.flyout_open("pointColor");
-                if flyout_row(ui, "pointColor", crate::i18n::tr("Point Color"), Icon::Picker, open).clicked() {
-                    app.ui.toggle_flyout("pointColor");
-                }
-                if open {
-                    point_color(app, ui, d);
-                }
-            }
+            // (Point Color is a tab of the mixer: `mixer`)
             let open = app.ui.flyout_open("grading");
             if flyout_row(ui, "grading", crate::i18n::tr("Color Grading"), Icon::Presets, open).clicked() {
                 app.ui.toggle_flyout("grading");
@@ -436,6 +446,8 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 app.ui.toggle_flyout("defringe");
             }
             if open {
+                crate::panels::aidefringe::section(app, ui, id, d);
+                sub_title(ui, crate::i18n::tr("Manual"));
                 control(app, ui, d, "optics.defringePurple", true);
                 let on = d.optics.defringe_purple_amount > 0.0;
                 control(app, ui, d, "optics.defringePurpleHueLo", on);

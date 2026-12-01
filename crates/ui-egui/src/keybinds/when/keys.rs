@@ -114,6 +114,7 @@ pub const KEYS: &[KeyDef] = &[
             ("keywords", "Keywords Panel", "Keywords of the selected photos"),
             ("info", "Info Panel", "Metadata of the photo"),
             ("portrait", "Portrait Tool", "Portrait retouching"),
+            ("bursts", "Bursts Panel", "Assisted Culling's bursts, arranged by hand"),
         ]),
     },
     KeyDef { name: "brush", title: "Brush", desc: "The brush is the tool in use on the photo", kind: Kind::Bool { chip: "Brush Active" } },
@@ -263,6 +264,7 @@ impl Context {
                 RightPanel::Keywords => 8,
                 RightPanel::Info => 9,
                 RightPanel::Portrait => 10,
+                RightPanel::Bursts => 11,
             },
         );
         c.set_flag(BRUSH, app.ui.tool == "brush");

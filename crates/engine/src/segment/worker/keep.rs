@@ -42,6 +42,7 @@ pub(super) fn release_job(models: MaskModels) -> Job {
     Job {
         id: 0,
         cancel: Default::default(),
+        cpu: false,
         dir: Default::default(),
         key: 0,
         render: None,

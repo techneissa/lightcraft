@@ -762,11 +762,11 @@ impl BrushDabs {
     }
 }
 
-/// Whether a brush stroke's edge is feathered as one dab's is (process V10 on): its coverage is
+/// Whether a brush stroke's edge is feathered as one dab's is (process V16 on, the fork's; 10 before the official update of 2026-12-01): its coverage is
 /// [`stroke_coverage`] of its Flow build-up and its dabs' highest falloff, not every dab's falloff
 /// accumulated ([`accumulate`]), which piles the soft edges of overlapping dabs up into a hard one.
 pub fn stroke_feather(s: &lightcraft_develop::DevelopSettings) -> bool {
-    s.process.process() >= lightcraft_develop::Process::V10
+    s.process.process() >= lightcraft_develop::Process::V16
 }
 
 /// One dab's paint at a pixel of a stroke under [`stroke_feather`]: the Flow build-up `build` grows
@@ -786,16 +786,16 @@ pub fn feather_dab(build: &mut f32, edge: &mut f32, falloff: f32, flow: f32) {
 /// A stroke's coverage under [`stroke_feather`] from its Flow build-up and its edge
 /// ([`feather_dab`]), up to its density. At Flow 100 the build-up is full wherever a dab reaches,
 /// so a stroke's edge falls off over the feather exactly as one dab's does; below it, the build-up
-/// is [`travel_flow`]'s, as under V9, shaped by the same edge.
+/// is [`travel_flow`]'s, as under V15, shaped by the same edge.
 #[inline]
 pub fn stroke_coverage(build: f32, edge: f32, density: f32) -> f32 {
     (build * edge).min(density)
 }
 
-/// Whether brush Flow is the coverage a stroke adds per brush radius it travels (process V9 on), as
+/// Whether brush Flow is the coverage a stroke adds per brush radius it travels (process V15 on, the fork's; 9 before the official update of 2026-12-01), as
 /// in Lightroom, rather than what every dab adds whatever the spacing of the dabs.
 pub fn flow_per_radius(s: &lightcraft_develop::DevelopSettings) -> bool {
-    s.process.process() >= lightcraft_develop::Process::V9
+    s.process.process() >= lightcraft_develop::Process::V15
 }
 
 /// What one dab adds to a stroke's coverage when Flow is coverage per brush radius travelled
