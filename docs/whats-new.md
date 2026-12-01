@@ -1,5 +1,11 @@
 # What's new in LightCraft
 
+## 2026-12-01
+
+### Smaller Create New Mask
+- Masking ▸ Create New Mask takes less room, and a button beside the heading shows it as icons only.
+- The Person / Background / Custom buttons are gone: People is now one of the tiles.
+
 ## 2026-10-29
 
 ### Select by a single star rating

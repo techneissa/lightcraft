@@ -7,7 +7,7 @@ your privacy, and how to turn the network off.
 
 ## Overview
 
-- **The Map view** (View ▸ Map, or the map pin in the bottom bar) puts the photos in view on a map as pins and
+- **The Map view** (View ▸ Map ▸ Map, or the map pin in the bottom bar) puts the photos in view on a map as pins and
   clusters, with the filmstrip below.
 - **Geotagging**: drag photos onto the map to set their location; move or remove pins.
 - **Location filter**: the bar above the map narrows the filmstrip to the photos visible on the map, tagged or
@@ -22,7 +22,7 @@ reverse geocoding (place names from positions): see LRC-MAP-REVGEO in the parity
 
 ## The Map view
 
-View ▸ Map, or the map pin in the bottom bar (next to People), shows the photos in view (the current source, filter
+View ▸ Map ▸ Map, or the map pin in the bottom bar (next to People), shows the photos in view (the current source, filter
 and sort: the same photos as the grid) on a map, with the filmstrip below. Above the map is the location filter bar;
 at its top left the Saved Locations list; at its top right the toolbar: **Tracklog**, **Hide Pins**, **Lock Markers**,
 **Fit to Photos** and zoom out / in.
