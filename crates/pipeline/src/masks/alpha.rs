@@ -309,10 +309,10 @@ impl AlphaCache {
 
 /// The most alphas a cache keeps: the last render's and the ones of earlier windows and scales of the view.
 pub const KEPT_ALPHAS: usize = 48;
-/// The most bytes of alphas a cache keeps (the last render's are kept whatever their size).
-/// Bounded to a quarter of the typical 384 MiB stage budget so earlier pan windows' alphas do not push
-/// `Slot::Region` past the stage budget and evict its active stages.
-pub const KEPT_ALPHA_BYTES: usize = 96 << 20;
+/// The most bytes of alphas a cache keeps (the last render's are kept whatever their size). A quarter of this
+/// (96 MiB) made a Fit drag's rest render rebuild most brush masks; earlier pan windows' alphas are dropped with
+/// their window (`drop_windowed`, `trim_other_geo`), not by this cap.
+pub const KEPT_ALPHA_BYTES: usize = 384 << 20;
 
 /// Whether the alpha of mask `m` reads the image (`.0`) and the global exposure (`.1`), beyond its
 /// own definition and the frame. Errs towards yes: a mask said to read something it doesn't is

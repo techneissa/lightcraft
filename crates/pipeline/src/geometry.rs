@@ -48,13 +48,27 @@ pub struct Frame {
 }
 
 /// Where a windowed [`Frame`]'s pixels sit in the full output: its offset and the full output's
-/// size, for effects defined by the whole frame (post-crop vignette).
+/// size, for effects defined by the whole frame (post-crop vignette), and the whole frame's crop
+/// rectangle ([`ViewWindow::whole`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViewWindow {
     pub x: f64,
     pub y: f64,
     pub full_w: f64,
     pub full_h: f64,
+    pub full_crop: Rect,
+}
+
+impl ViewWindow {
+    /// The whole frame `window` (a frame [`Frame::window`] made with this view) is a window of: a sampler that
+    /// maps the window's pixel `(x, y)` as the whole frame's `(x + self.x, y + self.y)` rounds as the whole render
+    /// does, where the window's own mapping (another translation) would round differently.
+    pub fn whole(&self, window: &Frame) -> Frame {
+        let mut f = window.clone();
+        f.crop.rect = self.full_crop;
+        f.view = None;
+        f
+    }
 }
 
 impl Frame {
@@ -167,7 +181,7 @@ impl Frame {
         let (rw, rh) = (r.width(), r.height());
         let mut f = self.clone();
         f.crop.rect = Rect { x0: r.x0 + x0 * rw, y0: r.y0 + y0 * rh, x1: r.x0 + x1 * rw, y1: r.y0 + y1 * rh };
-        f.view = Some(ViewWindow { x: win.x as f64, y: win.y as f64, full_w: fw, full_h: fh });
+        f.view = Some(ViewWindow { x: win.x as f64, y: win.y as f64, full_w: fw, full_h: fh, full_crop: r });
         f
     }
 

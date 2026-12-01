@@ -1563,9 +1563,12 @@ fn a_zoom_window_uploads_only_its_source_cut_and_shares_it() {
 
 /// Issue #410: window renders uploaded as source cuts equal the whole frame cut to the window,
 /// with lens warp, lateral CA, perspective, user rotation, flip, crop + straighten, and both
-/// 1:1 and prefiltered (downscaled) zoom levels.
+/// 1:1 and prefiltered (downscaled) zoom levels; and a smaller window that reads the larger
+/// window's stored cut (one view's stages) equals the same window rendered from its own cut.
 #[test]
 fn a_zoomed_window_matches_the_whole_frame_with_warp_rotation_and_crop() {
+    // (the shared source cut is one per process: the other window tests would replace it)
+    let _lock = BIG_SOURCE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     if !gpu() {
         return;
     }
@@ -1607,8 +1610,20 @@ fn a_zoomed_window_matches_the_whole_frame_with_warp_rotation_and_crop() {
             let part = lightcraft_gpu::render(&src, &info, &s, &win_req, None).expect("window").image;
             let crop = whole.crop(win.x, win.y, win.w, win.h);
             let (_, max, _) = diff(&part, &crop);
-            assert!(max <= 1, "{name} {tag}: window differs from whole frame by {max} levels");
+            assert_eq!(max, 0, "{name} {tag}: window differs from whole frame by {max} levels");
         }
+        // a zoom inside the window just rendered reads that window's larger cut, at another origin
+        let stages = StageCache::default();
+        let large = PixelWindow { x: fw / 6, y: fh / 6, w: fw / 2, h: fh / 2 };
+        let small = PixelWindow { x: fw / 4, y: fh / 4, w: fw / 4, h: fh / 4 };
+        lightcraft_gpu::render(&src, &info, &s, &RenderRequest { window: Some(large), ..whole_req }, Some(&stages)).expect("large window");
+        let uploads = lightcraft_gpu::source_uploads();
+        let small_req = RenderRequest { window: Some(small), ..whole_req };
+        let reused = lightcraft_gpu::render(&src, &info, &s, &small_req, Some(&stages)).expect("small window").image;
+        assert_eq!(lightcraft_gpu::source_uploads(), uploads, "{name}: the smaller window reads the larger one's cut");
+        let own = lightcraft_gpu::render(&src, &info, &s, &small_req, None).expect("small window, own cut").image;
+        let (_, max, _) = diff(&reused, &own);
+        assert_eq!(max, 0, "{name}: the larger cut renders the smaller window {max} levels off its own cut");
     }
 }
 

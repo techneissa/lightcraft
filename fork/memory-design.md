@@ -28,7 +28,7 @@ What every state holds:
 | Export of this photo (12 masks) | 8.4 GB peak, alone | the same whole-frame render with every mask at full size, the noise reduction's 2 GB band, then the whole image encoded | measured here (1.1) |
 | Making an AI mask | + 2.2 GB (SAM 3), + about 3 GB (BiRefNet Matting) | the models, kept while the Masking panel is open | measured #405, #407 |
 
-The pattern: memory is photo size × (stages + masks), held once per view and once more by the full-size render. Nothing bounds it by what is on screen. The budget (`crates/engine/src/memory.rs`: a quarter of RAM, at most 1.5 GB) covers only part of it: the GPU original, the alpha store (its own 384 MB cap), the full-size render and export's renders sit outside it, and the open photo's view caches may run to 4× their share (`HARD_FACTOR`, `crates/ui-egui/src/render.rs`).
+The pattern: memory is photo size × (stages + masks), held once per view and once more by the full-size render. Nothing bounds it by what is on screen. The budget (`crates/engine/src/memory.rs`: a quarter of RAM, at most 1.5 GB) covers only part of it: the GPU original, the alpha store (its own 384 MiB cap, `KEPT_ALPHA_BYTES`), the full-size render and export's renders sit outside it, and the open photo's view caches may run to 4× their share (`HARD_FACTOR`, `crates/ui-egui/src/render.rs`).
 
 ### 1.1 Export, measured here
 

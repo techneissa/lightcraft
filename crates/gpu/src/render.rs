@@ -108,7 +108,7 @@ impl GpuStages {
             !v.is_empty()
         };
         if !whole_frame {
-            self.alphas.trim_other_geo(keep_geo, lightcraft_pipeline::masks::KEPT_ALPHA_BYTES / 2);
+            self.alphas.trim_other_geo(keep_geo, PAN_KEPT_ALPHA_BYTES);
             self.decontam.clear();
             self.spots.clear();
             self.spots_cpu.clear();
@@ -704,6 +704,11 @@ fn warp_params(
 /// ~20 % faster than 8 at 6000 × 4000 (fewer interval evaluations, few more edge pixels).
 const COVER_ROWS: usize = 16;
 
+/// The most bytes of other windows' alphas and brush planes a pan keeps ([`GpuStages::drop_windowed`]): small
+/// windows still hit on a pan back, a large one's go before the new window allocates (issue #410). Separate from
+/// `KEPT_ALPHA_BYTES`, which also bounds what a Fit drag keeps for its rest render.
+const PAN_KEPT_ALPHA_BYTES: usize = 48 << 20;
+
 /// The largest source (bytes on the device) a view's stages keep uploaded between renders.
 const RETAIN_SOURCE_BYTES: usize = 96 << 20;
 
@@ -880,7 +885,9 @@ fn rect_words(r: [usize; 4]) -> usize {
 /// ([`Warp::block_coverage`](lightcraft_pipeline::optics::Warp::block_coverage), the same formulas evaluated
 /// with outward-rounded intervals); only blocks near the image edge evaluate each pixel. Same bits as
 /// evaluating every pixel.
-fn coverage_mask(wp: &lightcraft_pipeline::optics::Warp, o2t: &lightcraft_geom::Affine, w: usize, h: usize) -> Vec<u32> {
+/// Pixel `(x, y)` of the `w × h` output is `(x + offset[0], y + offset[1])` of `o2t`'s (a window of a larger output).
+fn coverage_mask(wp: &lightcraft_pipeline::optics::Warp, o2t: &lightcraft_geom::Affine, (w, h): (usize, usize), offset: [usize; 2]) -> Vec<u32> {
+    let [ox, oy] = offset;
     let words = w.div_ceil(32);
     let mut coverage = vec![0u32; words * h];
     if words == 0 {
@@ -892,13 +899,13 @@ fn coverage_mask(wp: &lightcraft_pipeline::optics::Warp, o2t: &lightcraft_geom::
         for word in 0..words {
             let (x0, x1) = (word * 32, (word * 32 + 32).min(w));
             let full = if x1 - x0 == 32 { u32::MAX } else { (1u32 << (x1 - x0)) - 1 };
-            let block = wp.block_coverage(o2t, x0, x1, y0, y1);
+            let block = wp.block_coverage(o2t, x0 + ox, x1 + ox, y0 + oy, y1 + oy);
             for (y, row) in (y0..y1).zip(rows.chunks_exact_mut(words)) {
                 let Some(bits) = row.get_mut(word) else { continue };
                 *bits = match block {
                     Some(true) => full,
                     Some(false) => 0,
-                    None => (x0..x1).filter(|&x| wp.covers(o2t, x, y)).fold(0, |b, x| b | 1 << (x - x0)),
+                    None => (x0..x1).filter(|&x| wp.covers(o2t, x + ox, y + oy)).fold(0, |b, x| b | 1 << (x - x0)),
                 };
             }
         }
@@ -963,28 +970,38 @@ fn sample(
     };
     let [hbx0, hby0, hbx1, hby1] = held_base;
     let (hbw, hbh) = (hbx1 - hbx0, hby1 - hby0);
+    // A window maps its pixel (x, y) through the whole frame's output → oriented mapping at (x + ox, y + oy), so
+    // its f32 sample positions round as the whole render's do: the window's own mapping (the same one, translated)
+    // rounds differently, a level off here and there (#410 audit).
+    let (o2t_at, offset) = match fr.view {
+        Some(v) => (v.whole(fr).out_to_oriented(v.full_w as usize, v.full_h as usize), [v.x as usize, v.y as usize]),
+        None => (fr.out_to_oriented(w, h), [0, 0]),
+    };
     let mut affine = |xf: &lightcraft_geom::Affine| {
         let out = cx.gpu.buffer(w * h * 3);
         let mut p = vec![bw as u32, bh as u32, w as u32, h as u32];
         p.extend(affine_bits(xf));
         p.extend([hbx0 as u32, hby0 as u32, hbw as u32, hbh as u32]);
+        p.extend(offset.map(|v| v as u32));
         cx.run("sample_affine", &p, &[Some(&base), Some(&out), None, None], groups2(w, h, [16, 16]));
         Arc::new(out)
     };
+    let scaled = lightcraft_geom::Affine::scale(sp.sx, sp.sy) * o2t_at;
     match (&sp.mode, fr.warp.as_ref()) {
         (SampleMode::Copy, _) => {
             debug_assert_eq!(held_base, [0, 0, bw, bh]);
             base
         }
-        (SampleMode::Affine(xf), _) => affine(xf),
-        // `sample_plan` plans a warp only when there is one; without it the same mapping is affine
-        (SampleMode::Warp(o2t), None) => affine(&(lightcraft_geom::Affine::scale(sp.sx, sp.sy) * *o2t)),
-        (SampleMode::Warp(o2t), Some(wp)) => {
+        // (`sample_plan`'s affine is `scale(sx, sy) · out_to_oriented`; a warp is planned only when there is one,
+        // and without it the same mapping is affine)
+        (SampleMode::Affine(_), _) | (SampleMode::Warp(_), None) => affine(&scaled),
+        (SampleMode::Warp(_), Some(wp)) => {
             let out = cx.gpu.buffer(w * h * 3);
-            let p = warp_params(wp, (bw, bh), (w, h), o2t, sp.sx, sp.sy, held_base);
+            let mut p = warp_params(wp, (bw, bh), (w, h), &o2t_at, sp.sx, sp.sy, held_base);
+            p.extend(offset.map(|v| v as u32));
             // f32 rounding can cross a source edge. Keep the reference f64
             // framing decision in a bit mask; color sampling stays on the GPU.
-            let coverage = cx.gpu.upload(&coverage_mask(wp, o2t, w, h));
+            let coverage = cx.gpu.upload(&coverage_mask(wp, &o2t_at, (w, h), offset));
             // (fork, `fork/retouch-reshape.md`: Face Reshape's grid; without one the kernel reads the zeroed dummy)
             let field = wp.reshape.as_ref().map(|f| cx.gpu.upload(&f.gpu_table()));
             cx.run("sample_warp", &p, &[Some(&base), Some(&out), Some(&coverage), field.as_ref()], groups2(w, h, [16, 16]));
@@ -2436,7 +2453,7 @@ mod tests {
             // widths that do and don't fill the last word; heights that do and don't fill the last band
             for (w, h) in [f.fit(700, 700), (333, 221), (64, 16), (1, 1)] {
                 let o2t = f.out_to_oriented(w, h);
-                let mask = coverage_mask(wp, &o2t, w, h);
+                let mask = coverage_mask(wp, &o2t, (w, h), [0, 0]);
                 let words = w.div_ceil(32);
                 assert_eq!(mask.len(), words * h);
                 for y in 0..h {
@@ -2467,7 +2484,7 @@ mod tests {
         assert_eq!(wp.block_coverage(&o2t, 0, 32, 64, 80), None, "the block holding the horizon");
         assert_eq!(wp.block_coverage(&o2t, 0, 32, 0, 16), Some(false), "beyond the horizon");
         assert_eq!(wp.block_coverage(&o2t, 448, 480, 288, 304), Some(true), "the centre");
-        let mask = coverage_mask(&wp, &o2t, w, h);
+        let mask = coverage_mask(&wp, &o2t, (w, h), [0, 0]);
         let words = w.div_ceil(32);
         let mut covered = 0;
         for y in 0..h {
