@@ -150,7 +150,7 @@ fn selects_something(c: &MaskComponent) -> bool {
     }
     match &c.shape {
         MaskShape::Brush { strokes } => !strokes.is_empty(),
-        MaskShape::Object { hint, seg, .. } => !hint.is_empty() || seg.is_some(),
+        MaskShape::Object { hint, boxes, seg, .. } => !hint.is_empty() || !boxes.is_empty() || seg.is_some(),
         MaskShape::ColorRange { samples, .. } => !samples.is_empty(),
         _ => true,
     }

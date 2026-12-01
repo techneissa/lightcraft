@@ -314,7 +314,7 @@ pub fn reads(m: &Mask) -> (bool, bool) {
             // frame's, in the key already. A source matte reads nothing)
             s if uses_guide(s) => (false, false),
             MaskShape::Prompt { .. } => (false, false),
-            MaskShape::Object { hint, .. } => (!hint.is_empty(), false),
+            MaskShape::Object { hint, boxes, .. } => (!hint.is_empty() || !boxes.is_empty(), false),
             MaskShape::Brush { strokes } => (strokes.iter().any(|s| s.auto_mask), false),
             // Sky: the heuristic reads the exposure (`shape_alpha`)
             MaskShape::Sky { .. } => (true, true),

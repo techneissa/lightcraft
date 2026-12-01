@@ -153,7 +153,8 @@ fn measure(
 fn with_object(d: &DevelopSettings, seg: SegMask, ask: &ObjectAsk) -> (DevelopSettings, u32) {
     let mut d = d.clone();
     let mid = d.masks.iter().map(|m| m.id).max().unwrap_or(0).saturating_add(1);
-    let shape = MaskShape::Object { hint: ask.hint.clone(), exclude: ask.exclude.clone(), seg: Some(seg), detail: Vec::new(), edge: 0.0 };
+    let shape =
+        MaskShape::Object { hint: ask.hint.clone(), exclude: ask.exclude.clone(), boxes: Vec::new(), seg: Some(seg), detail: Vec::new(), edge: 0.0 };
     d.masks.push(Mask { id: mid, components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], ..Default::default() });
     (d, mid)
 }

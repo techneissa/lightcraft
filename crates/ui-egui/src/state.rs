@@ -367,6 +367,9 @@ pub struct UiState {
     /// Brush Erase, named by its effect on the mask: false adds to it, true takes away. A stroke in a Subtract part
     /// turns it around (see `panels::mask_parts::stroke_erase`).
     pub brush_erase: bool,
+    /// The Object tool's Click mode: a drag draws no box (issue #490; Rectangle, `false`, is the default each start).
+    #[serde(skip)]
+    pub object_click: bool,
     /// The Masking panel's Add / Subtract / Intersect control: the mode of the next part.
     pub mask_op: lightcraft_develop::MaskOp,
     /// Brush Auto Mask: dabs stick to areas like the one under the brush centre.
@@ -765,6 +768,7 @@ impl Default for UiState {
             brush_feather: 50.0,
             brush_flow: 60.0,
             brush_erase: false,
+            object_click: false,
             mask_op: lightcraft_develop::MaskOp::Add,
             brush_auto_mask: false,
             brush_pressure: true,

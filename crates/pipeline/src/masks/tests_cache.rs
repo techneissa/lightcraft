@@ -503,8 +503,15 @@ fn a_change_to_any_one_number_of_a_mask_is_a_new_key() {
         ),
         (
             "object",
-            MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: Vec::new(), seg: None, detail: Vec::new(), edge: 0.0 },
-            MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: vec![Point::new(0.1, 0.1)], seg: None, detail: Vec::new(), edge: 0.0 },
+            MaskShape::Object { hint: vec![Point::new(0.5, 0.5)], exclude: Vec::new(), boxes: Vec::new(), seg: None, detail: Vec::new(), edge: 0.0 },
+            MaskShape::Object {
+                hint: vec![Point::new(0.5, 0.5)],
+                exclude: vec![Point::new(0.1, 0.1)],
+                boxes: Vec::new(),
+                seg: None,
+                detail: Vec::new(),
+                edge: 0.0,
+            },
         ),
         (
             "prompt",

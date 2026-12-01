@@ -31,6 +31,7 @@ mod info;
 mod lens_blur;
 mod look_ahead;
 pub(crate) mod masks;
+pub(crate) mod object_box;
 mod object_remove;
 // fork: the prefetch while culling (#224, #223)
 mod prefetch;

@@ -249,7 +249,7 @@ mod tests {
         let mut flags = Vec::new();
         for mask in [first, second] {
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let tag = super::super::Tag::Clicks { photo: id, mask, comp: 0, hint: Vec::new(), exclude: Vec::new() };
+            let tag = super::super::Tag::Clicks { photo: id, mask, comp: 0, hint: Vec::new(), exclude: Vec::new(), boxes: Vec::new() };
             let task = s.activity.start_background("segment", "test", crate::activity::Cancel::Flag(cancel.clone()));
             s.segmenter.in_flight.push(super::super::InFlight { id: u64::from(mask), tag, cancel: cancel.clone(), detail: false, _task: task });
             flags.push(cancel);

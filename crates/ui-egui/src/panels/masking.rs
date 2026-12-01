@@ -243,6 +243,10 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         divider(ui);
         brush_settings(app, ui);
     }
+    if app.ui.tool == "object" {
+        divider(ui);
+        object_settings(app, ui);
+    }
     divider(ui);
     super::mask_effects::effect_row(app, ui, &m);
     // (Lens Blur has its own block below)
@@ -671,7 +675,12 @@ pub(crate) fn start_object(app: &mut LightcraftApp, ctx: &egui::Context, op: &st
     match r {
         Ok(_) => {
             app.ui.tool = "object".into();
-            app.toast(ctx, crate::i18n::tr("Click the object to select it · ⌥-click leaves a submask out"));
+            let hint = if app.ui.object_click {
+                crate::i18n::tr("Click the object to select it · ⌥-click leaves a submask out")
+            } else {
+                crate::i18n::tr("Drag a box around the object · ⌥-drag takes one away · a click refines")
+            };
+            app.toast(ctx, hint);
         }
         Err(e) => app.ai_error(ctx, e, Some(("object", op))),
     }
@@ -821,6 +830,26 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str) {
             }
         }
     }
+}
+
+/// The Object tool's mode (issue #490): Rectangle, a drag draws a box around the object; Click, clicks only. A click
+/// adds or leaves out a part in both.
+fn object_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let t = Tokens::get(ui.ctx());
+    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 6, bottom: 6 }).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(crate::i18n::tr("Object")).font(t.semibold(13.0)));
+            if text_button(ui, "objectRectangle", crate::i18n::tr("Rectangle"), !app.ui.object_click)
+                .on_hover_text(crate::i18n::tr("Drag a box around the object · ⌥-drag takes one away"))
+                .clicked()
+            {
+                app.ui.object_click = false;
+            }
+            if text_button(ui, "objectClick", crate::i18n::tr("Click"), app.ui.object_click).clicked() {
+                app.ui.object_click = true;
+            }
+        });
+    });
 }
 
 fn brush_settings(app: &mut LightcraftApp, ui: &mut egui::Ui) {

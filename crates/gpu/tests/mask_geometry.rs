@@ -68,6 +68,7 @@ fn shapes() -> Vec<(&'static str, MaskShape)> {
             MaskShape::Object {
                 hint: vec![Point::new(MARK.0, MARK.1)],
                 exclude: Vec::new(),
+                boxes: Vec::new(),
                 seg: Some(SegMask::from_logits(SIDE, &logits)),
                 detail: Vec::new(),
                 edge: 0.0,

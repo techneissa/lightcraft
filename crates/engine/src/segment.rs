@@ -24,13 +24,15 @@ pub(crate) mod download;
 mod kept;
 pub use kept::MaskModels;
 pub(crate) mod request;
+#[cfg(test)]
+mod tests_boxes;
 #[cfg(feature = "sam")]
 mod worker;
 
 use std::path::PathBuf;
 
 use lightcraft_catalog::PhotoId;
-use lightcraft_develop::{MaskShape, SegMask};
+use lightcraft_develop::{MaskShape, ObjectBox, SegMask};
 use lightcraft_geom::Point;
 
 use crate::Session;
@@ -49,6 +51,8 @@ pub const NOT_INSTALLED: &str = "The SAM 3 model is not installed";
 const WAIT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 /// Most clicks one Object selection takes (the model's prompt grows with each).
 pub const MAX_CLICKS: usize = 64;
+/// Most boxes one Object selection takes (issue #490; each is a model run of its own).
+pub const MAX_BOXES: usize = 16;
 
 /// One click of an Object selection (normalized image coordinates).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,7 +70,7 @@ pub(crate) enum Tag {
     /// Load the model and encode the photo ahead of the first click.
     Prepare,
     /// Object clicks on component `comp` of mask `mask`.
-    Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point> },
+    Clicks { photo: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point>, boxes: Vec<ObjectBox> },
     /// A Describe selection: a new mask (`mask: None`) or a component combined by `op`; `region`: looked for in that
     /// part of the photo only (issue #281).
     NewPrompt { photo: PhotoId, mask: Option<u32>, op: String, name: Option<String>, text: String, region: Option<[f64; 4]> },
@@ -136,7 +140,8 @@ pub(crate) struct Input {
 #[derive(Clone)]
 #[cfg_attr(not(feature = "sam"), allow(dead_code))]
 pub(crate) enum Prompt {
-    Clicks(Vec<Click>),
+    /// An Object selection's clicks and boxes.
+    Clicks(Vec<Click>, Vec<ObjectBox>),
     Text(String),
     /// Subject, Sky or Background (the looser score; `true`: the main subject's instances only).
     Concept(String, bool),
@@ -151,6 +156,7 @@ pub struct PendingClicks {
     pub comp: usize,
     pub hint: Vec<Point>,
     pub exclude: Vec<Point>,
+    pub boxes: Vec<ObjectBox>,
 }
 
 /// What [`Session::segment_poll`] did.
@@ -697,6 +703,20 @@ fn text_kind(text: &str, region: Option<[f64; 4]>) -> (worker::Kind, Option<[f64
     }
 }
 
+/// Whether `clicks` and `boxes` can make an Object selection: something to include, and not too many of either.
+pub(crate) fn check_object_prompt(clicks: &[Click], boxes: &[ObjectBox]) -> Result<(), String> {
+    if !clicks.iter().any(|c| c.include) && !boxes.iter().any(|b| !b.exclude) {
+        return Err("click the object, or draw a box around it, to include it first".into());
+    }
+    if clicks.len() > MAX_CLICKS {
+        return Err(format!("an Object selection takes at most {MAX_CLICKS} clicks"));
+    }
+    if boxes.len() > MAX_BOXES {
+        return Err(format!("an Object selection takes at most {MAX_BOXES} boxes"));
+    }
+    Ok(())
+}
+
 fn clicks_of(include: &[Point], exclude: &[Point]) -> Vec<Click> {
     include.iter().map(|p| Click { at: *p, include: true }).chain(exclude.iter().map(|p| Click { at: *p, include: false })).collect()
 }
@@ -732,6 +752,17 @@ impl Session {
     #[cfg(feature = "sam")]
     fn model_clicks(clicks: &[Click]) -> Vec<lightcraft_segment::Click> {
         clicks.iter().map(|c| lightcraft_segment::Click { x: c.at.x as f32, y: c.at.y as f32, positive: c.include }).collect()
+    }
+
+    /// Object boxes (in normalized photo coordinates, like the clicks) for the model; a box with nothing inside the
+    /// photo is left out.
+    #[cfg(feature = "sam")]
+    fn model_boxes(boxes: &[ObjectBox]) -> Vec<lightcraft_segment::BoxPrompt> {
+        boxes
+            .iter()
+            .filter_map(ObjectBox::clipped)
+            .map(|b| lightcraft_segment::BoxPrompt { x0: b.x0 as f32, y0: b.y0 as f32, x1: b.x1 as f32, y1: b.y1 as f32, positive: !b.exclude })
+            .collect()
     }
 
     /// Cancel any in-flight AI requests whose target photo, mask, component, or spot no longer
@@ -930,16 +961,18 @@ impl Session {
 
     /// Segment the object `clicks` pick on photo `id`, waiting for the model.
     pub fn segment_clicks(&mut self, id: PhotoId, clicks: &[Click]) -> Result<SegMask, String> {
+        self.segment_object_prompt(id, clicks, &[])
+    }
+
+    /// Segment what `clicks` and `boxes` pick on photo `id` (issue #490: each box that adds selects the object inside
+    /// it, each that excludes takes one away), waiting for the model.
+    pub fn segment_object_prompt(&mut self, id: PhotoId, clicks: &[Click], boxes: &[ObjectBox]) -> Result<SegMask, String> {
         self.segmenter.model_dir()?;
-        if !clicks.iter().any(|c| c.include) {
-            return Err("click the object to include it first".into());
-        }
-        if clicks.len() > MAX_CLICKS {
-            return Err(format!("an Object selection takes at most {MAX_CLICKS} clicks"));
-        }
+        check_object_prompt(clicks, boxes)?;
         #[cfg(feature = "sam")]
         {
-            self.segment_wait(id, worker::Kind::Clicks(Self::model_clicks(clicks)), None)?.ok_or_else(|| "nothing was selected".to_string())
+            let kind = worker::Kind::Clicks(Self::model_clicks(clicks), Self::model_boxes(boxes));
+            self.segment_wait(id, kind, None)?.ok_or_else(|| "nothing was selected".to_string())
         }
         #[cfg(not(feature = "sam"))]
         {
@@ -992,22 +1025,28 @@ impl Session {
 
     /// Background mode: queue Object clicks for component `comp` of mask `mask`; the result
     /// (clicks and segmentation, one undo step) is applied by [`Session::segment_poll`].
-    pub(crate) fn segment_clicks_later(&mut self, id: PhotoId, mask: u32, comp: usize, hint: Vec<Point>, exclude: Vec<Point>) -> Result<(), String> {
+    pub(crate) fn segment_clicks_later(
+        &mut self,
+        id: PhotoId,
+        mask: u32,
+        comp: usize,
+        hint: Vec<Point>,
+        exclude: Vec<Point>,
+        boxes: Vec<ObjectBox>,
+    ) -> Result<(), String> {
         self.segmenter.model_dir()?;
-        if hint.is_empty() {
-            return Err("click the object to include it first".into());
-        }
+        check_object_prompt(&clicks_of(&hint, &exclude), &boxes)?;
         #[cfg(feature = "sam")]
         {
-            let clicks = Self::model_clicks(&clicks_of(&hint, &exclude));
-            let tag = Tag::Clicks { photo: id, mask, comp, hint: hint.clone(), exclude: exclude.clone() };
-            self.segment_queue(id, worker::Kind::Clicks(clicks), tag, None)?;
-            self.segmenter.pending = Some(PendingClicks { photo: id, mask, comp, hint, exclude });
+            let kind = worker::Kind::Clicks(Self::model_clicks(&clicks_of(&hint, &exclude)), Self::model_boxes(&boxes));
+            let tag = Tag::Clicks { photo: id, mask, comp, hint: hint.clone(), exclude: exclude.clone(), boxes: boxes.clone() };
+            self.segment_queue(id, kind, tag, None)?;
+            self.segmenter.pending = Some(PendingClicks { photo: id, mask, comp, hint, exclude, boxes });
             Ok(())
         }
         #[cfg(not(feature = "sam"))]
         {
-            let _ = (id, mask, comp, exclude);
+            let _ = (id, mask, comp, exclude, boxes);
             Err("AI masks are not available in this build".into())
         }
     }
@@ -1105,8 +1144,8 @@ impl Session {
         let shape = d.masks.iter().find(|m| m.id == mask).and_then(|m| m.components.get(comp)).map(|c| c.shape.clone()).ok_or("no such mask")?;
         let (seg, prompt) = match &shape {
             // (a document with absurdly many clicks isn't run through the model)
-            MaskShape::Object { hint, exclude, seg: Some(seg), .. } if !hint.is_empty() && hint.len() + exclude.len() <= MAX_CLICKS => {
-                (seg.clone(), Prompt::Clicks(clicks_of(hint, exclude)))
+            MaskShape::Object { hint, exclude, boxes, seg: Some(seg), .. } if check_object_prompt(&clicks_of(hint, exclude), boxes).is_ok() => {
+                (seg.clone(), Prompt::Clicks(clicks_of(hint, exclude), boxes.clone()))
             }
             MaskShape::Prompt { text, seg: Some(seg), .. } => (seg.clone(), Prompt::Text(text.clone())),
             MaskShape::Subject { seg: Some(seg), .. } => (seg.clone(), Prompt::Concept(crate::cmd::concepts::SUBJECT.into(), true)),
@@ -1200,8 +1239,8 @@ impl Session {
                     polled.messages.push(e);
                 }
             }
-            Tag::Clicks { photo, mask, comp, hint, exclude } => {
-                let latest = PendingClicks { photo, mask, comp, hint, exclude };
+            Tag::Clicks { photo, mask, comp, hint, exclude, boxes } => {
+                let latest = PendingClicks { photo, mask, comp, hint, exclude, boxes };
                 if self.segmenter.pending.as_ref() != Some(&latest) {
                     return; // newer clicks are on their way
                 }
@@ -1215,7 +1254,7 @@ impl Session {
                 let mut d = (*d).clone();
                 let Some(c) = d.masks.iter_mut().find(|m| m.id == mask).and_then(|m| m.components.get_mut(comp)) else { return };
                 let MaskShape::Object { edge, .. } = c.shape else { return };
-                c.shape = MaskShape::Object { hint: latest.hint, exclude: latest.exclude, seg: Some(seg), detail: vec![], edge };
+                c.shape = MaskShape::Object { hint: latest.hint, exclude: latest.exclude, boxes: latest.boxes, seg: Some(seg), detail: vec![], edge };
                 match self.set_develop(photo, d, "Object Mask") {
                     Ok(()) => {
                         polled.changed = true;
@@ -1316,8 +1355,8 @@ impl Session {
                 let mut d = (*d).clone();
                 let Some(c) = d.masks.iter_mut().find(|m| m.id == mask).and_then(|m| m.components.get_mut(comp)) else { return };
                 // still the Object waiting for it (not clicked or replaced meanwhile)
-                let MaskShape::Object { hint, seg: None, edge, .. } = &c.shape else { return };
-                if !hint.is_empty() {
+                let MaskShape::Object { hint, boxes, seg: None, edge, .. } = &c.shape else { return };
+                if !hint.is_empty() || !boxes.is_empty() {
                     return;
                 }
                 let edge = *edge;
@@ -1325,7 +1364,7 @@ impl Session {
                     Some(seg) => seg,
                     // neither a person nor an animal: the object at the point
                     None if self.segmenter.background => {
-                        if let Err(e) = self.segment_clicks_later(photo, mask, comp, vec![point], Vec::new()) {
+                        if let Err(e) = self.segment_clicks_later(photo, mask, comp, vec![point], Vec::new(), Vec::new()) {
                             polled.messages.push(e);
                         }
                         return;
@@ -1333,7 +1372,14 @@ impl Session {
                     None => {
                         match self.segment_clicks(photo, &clicks_of(&[point], &[])) {
                             Ok(seg) => {
-                                c.shape = MaskShape::Object { hint: vec![point], exclude: Vec::new(), seg: Some(seg), detail: Vec::new(), edge }
+                                c.shape = MaskShape::Object {
+                                    hint: vec![point],
+                                    exclude: Vec::new(),
+                                    boxes: Vec::new(),
+                                    seg: Some(seg),
+                                    detail: Vec::new(),
+                                    edge,
+                                }
                             }
                             Err(e) => return polled.messages.push(e),
                         }
@@ -1578,7 +1624,7 @@ mod tests {
         let mut s = Session::with_demo();
         s.segmenter.dir = Some(std::env::temp_dir().join(format!("lc-no-sam3-subject-{}", std::process::id())));
         let id = s.active().unwrap();
-        let waiting = || MaskShape::Object { hint: vec![], exclude: vec![], seg: None, detail: vec![], edge: 0.0 };
+        let waiting = || MaskShape::Object { hint: vec![], exclude: vec![], boxes: Vec::new(), seg: None, detail: vec![], edge: 0.0 };
         let mut d = (*s.develop_of(id).unwrap()).clone();
         d.masks.push(Mask {
             id: 3,

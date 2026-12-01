@@ -470,7 +470,7 @@ fn shape_alpha_in(
             smooth_plane(&mut out, 0.01 * frame_px(frame, w));
         }
         // not computed yet (no clicks, or a build without the model): nothing selected
-        MaskShape::Object { hint, .. } if hint.is_empty() => {}
+        MaskShape::Object { hint, boxes, .. } if hint.is_empty() && boxes.is_empty() => {}
         MaskShape::Prompt { .. } => {}
         MaskShape::Subject { .. } | MaskShape::Object { .. } | MaskShape::People { .. } => {
             // Saliency heuristic: centre-weighted local contrast (replaced by the segmenter in M12).

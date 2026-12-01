@@ -8,6 +8,7 @@
 use candle_core::{Device, IndexOp, Module, Tensor};
 use candle_nn::{Conv2d, Conv2dConfig, ConvTranspose2d, ConvTranspose2dConfig, LayerNorm, VarBuilder};
 
+use crate::boxes::BoxPrompt;
 use crate::nn::{Attention, FeedForward, TORCH_LN_EPS, ln, ln_channels};
 use crate::vit::{GRID, IMAGE};
 use crate::{Result, nn::to_vec};
@@ -25,6 +26,17 @@ pub struct Features {
     pub s0: Tensor,
     /// `conv_s1`(level 1): `[1, 64, 144, 144]`.
     pub s1: Tensor,
+}
+
+impl Features {
+    /// The features from Core ML's numbers (`clickfeat`'s outputs, the same tensors), on `device`.
+    pub fn from_cpu(image: Vec<f32>, s0: Vec<f32>, s1: Vec<f32>, device: &Device) -> Result<Self> {
+        Ok(Self {
+            image: Tensor::from_vec(image, (1, HIDDEN, GRID, GRID), device)?,
+            s0: Tensor::from_vec(s0, (1, HIDDEN / 8, LOW_RES, LOW_RES), device)?,
+            s1: Tensor::from_vec(s1, (1, HIDDEN / 4, LOW_RES / 2, LOW_RES / 2), device)?,
+        })
+    }
 }
 
 /// One click: position normalized to the image (0..1), and whether it includes or excludes.
@@ -246,43 +258,52 @@ impl Tracker {
         Ok(Features { image: l2.clone(), s0: self.conv_s0.forward(l0)?, s1: self.conv_s1.forward(l1)? })
     }
 
-    /// Sparse prompt embeddings `[1, n + 1, 256]` (a padding point closes the list).
-    fn embed_clicks(&self, clicks: &[Click]) -> Result<Tensor> {
+    /// Sparse prompt embeddings `[1, n + 1, 256]` (a padding point closes the list): the clicks, then a box's two
+    /// corners (labels 2 and 3, as the reference embeds a box).
+    fn embed_clicks(&self, clicks: &[Click], bbox: Option<BoxPrompt>) -> Result<Tensor> {
         let point_embed = to_vec(&self.point_embed)?;
         let not_a_point = to_vec(&self.not_a_point)?;
-        let mut rows = Vec::with_capacity((clicks.len() + 1) * HIDDEN);
-        for c in clicks {
+        let corners = bbox.map(|b| [(b.x0, b.y0, 2), (b.x1, b.y1, 3)]);
+        let points: Vec<(f32, f32, usize)> =
+            clicks.iter().map(|c| (c.x, c.y, usize::from(c.positive))).chain(corners.into_iter().flatten()).collect();
+        let mut rows = Vec::with_capacity((points.len() + 1) * HIDDEN);
+        for (x, y, label) in &points {
             // the reference shifts pixel coordinates (in the 1008² input) by half a pixel
-            let (x, y) = ((c.x * IMAGE as f32 + 0.5) / IMAGE as f32, (c.y * IMAGE as f32 + 0.5) / IMAGE as f32);
+            let (x, y) = ((x * IMAGE as f32 + 0.5) / IMAGE as f32, (y * IMAGE as f32 + 0.5) / IMAGE as f32);
             let e = self.point_pe.encode(x, y);
-            let label = usize::from(c.positive);
             rows.extend(e.iter().enumerate().map(|(i, v)| v + point_embed.get(label * HIDDEN + i).copied().unwrap_or(0.0)));
         }
         rows.extend_from_slice(&not_a_point);
-        Ok(Tensor::from_vec(rows, (1, clicks.len() + 1, HIDDEN), &self.device)?)
+        Ok(Tensor::from_vec(rows, (1, points.len() + 1, HIDDEN), &self.device)?)
     }
 
     /// Predict masks for `clicks`. `multimask`: the three alternatives (best by predicted IoU is
     /// returned), else the single-mask output with SAM 2's stability fallback.
     pub fn predict(&self, f: &Features, clicks: &[Click], multimask: bool) -> Result<Prediction> {
-        self.heads_on_cpu(f, clicks)?.pick(multimask)
+        self.heads_on_cpu(f, clicks, None)?.pick(multimask)
+    }
+
+    /// The single mask for the object in `bbox`, refined by `clicks` (a box is more than one point: the reference
+    /// gives its single-mask output, with SAM 2's stability fallback).
+    pub fn predict_box(&self, f: &Features, clicks: &[Click], bbox: BoxPrompt) -> Result<Prediction> {
+        self.heads_on_cpu(f, clicks, Some(bbox))?.pick(false)
     }
 
     /// The alternative of the three that covers the whole object (fork, `fork/object-remove.md`:
     /// [`crate::whole::whole_object`]), for a click that removes it.
     pub fn predict_whole(&self, f: &Features, clicks: &[Click]) -> Result<Prediction> {
-        self.heads_on_cpu(f, clicks)?.whole()
+        self.heads_on_cpu(f, clicks, None)?.whole()
     }
 
     /// [`Tracker::heads`] read to the CPU.
-    fn heads_on_cpu(&self, f: &Features, clicks: &[Click]) -> Result<Heads> {
-        let (masks, iou, object_score) = self.heads(f, clicks)?;
+    fn heads_on_cpu(&self, f: &Features, clicks: &[Click], bbox: Option<BoxPrompt>) -> Result<Heads> {
+        let (masks, iou, object_score) = self.heads(f, clicks, bbox)?;
         Ok(Heads { masks: to_vec(&masks)?, iou, object_score })
     }
 
-    /// The decoder's masks `[1, 4, side, side]`, their predicted IoUs and the object score for `clicks`.
-    fn heads(&self, f: &Features, clicks: &[Click]) -> Result<(Tensor, Vec<f32>, f32)> {
-        let sparse = self.embed_clicks(clicks)?;
+    /// The decoder's masks `[1, 4, side, side]`, their predicted IoUs and the object score for `clicks` (and a box).
+    fn heads(&self, f: &Features, clicks: &[Click], bbox: Option<BoxPrompt>) -> Result<(Tensor, Vec<f32>, f32)> {
+        let sparse = self.embed_clicks(clicks, bbox)?;
         let tokens = Tensor::cat(&[self.output_tokens.unsqueeze(0)?, sparse], 1)?; // [1, T, 256]
         let image = f.image.broadcast_add(&self.no_mask)?; // dense prompt: "no mask"
         let (b, c, h, w) = image.dims4()?;

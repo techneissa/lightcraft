@@ -2,6 +2,9 @@
 //!
 //! - **Point prompts** ([`Sam3::segment_clicks`]): positive and negative clicks select one
 //!   object, via SAM 3's interactive (SAM 2 style) prompt encoder and mask decoder.
+//! - **Box prompts** ([`Sam3::segment_prompt`], issue #490): a box around an object selects it, clicks refine, and a
+//!   box can take an object away ([`boxes`]). Core ML's converted decoder knows clicks only: candle's decoder runs a
+//!   box, on Core ML's click features when the photo has them.
 //! - **Text prompts** ([`Sam3::segment_text`]): a noun phrase ("the red car", "sky") selects
 //!   every instance of that concept, via the CLIP text encoder and the DETR detector. The fixed
 //!   phrases of Subject, Sky and Background ([`Sam3::segment_concept`]) keep their text features
@@ -34,6 +37,8 @@
 #![forbid(unsafe_code)]
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod boxes;
 #[cfg(not(target_arch = "wasm32"))]
 mod clip;
 #[cfg(not(target_arch = "wasm32"))]
@@ -76,6 +81,8 @@ use candle_core::{DType, Tensor};
 use candle_nn::VarBuilder;
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use boxes::BoxPrompt;
+#[cfg(not(target_arch = "wasm32"))]
 pub use lightcraft_coreml::Runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub use tracker::Click;
@@ -104,6 +111,8 @@ pub const INPUT: usize = 1008;
 pub const MASK_SIDE: usize = 288;
 /// Most clicks one Object selection may carry (the engine's `MAX_CLICKS`).
 pub const MAX_CLICKS: usize = 64;
+/// Most boxes one Object selection may carry (each is a decoder run of its own, issue #490).
+pub const MAX_BOXES: usize = 16;
 /// (fork: the Core ML decoder's click slots hold every click the engine allows, so a selection never falls back to
 /// candle, or fails, for its number of clicks)
 #[cfg(not(target_arch = "wasm32"))]
@@ -804,6 +813,45 @@ impl Sam3 {
             }
         };
         Ok(Prediction { logits: p.logits, score: p.iou * sigmoid(p.object_score) })
+    }
+
+    /// Segment one object from a box around it, refined by `clicks` (issue #490). Core ML's converted decoder takes
+    /// clicks only (its prompt encoder adds the include and exclude labels, not a box's corners), so candle's decoder
+    /// runs it, on Core ML's click features when the photo has them (the backbone is not run again).
+    pub fn segment_box(&mut self, enc: &mut Encoded, bbox: BoxPrompt, clicks: &[Click]) -> Result<Prediction> {
+        if !bbox.valid() {
+            return Err(Error::Model("the box is empty".into()));
+        }
+        if clicks.len() > MAX_CLICKS {
+            return Err(Error::Model(format!("at most {MAX_CLICKS} clicks, not {}", clicks.len())));
+        }
+        if enc.tracker.is_none()
+            && self.coreml_clicks(enc)?.is_some()
+            && let Some(c) = enc.coreml.as_ref().and_then(|c| c.click.as_ref())
+        {
+            enc.tracker = Some(tracker::Features::from_cpu(c.image.clone(), c.s0.clone(), c.s1.clone(), &self.device)?);
+        }
+        self.check_cancel()?;
+        let (tracker, f) = self.candle_tracker(enc)?;
+        let p = tracker.predict_box(f, clicks, bbox)?;
+        Ok(Prediction { logits: p.logits, score: p.iou * sigmoid(p.object_score) })
+    }
+
+    /// An Object selection's logits from its clicks and boxes ([`boxes::runs`], [`boxes::combine`]); without boxes, as
+    /// [`Sam3::segment_clicks`]. `None`: nothing is added (only boxes that take away).
+    pub fn segment_prompt(&mut self, enc: &mut Encoded, clicks: &[Click], boxes: &[BoxPrompt]) -> Result<Option<Vec<f32>>> {
+        if boxes.is_empty() {
+            return Ok(Some(self.segment_clicks(enc, clicks)?.logits));
+        }
+        let mut out = Vec::new();
+        for run in boxes::runs(clicks, boxes) {
+            let p = match run.bbox {
+                Some(b) => self.segment_box(enc, b, &run.clicks)?,
+                None => self.segment_clicks(enc, &run.clicks)?,
+            };
+            out.push((run.subtract, p.logits));
+        }
+        Ok(boxes::combine(out))
     }
 
     /// Segment one object to remove it (fork, `fork/object-remove.md`): one include click takes the alternative that

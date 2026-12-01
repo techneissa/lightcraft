@@ -149,11 +149,16 @@ pub(super) fn shape(h: &mut Words, shape: &MaskShape) {
             h.word(9);
             h.segs(seg, detail, *edge);
         }
-        MaskShape::Object { hint, exclude, seg, detail, edge } => {
+        MaskShape::Object { hint, exclude, boxes, seg, detail, edge } => {
             h.word(10);
             h.points(hint);
             h.points(exclude);
             h.segs(seg, detail, *edge);
+            // (issue #490: only when there are boxes, so a mask without them keeps its key)
+            for b in boxes {
+                h.opt_f4(Some([b.x0, b.y0, b.x1, b.y1]));
+                h.word(u64::from(b.exclude));
+            }
         }
         MaskShape::Prompt { text, seg, detail, edge, region } => {
             h.word(11);

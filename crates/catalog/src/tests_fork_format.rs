@@ -56,6 +56,7 @@ fn masked(seg: SegMask) -> DevelopSettings {
             shape: MaskShape::Object {
                 hint: vec![lightcraft_geom::Point::new(0.5, 0.5)],
                 exclude: vec![],
+                boxes: Vec::new(),
                 seg: Some(seg),
                 detail: vec![],
                 edge: 0.0,
