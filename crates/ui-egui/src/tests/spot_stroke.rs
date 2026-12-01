@@ -293,3 +293,51 @@ fn a_ctrl_alt_drag_sizes_the_brush_while_a_spot_is_selected() {
     let s = spots(&mut h);
     assert_eq!((s.len(), s[0].size), (1, 0.04), "the selected spot keeps its size, and nothing is painted");
 }
+
+/// The digit keys and the right-click brush panel set the brush for the next stroke while a spot is selected: the spot
+/// is let go (the side panel would otherwise copy its settings back over them) and keeps its settings.
+#[test]
+fn digits_and_the_brush_panel_set_the_brush_while_a_spot_is_selected() {
+    let mut h = remove_tool();
+    let r = h.request(
+        "engine.execute",
+        json!({"command": "spot.add", "params": {"mode": "heal", "points": [[0.3, 0.5]], "size": 0.04, "feather": 50.0, "source": [0.0, 0.2]}}),
+        T,
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    pointer(&mut h, "move", 0.7, 0.5);
+    let r = h.request("ui.key", json!({"key": "3"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    h.step();
+    assert_eq!(h.app.ui.remove_opacity, 30.0, "the digit sets the brush's opacity");
+    let s = spots(&mut h);
+    assert_eq!((s[0].opacity, s[0].feather), (100.0, 50.0), "the spot keeps its settings");
+
+    let r = h.request("engine.execute", json!({"command": "spot.select", "params": {"index": 0}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    let img = h.app.image_rect.expect("photo drawn");
+    let at = egui::pos2(img.left() + 0.6 * img.width(), img.top() + 0.3 * img.height());
+    let r = h.request("ui.click", json!({"x": at.x, "y": at.y, "button": "right"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    h.step();
+    // the panel's Feather label, beside the pointer (the side panel's is far right); its slider runs from the panel's left edge
+    let label = h
+        .view
+        .painted_shapes()
+        .into_iter()
+        .find_map(|s| match s {
+            egui::epaint::Shape::Text(t) if t.galley.text() == "Feather" && (at.x..at.x + 300.0).contains(&t.pos.x) => Some(t.visual_bounding_rect()),
+            _ => None,
+        })
+        .expect("the brush panel is open");
+    let r = h.request("ui.click", json!({"x": at.x + 20.0, "y": label.center().y}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    h.step();
+    assert!(h.app.ui.remove_feather < 45.0, "a click near the slider's low end lowers the brush's feather: {}", h.app.ui.remove_feather);
+    let s = spots(&mut h);
+    assert_eq!((s.len(), s[0].feather), (1, 50.0), "the spot keeps its feather, and nothing is painted");
+}
