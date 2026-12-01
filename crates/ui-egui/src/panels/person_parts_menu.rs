@@ -1,7 +1,7 @@
 //! Right-click person-parts menus (#500):
 //!
 //! 1. Right-click a person on the photo (in the Masking panel, once people are found): opens a context menu of that
-//!    person's parts at the pointer.
+//!    person's parts at the pointer, and the photo's own menu under "Photo ▸".
 //! 2. Right-click the Subject or Object tile in the Masking panel: offers a "Part of a Person ▸" submenu with the
 //!    same parts list.
 //!
@@ -37,32 +37,44 @@ fn loupe_target_id() -> egui::Id {
     egui::Id::unique("personPartsMenu-loupeTarget")
 }
 
-/// A part pick queued from a right-click menu before the photo's people were found.
+/// A part pick queued from a right-click menu before the photo's people were found: at most one, for the photo on
+/// screen.
 #[derive(Clone)]
 struct PendingPick {
+    photo: PhotoId,
     parts: Vec<Pick>,
     face: Option<usize>,
     how: &'static str,
 }
 
-fn pending_id(photo: PhotoId) -> egui::Id {
-    egui::Id::unique(("personPartsMenu-pending", photo.0))
+fn pending_id() -> egui::Id {
+    egui::Id::unique("personPartsMenu-pending")
 }
 
-/// Run any pending pick queued for `photo` once its people are found.
+/// The pick queued for `photo`, if any.
+fn pending_for(ctx: &egui::Context, photo: PhotoId) -> Option<PendingPick> {
+    ctx.data(|d| d.get_temp::<PendingPick>(pending_id())).filter(|p| p.photo == photo)
+}
+
+/// Run the pick queued for `photo` once its people are found; a pick queued for another photo is dropped (it was
+/// asked for that photo, not for when it is next shown).
 pub(crate) fn drain_pending(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoId) {
-    let Some(pending) = ctx.data(|d| d.get_temp::<PendingPick>(pending_id(photo))) else { return };
+    let Some(pending) = ctx.data(|d| d.get_temp::<PendingPick>(pending_id())) else { return };
+    if pending.photo != photo {
+        ctx.data_mut(|d| d.remove::<PendingPick>(pending_id()));
+        return;
+    }
     let st = app.session.people_of(photo);
     if st.ready.is_some() {
-        ctx.data_mut(|d| d.remove::<PendingPick>(pending_id(photo)));
+        ctx.data_mut(|d| d.remove::<PendingPick>(pending_id()));
         let ids: Vec<&str> = pending.parts.iter().map(|p| p.id()).collect();
         let face = pending.face.map_or(json!("all"), |k| json!(k));
         if let Err(e) = app.run("selectPeople.pick", json!({"parts": ids, "face": face, "how": pending.how})) {
             app.toast_error(ctx, e);
         }
     } else if let Some(e) = &st.error {
-        ctx.data_mut(|d| d.remove::<PendingPick>(pending_id(photo)));
-        app.toast_error(ctx, format!("Select People: {e}"));
+        ctx.data_mut(|d| d.remove::<PendingPick>(pending_id()));
+        app.toast_error(ctx, crate::i18n::tr_format!("Select People: {e}", e = e));
     } else {
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -110,8 +122,8 @@ enum TargetFace {
     ActiveOrAll,
 }
 
-/// Right-click a person on the photo in the Masking panel: opens that person's parts menu at the pointer.
-/// Returns `true` when the person menu owns the loupe's context popup (suppressing the generic photo menu).
+/// Right-click a person on the photo in the Masking panel: opens that person's parts menu at the pointer, with the
+/// photo's own menu under a Photo submenu. Returns `true` when the person menu owns the loupe's context popup.
 pub(crate) fn loupe_menu(app: &mut LightcraftApp, resp: &egui::Response, photo: PhotoId, map: &CanvasMap, d: &DevelopSettings) -> bool {
     let ctx = resp.ctx.clone();
     if carrying(&ctx) {
@@ -159,6 +171,10 @@ pub(crate) fn loupe_menu(app: &mut LightcraftApp, resp: &egui::Response, photo: 
         ui.label(egui::RichText::new(&header).font(t.semibold(11.5)).color(t.text));
         ui.separator();
         draw_parts(app, ui, photo, "personMenu", TargetFace::Person(target.person), None);
+        // the photo's own menu stays one step away
+        ui.separator();
+        let sub = crate::widgets::menu_button(ui, crate::i18n::tr("Photo"), |ui| super::detail::photo_menu_items(app, ui, photo));
+        register(ui, "personMenu:photoMenu", sub.response.rect);
         register(ui, "personMenu:photo", ui.min_rect());
     });
     if !egui::Popup::is_id_open(&ctx, popup_id) && !resp.secondary_clicked() {
@@ -223,7 +239,7 @@ fn draw_parts(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, id_pre
     let ready = app.session.people_of(photo).ready;
     let active = active_part(app, photo);
     let now = active.as_ref().and_then(|shape| current(shape, ready.as_deref()));
-    let pending = ctx.data(|d| d.get_temp::<PendingPick>(pending_id(photo)));
+    let pending = pending_for(&ctx, photo);
 
     let (selected, shown_face, active_matches_target): (Vec<Pick>, Option<usize>, bool) = match target {
         TargetFace::Person(k) => match &now {
@@ -336,7 +352,7 @@ fn run_or_queue(
         return;
     }
     app.session.people_find(photo, true);
-    ctx.data_mut(|d| d.insert_temp(pending_id(photo), PendingPick { parts, face, how }));
+    ctx.data_mut(|d| d.insert_temp(pending_id(), PendingPick { photo, parts, face, how }));
 }
 
 #[cfg(test)]
@@ -457,6 +473,7 @@ mod tests {
         for part in ["neck", "arms", "legs", "forehead"] {
             assert!(rect_of(&mut h, &format!("personMenu:part:{part}")).is_some(), "missing {part} in photo menu");
         }
+        assert!(rect_of(&mut h, "personMenu:photoMenu").is_some(), "the photo's own menu is a submenu of the person menu");
 
         // ⌘-click Neck, then ⌘-click Forehead: menu stays open and both join the same mask
         click_widget(&mut h, "personMenu:part:neck", true);

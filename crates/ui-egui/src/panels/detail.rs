@@ -631,17 +631,21 @@ fn loupe_context_menu(app: &mut LightcraftApp, resp: &egui::Response, id: PhotoI
     if super::person_parts_menu::loupe_menu(app, resp, id, map, d) {
         return;
     }
-    crate::widgets::context_menu(resp, |ui| {
-        crate::widgets::menu_button(ui, crate::i18n::tr("Zoom"), |ui| {
-            for (label, cmd) in [("Fit", "view.zoomFit"), ("100%", "view.zoom100"), ("Zoom In", "view.zoomIn"), ("Zoom Out", "view.zoomOut")] {
-                if ui.button(crate::i18n::tr(label)).clicked() {
-                    let _ = app.run(cmd, json!({}));
-                }
+    crate::widgets::context_menu(resp, |ui| photo_menu_items(app, ui, id));
+}
+
+/// The items of the loupe's photo menu: zoom commands and the grid's photo menu (also the person menu's Photo
+/// submenu, `person_parts_menu::loupe_menu`).
+pub(crate) fn photo_menu_items(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    crate::widgets::menu_button(ui, crate::i18n::tr("Zoom"), |ui| {
+        for (label, cmd) in [("Fit", "view.zoomFit"), ("100%", "view.zoom100"), ("Zoom In", "view.zoomIn"), ("Zoom Out", "view.zoomOut")] {
+            if ui.button(crate::i18n::tr(label)).clicked() {
+                let _ = app.run(cmd, json!({}));
             }
-        });
-        ui.separator();
-        super::photo_menu::show(app, ui, id);
+        }
     });
+    ui.separator();
+    super::photo_menu::show(app, ui, id);
 }
 
 /// A fine grid while a transform (geometry) slider is dragged, to judge verticals.

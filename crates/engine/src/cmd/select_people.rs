@@ -279,14 +279,14 @@ fn people_json(parsed: &Parsed) -> Value {
         .enumerate()
         .map(|(i, q)| {
             let rect = |r: &lightcraft_parsing::NormRect| json!([r.x0, r.y0, r.x1, r.y1]);
+            // a forehead the parse did not store is listed only when the mask would build one from the face's
+            // landmarks (`select_people::grid::build`); hair or brows can cover all of it
+            let forehead = !q.parts.contains_key(&lightcraft_parsing::Part::Forehead)
+                && lightcraft_parsing::forehead::can_compute(q)
+                && lightcraft_parsing::forehead::for_person(q, parsed.parsing.width, parsed.parsing.height).is_some();
             let parts: Vec<&str> = Pick::ALL
                 .iter()
-                .filter(|pk| {
-                    pk.parts().iter().any(|part| {
-                        q.parts.contains_key(part)
-                            || (*part == lightcraft_parsing::Part::Forehead && lightcraft_parsing::forehead::can_compute(q))
-                    })
-                })
+                .filter(|pk| pk.parts().iter().any(|part| q.parts.contains_key(part) || (*part == lightcraft_parsing::Part::Forehead && forehead)))
                 .map(|pk| pk.id())
                 .collect();
             json!({"index": i, "name": person_name(q, i), "personId": q.person_id, "face": q.face.as_ref().map(rect), "bounds": q.bounds.as_ref().map(rect), "parts": parts})
