@@ -521,6 +521,7 @@ fn cases() -> Vec<(&'static str, Edit)> {
                         ry: 0.18,
                         angle: 25.0,
                         feather: 60.0,
+                        invert: false,
                     }),
                     ..Default::default()
                 },
@@ -548,6 +549,7 @@ fn cases() -> Vec<(&'static str, Edit)> {
                     ry: 0.22,
                     angle: -15.0,
                     feather: 50.0,
+                    invert: true,
                 }),
                 view: false,
             };

@@ -92,7 +92,7 @@ impl SwapK {
         w[..MATCH_WORDS].copy_from_slice(&self.matcher.words());
         w[MATCH_WORDS..15].copy_from_slice(&[tl, ta, tb, self.k, f32::from(u8::from(self.keep)), self.neutral]);
         if let Some(a) = &self.area {
-            w[15] = 1.0;
+            w[15] = a.flag();
             w[16..23].copy_from_slice(&a.words());
         }
         w

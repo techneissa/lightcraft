@@ -45,7 +45,7 @@ fn picking_red_keeps_red_makes_blue_grey_and_oval_limits_to_one_red() {
     assert!(b[0].abs_diff(b[1]) <= 2 && b[1].abs_diff(b[2]) <= 2, "blue turns grey: {b:?}");
 
     // Oval over the left red patch only
-    s.keep_color.area = Some(SwapArea { center: Point::new(0.16, 0.5), rx: 0.14, ry: 0.35, angle: 0.0, feather: 20.0 });
+    s.keep_color.area = Some(SwapArea { center: Point::new(0.16, 0.5), rx: 0.14, ry: 0.35, angle: 0.0, feather: 20.0, invert: false });
     let area_out = render(&src, &info, &s, &req).image;
     let (ar1, ab, ar2) = (area_out.data[30 * w + 20], area_out.data[30 * w + 60], area_out.data[30 * w + 100]);
     assert!(ar1[0] > ar1[2] + 80, "red inside oval stays red: {ar1:?}");
@@ -58,6 +58,30 @@ fn picking_red_keeps_red_makes_blue_grey_and_oval_limits_to_one_red() {
     let (vr1, vr2) = (view.data[30 * w + 20], view.data[30 * w + 100]);
     assert!(vr1[0] > vr1[2] + 80, "inside oval kept in colour in ⌥ view: {vr1:?}");
     assert!(vr2[0].abs_diff(vr2[2]) <= 3 && vr2[0] < ar2[0], "outside oval dimmed & grey in ⌥ view: {vr2:?} vs {ar2:?}");
+}
+
+/// Invert swaps the oval's inside and outside: the colour is kept outside it and the inside goes black and white.
+#[test]
+fn an_inverted_oval_keeps_colour_outside_and_greys_inside() {
+    let (w, h) = (120usize, 60usize);
+    let red = [0.55f32, 0.06, 0.05];
+    let src = Rgb32f::from_fn(w, h, |_, _| red);
+    let info = SourceInfo::default();
+    let req = RenderRequest::fit(w, h);
+    let plain = render(&src, &info, &DevelopSettings::default(), &req).image;
+    let area = SwapArea { center: Point::new(0.16, 0.5), rx: 0.14, ry: 0.35, angle: 0.0, feather: 20.0, invert: false };
+    let at = |invert| {
+        let s =
+            with_keep(KeepColor { colors: vec![srgb_of(plain.data[30 * w + 20])], area: Some(SwapArea { invert, ..area }), ..Default::default() });
+        let out = render(&src, &info, &s, &req).image;
+        (out.data[30 * w + 20], out.data[30 * w + 100])
+    };
+    let (inside, outside) = at(false);
+    assert!(inside[0] > inside[2] + 80, "oval: red inside keeps its colour: {inside:?}");
+    assert!(outside[0].abs_diff(outside[2]) <= 2, "oval: red outside turns grey: {outside:?}");
+    let (inside, outside) = at(true);
+    assert!(inside[0].abs_diff(inside[2]) <= 2, "inverted: red inside turns grey: {inside:?}");
+    assert!(outside[0] > outside[2] + 80, "inverted: red outside keeps its colour: {outside:?}");
 }
 
 /// B&W mix, Tint, Amount, Boost, multiple colours, and section eye off all behave as specified.

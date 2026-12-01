@@ -89,7 +89,8 @@ fn an_entry_with_an_area_changes_only_the_spot_inside_its_oval() {
     let (left, right) = ((W * 15 / 100, H / 2), (W * 85 / 100, H / 2));
     let p = plain.get(left.0, left.1);
     let from = [p[0], p[1], p[2]].map(|v| f64::from(v) / 255.0);
-    let area = lightcraft_develop::SwapArea { center: lightcraft_geom::Point::new(0.15, 0.5), rx: 0.1, ry: 0.15, angle: 0.0, feather: 20.0 };
+    let area =
+        lightcraft_develop::SwapArea { center: lightcraft_geom::Point::new(0.15, 0.5), rx: 0.1, ry: 0.15, angle: 0.0, feather: 20.0, invert: false };
     let s = DevelopSettings {
         color_swaps: vec![ColorSwap { from: Some(from), to: Some(BLUE), area: Some(area), ..Default::default() }],
         ..Default::default()
@@ -101,4 +102,18 @@ fn an_entry_with_an_area_changes_only_the_spot_inside_its_oval() {
     let view = shot(&s, Overlay::ColorSwapRange(0));
     let (inside, outside) = (lch(view.get(left.0, left.1)), lch(view.get(right.0, right.1)));
     assert!(inside[1] > 0.05 && outside[1] < 0.01, "the range view reaches the oval only: {inside:?} vs {outside:?}");
+    // Invert swaps them: the same entry changes the red outside the oval and leaves the spot inside
+    let inverted = DevelopSettings {
+        color_swaps: vec![ColorSwap {
+            from: Some(from),
+            to: Some(BLUE),
+            area: Some(lightcraft_develop::SwapArea { invert: true, ..area }),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let flipped = shot(&inverted, Overlay::None);
+    assert_eq!(flipped.get(left.0, left.1), plain.get(left.0, left.1), "inverted: the spot inside the oval stays");
+    let (before, after) = (lch(plain.get(right.0, right.1)), lch(flipped.get(right.0, right.1)));
+    assert!((after[2] - before[2]).abs() > 1.0, "inverted: the red outside the oval changed: {before:?} → {after:?}");
 }

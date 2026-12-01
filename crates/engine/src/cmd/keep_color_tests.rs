@@ -66,6 +66,28 @@ fn pick_reads_photo_supports_add_and_refuses_off_photo() {
     assert!(s.execute("keepColor.pick", &json!({"x": 1.5, "y": 0.5})).is_err());
 }
 
+/// `index` replaces that colour only (a non-first colour's eyedropper); the area's `invert` is set and saved.
+#[test]
+fn pick_with_an_index_sets_that_colour_only_and_area_invert_saves() {
+    let mut s = Session::with_demo();
+    s.execute("keepColor.set", &json!({"colors": ["#cc3020", "#2030cc", "#20cc30"]})).unwrap();
+    let before = develop(&s).keep_color.colors.clone();
+    let r = s.execute("keepColor.pick", &json!({"x": 0.4, "y": 0.5, "index": 1})).unwrap();
+    let after = develop(&s).keep_color.colors.clone();
+    assert_eq!(after.len(), 3);
+    assert_eq!((after[0], after[2]), (before[0], before[2]), "the other colours stay");
+    assert_ne!(after[1], before[1], "the second colour is the picked one");
+    assert_eq!(r["colors"][1], lightcraft_pipeline::recolor::to_hex(after[1]));
+    assert!(s.execute("keepColor.pick", &json!({"x": 0.4, "y": 0.5, "index": 3})).is_err());
+
+    s.execute("keepColor.set", &json!({"area": {}})).unwrap();
+    assert!(!develop(&s).keep_color.area.unwrap().invert);
+    s.execute("keepColor.set", &json!({"area": {"invert": true}})).unwrap();
+    let saved = serde_json::to_value(&*develop(&s)).unwrap();
+    let back: lightcraft_develop::DevelopSettings = serde_json::from_value(saved).unwrap();
+    assert!(back.keep_color.area.unwrap().invert);
+}
+
 /// Copy, Paste and Sync carry Keep Color via its own settings group.
 #[test]
 fn copy_and_paste_carry_keep_color() {

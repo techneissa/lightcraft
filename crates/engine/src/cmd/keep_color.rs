@@ -28,7 +28,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Keep Color",
             [],
             None,
-            "{colors?: [\"#rrggbb\", ...], range?, amount?, boost?, hueRange?, satRange?, lumRange?, softness?: 0..100, bwMix?: {red?, orange?, yellow?, green?, aqua?, blue?, purple?, magenta?: -100..100}, tintColor?: \"#rrggbb\"|null, tintAmount?: 0..100, area?: {center?: {x, y}, rx?, ry?, angle?, feather?}|null} — updates Keep Color in one undo step; answers the state (`keepColor.get`)",
+            "{colors?: [\"#rrggbb\", ...], range?, amount?, boost?, hueRange?, satRange?, lumRange?, softness?: 0..100, bwMix?: {red?, orange?, yellow?, green?, aqua?, blue?, purple?, magenta?: -100..100}, tintColor?: \"#rrggbb\"|null, tintAmount?: 0..100, area?: {center?: {x, y}, rx?, ry?, angle?, feather?, invert?: bool}|null} — updates Keep Color in one undo step; answers the state (`keepColor.get`)",
             has_active,
             set
         ),
@@ -104,7 +104,7 @@ fn area_param(p: &Value, current: Option<SwapArea>, c: &str) -> Result<Option<Op
     let v = match p.get("area") {
         None => return Ok(None),
         Some(Value::Null) => return Ok(Some(None)),
-        Some(v) => v.as_object().ok_or_else(|| bad(c, "`area` must be an object {center: {x, y}, rx, ry, angle, feather} or null"))?,
+        Some(v) => v.as_object().ok_or_else(|| bad(c, "`area` must be an object {center: {x, y}, rx, ry, angle, feather, invert} or null"))?,
     };
     let num = |key: &str| -> Result<Option<f64>> {
         match v.get(key).filter(|v| !v.is_null()) {
@@ -122,6 +122,9 @@ fn area_param(p: &Value, current: Option<SwapArea>, c: &str) -> Result<Option<Op
         if let Some(n) = num(key)? {
             *slot = n;
         }
+    }
+    if let Some(v) = v.get("invert").filter(|v| !v.is_null()) {
+        a.invert = v.as_bool().ok_or_else(|| bad(c, "`area.invert` must be true or false"))?;
     }
     Ok(Some(Some(a.sanitized())))
 }

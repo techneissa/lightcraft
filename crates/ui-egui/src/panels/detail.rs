@@ -1848,13 +1848,18 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
         }
         return;
     }
-    if app.ui.tool == crate::panels::edit::KEEP_COLOR_PICK_TOOL {
+    if let Some(index) = crate::panels::edit::keep_color_pick_target(&app.ui.tool) {
         if resp.clicked()
             && let Some(q) = resp.interact_pointer_pos()
         {
             let n = map.norm(q);
-            let add = ui.input(|i| i.modifiers.shift);
-            if let Err(e) = app.run("keepColor.pick", json!({"x": n.x, "y": n.y, "add": add})) {
+            // (a kept colour's own eyedropper sets that colour; the empty colour's replaces the list, ⇧-click adds)
+            let add = index.is_none() && ui.input(|i| i.modifiers.shift);
+            let mut p = json!({"x": n.x, "y": n.y, "add": add});
+            if let Some(i) = index {
+                p["index"] = json!(i);
+            }
+            if let Err(e) = app.run("keepColor.pick", p) {
                 app.toast(ui.ctx(), e);
             }
             if !add {
