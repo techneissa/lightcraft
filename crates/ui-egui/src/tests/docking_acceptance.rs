@@ -218,8 +218,8 @@ fn dock_tab_keeps_activation_keys_and_global_command_remains_reachable() {
     key(&mut h, egui::Key::Enter);
     assert_eq!(h.app.ui.right, RightPanel::Crop, "Enter activates the tab without tool.done");
     key(&mut h, egui::Key::K);
-    // toggled off, Crop gives back the panel it took the place of (KEY-INFO / UiState::toggle_panel)
-    assert_eq!(h.app.ui.right, before, "the global crop toggle is reachable from tab focus");
+    // toggled off, Crop's key hides the tool panel (UiState::toggle_panel)
+    assert_eq!(h.app.ui.right, RightPanel::None, "the global crop toggle is reachable from tab focus");
     assert_ne!(before, RightPanel::Crop);
 }
 

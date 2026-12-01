@@ -699,3 +699,26 @@ fn h_keeps_its_binding_when_the_masking_panel_is_not_exposed() {
     assert_eq!(h.app.ui.tool, "remove");
     assert!(h.app.ui.mask_pins, "the pins are untouched");
 }
+
+/// A tool tab's key on its own open tab hides the tool panel, and from any other tab (or the hidden
+/// panel) opens it: E, M, H and C never go back to the tab before. Edit → M → E used to land on
+/// Masking again when E was pressed a second time.
+#[test]
+fn a_tool_tab_key_toggles_its_tab_and_never_goes_back_to_the_previous_tab() {
+    for (k, panel) in [("E", RightPanel::Edit), ("M", RightPanel::Masking), ("H", RightPanel::Remove), ("C", RightPanel::Crop)] {
+        let mut h = demo();
+        // from another tab: the key opens its tab
+        // (H in Masking toggles the mask pins instead, so the other tab is Crop except for Crop itself)
+        let (from_command, from) = if panel == RightPanel::Crop { ("panel.masking", RightPanel::Masking) } else { ("panel.crop", RightPanel::Crop) };
+        open_panel(&mut h, from_command, from);
+        key(&mut h, k, false);
+        assert_eq!(h.app.ui.right, panel, "{k} opens its tab from another tab");
+        // on its own tab: hides the tool panel, not back to the tab it came from
+        key(&mut h, k, false);
+        assert_eq!(h.app.ui.right, RightPanel::None, "{k} on its own tab hides the panel");
+        assert!(h.app.ui.tool.is_empty(), "{k}: no tool stays armed behind the hidden panel");
+        // from the hidden panel: opens its tab again
+        key(&mut h, k, false);
+        assert_eq!(h.app.ui.right, panel, "{k} opens its tab from the hidden panel");
+    }
+}

@@ -63,21 +63,23 @@ fn the_edit_panel_comes_back_after_masking_and_crop_where_it_was() {
         exec(&mut h, tool);
         assert!(h.app.ui.right.is_tool(), "{tool}: {:?}", h.app.ui.right);
         assert_eq!(widget(&h, "panel:right_panel"), Some(panel), "{tool}: the panel keeps its place and width");
-        // the same button again closes the tool: Edit is back, as it was
+        // the same button again hides the tool panel; it does not go back to Edit
         exec(&mut h, tool);
-        assert_eq!(h.app.ui.right, RightPanel::Edit, "{tool}: the Edit panel comes back");
+        assert_eq!(h.app.ui.right, RightPanel::None, "{tool}: the panel hides");
+        // Edit then opens as it was
+        exec(&mut h, "panel.edit");
+        assert_eq!(h.app.ui.right, RightPanel::Edit, "{tool}: the Edit panel opens");
         assert_eq!(widget(&h, "panel:right_panel"), Some(panel), "{tool}: same place and width");
         assert_eq!(widget(&h, "canvas:image"), Some(photo), "{tool}: the photo didn't move");
         assert_eq!(widget(&h, &slider), Some(at), "{tool}: Edit kept its scroll position");
     }
-    // Masking, then Crop from it, then Crop closed: exactly what was there before, Masking (note 21); then Edit
+    // Masking, then Crop from it, then Crop's key: the panel hides, not back to Masking
     exec(&mut h, "panel.masking");
     exec(&mut h, "panel.crop");
     exec(&mut h, "panel.crop");
-    assert_eq!(h.app.ui.right, RightPanel::Masking);
-    exec(&mut h, "panel.masking");
-    assert_eq!(h.app.ui.right, RightPanel::Edit);
-    // Return (Done) in a tool also goes back
+    assert_eq!(h.app.ui.right, RightPanel::None);
+    // Return (Done) in a tool still goes back to the panel before it
+    exec(&mut h, "panel.edit");
     exec(&mut h, "panel.masking");
     exec(&mut h, "tool.done");
     assert_eq!(h.app.ui.right, RightPanel::Edit);
@@ -104,7 +106,7 @@ fn a_hidden_panel_stays_hidden_after_a_tool() {
     exec(&mut h, "panel.info");
     exec(&mut h, "panel.masking");
     exec(&mut h, "panel.masking");
-    assert_eq!(h.app.ui.right, RightPanel::Info);
+    assert_eq!(h.app.ui.right, RightPanel::None, "a tool tab's key hides the panel, not back to Info");
 }
 
 /// "I" toggles the Info panel; pressing it again brings back exactly what the right column showed before, closed
@@ -129,8 +131,10 @@ fn info_toggled_off_brings_back_exactly_what_was_there() {
     assert_eq!(h.app.ui.right, RightPanel::Info);
     key(&mut h);
     assert_eq!(h.app.ui.right, RightPanel::Masking, "Masks → I → I = Masks");
-    // and Masks still closes back to Edit
+    // and Masks' own key hides the panel
     exec(&mut h, "panel.masking");
+    assert_eq!(h.app.ui.right, RightPanel::None);
+    exec(&mut h, "panel.edit");
     assert_eq!(h.app.ui.right, RightPanel::Edit);
     for panel in ["panel.keywords", "panel.versions", "panel.activity"] {
         exec(&mut h, panel);
@@ -172,19 +176,18 @@ fn a_tool_restored_from_saved_state_closes_to_edit() {
 #[test]
 fn a_tool_hidden_and_shown_by_f8_still_closes_to_the_panel_before_it() {
     let mut h = detail();
-    for close in ["tool.done", "panel.crop"] {
-        exec(&mut h, "panel.close");
-        exec(&mut h, "panel.info");
-        assert_eq!(h.app.ui.right, RightPanel::Info);
-        exec(&mut h, "panel.crop");
-        assert_eq!(h.app.ui.right, RightPanel::Crop);
-        exec(&mut h, "view.rightPanel");
-        assert_eq!(h.app.ui.right, RightPanel::None, "F8 hides Crop");
-        exec(&mut h, "view.rightPanel");
-        assert_eq!(h.app.ui.right, RightPanel::Crop, "F8 shows Crop again");
-        exec(&mut h, close);
-        assert_eq!(h.app.ui.right, RightPanel::Info, "{close}: Info → Crop → F8 → F8 → closed = Info");
-    }
+    let close = "tool.done";
+    exec(&mut h, "panel.close");
+    exec(&mut h, "panel.info");
+    assert_eq!(h.app.ui.right, RightPanel::Info);
+    exec(&mut h, "panel.crop");
+    assert_eq!(h.app.ui.right, RightPanel::Crop);
+    exec(&mut h, "view.rightPanel");
+    assert_eq!(h.app.ui.right, RightPanel::None, "F8 hides Crop");
+    exec(&mut h, "view.rightPanel");
+    assert_eq!(h.app.ui.right, RightPanel::Crop, "F8 shows Crop again");
+    exec(&mut h, close);
+    assert_eq!(h.app.ui.right, RightPanel::Info, "{close}: Info → Crop → F8 → F8 → closed = Info");
     // a panel picked while the tool was hidden is not undone: Crop → F8 → Masking → closed = closed, as before
     exec(&mut h, "panel.close");
     exec(&mut h, "panel.crop");
@@ -192,7 +195,7 @@ fn a_tool_hidden_and_shown_by_f8_still_closes_to_the_panel_before_it() {
     exec(&mut h, "panel.info");
     exec(&mut h, "panel.masking");
     exec(&mut h, "panel.masking");
-    assert_eq!(h.app.ui.right, RightPanel::Info, "a panel picked after F8 is what comes back");
+    assert_eq!(h.app.ui.right, RightPanel::None, "Masking's key hides the panel");
 }
 
 /// A tool opened another way on the column F8 hid is not F8 showing a tool again: Info → Crop → F8 → Brush → Done
@@ -216,19 +219,18 @@ fn a_tool_opened_on_the_column_f8_hid_closes_to_the_hidden_column() {
 #[test]
 fn a_nested_tool_hidden_and_shown_by_f8_still_closes_to_the_tool_before_it() {
     let mut h = detail();
-    for close in ["tool.done", "panel.crop"] {
-        exec(&mut h, "panel.masking");
-        exec(&mut h, "panel.crop");
-        assert_eq!(h.app.ui.right, RightPanel::Crop);
-        exec(&mut h, "view.rightPanel");
-        assert_eq!(h.app.ui.right, RightPanel::None, "F8 hides Crop");
-        exec(&mut h, "view.rightPanel");
-        assert_eq!(h.app.ui.right, RightPanel::Crop, "F8 shows Crop again");
-        exec(&mut h, close);
-        assert_eq!(h.app.ui.right, RightPanel::Masking, "{close}: Masking → Crop → F8 → F8 → closed = Masking");
-        exec(&mut h, "panel.masking");
-        assert_eq!(h.app.ui.right, RightPanel::Edit, "{close}: then Masking closes to Edit");
-    }
+    let close = "tool.done";
+    exec(&mut h, "panel.masking");
+    exec(&mut h, "panel.crop");
+    assert_eq!(h.app.ui.right, RightPanel::Crop);
+    exec(&mut h, "view.rightPanel");
+    assert_eq!(h.app.ui.right, RightPanel::None, "F8 hides Crop");
+    exec(&mut h, "view.rightPanel");
+    assert_eq!(h.app.ui.right, RightPanel::Crop, "F8 shows Crop again");
+    exec(&mut h, close);
+    assert_eq!(h.app.ui.right, RightPanel::Masking, "{close}: Masking → Crop → F8 → F8 → closed = Masking");
+    exec(&mut h, "tool.done");
+    assert_eq!(h.app.ui.right, RightPanel::Edit, "{close}: then Masking closes to Edit");
 }
 
 /// Toggles nest: Edit → I → K → K → I = Edit, each press taking back exactly the one before it (CodeRabbit on #3031).
@@ -347,7 +349,7 @@ fn a_panel_put_back_by_a_toggle_keeps_its_tool() {
     exec(&mut h, "panel.info");
     assert_eq!(h.app.ui.right, RightPanel::Masking, "Masks → I → I = Masks");
     assert_eq!(h.app.ui.tool, "brush", "Masks → I → I keeps the Brush");
-    exec(&mut h, "panel.masking");
+    exec(&mut h, "tool.done");
     assert_eq!(h.app.ui.right, RightPanel::Edit);
     assert_eq!(h.app.ui.tool, "", "Edit comes back with no tool");
 
@@ -360,7 +362,7 @@ fn a_panel_put_back_by_a_toggle_keeps_its_tool() {
         assert_eq!(h.app.ui.right, RightPanel::Remove);
         assert_eq!(h.app.ui.tool, mode, "Remove → I → I keeps {mode}");
     }
-    exec(&mut h, "panel.remove");
+    exec(&mut h, "tool.done");
     assert_eq!(h.app.ui.right, RightPanel::Edit);
 
     // the panels themselves come back as before
