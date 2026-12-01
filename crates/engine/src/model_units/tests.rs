@@ -265,6 +265,12 @@ fn neural_engine_options_wait_while_a_load_is_left_behind() {
         assert_eq!(probe.loaded(), [Unit::CoreMlGpu, Unit::CandleGpu]);
         let record = super::Record { key: "k".into(), options: saved.clone(), complete };
         assert_eq!(order(Some(&record), "k", Unit::CoreMlGpu)[0], Unit::CoreMlGpu, "what was measured is used meanwhile");
+        // the next launch while they still wait loads nothing, not even the reference (a second copy of a model in use)
+        let probe = FakeProbe::new(&clock, options.clone());
+        let (end, again, complete) = measure_with(&probe, &clock, &held, saved.clone());
+        assert_eq!((end, complete), (End::Later, false));
+        assert!(probe.loaded().is_empty(), "loaded {:?}", probe.loaded());
+        assert_eq!(again.len(), saved.len(), "what was measured stays filed");
         // later, nothing held: only the Neural Engine ones load (and the reference, for its output)
         let probe = FakeProbe::new(&clock, options.clone());
         let (end, saved, complete) = measure_with(&probe, &clock, &rules(), saved);
