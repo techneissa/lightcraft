@@ -110,14 +110,26 @@ fn subtract_brush_removes_sky_coverage_and_add_restores_it() {
     h.settle(SETTLE);
 }
 
-/// Issue #495: the icons-only view keeps every Create New Mask button under its widget id, and each still makes its mask.
+/// Issue #495: the icons-only view keeps every Create New Mask button under its widget id, spans the panel's
+/// content width, exposes each kind's button name to screen readers, and each still makes its mask.
 #[test]
 fn icon_only_mask_buttons_keep_their_ids_and_create_their_masks() {
     let mut h = detail("panel.masking");
+    h.view.ctx.enable_accesskit();
     click(&mut h, "button:maskTilesView");
     h.settle(SETTLE);
+    h.step();
     assert!(h.app.ui.mask_tiles_compact);
     assert!(!h.app.widgets.iter().any(|(id, _)| id.starts_with("maskNewLabel:")));
+    let panel = h.app.widgets.iter().find(|(id, _)| id == "panel:right_panel").unwrap().1;
+    let tiles: Vec<egui::Rect> = h.app.widgets.iter().filter(|(id, _)| id.starts_with("maskNew:")).map(|(_, r)| *r).collect();
+    assert_eq!(tiles.len(), 11);
+    let right = tiles.iter().map(|r| r.right()).fold(0.0, f32::max);
+    let content_right = panel.right() - 13.0;
+    assert!((right - content_right).abs() < 2.0, "compact tiles end at {right}, panel content at {content_right}");
+    for name in ["Subject", "Background", "People", "Object", "Sky", "Describe", "Brush", "Linear", "Radial", "Luminance", "Color"] {
+        assert!(h.view.a11y.iter().any(|n| n.role == "Button" && n.label == name), "a11y button missing: {name}");
+    }
     // (the AI kinds wait on a model: their buttons only have to be there)
     for kind in ["subject", "background", "people", "object", "sky", "prompt"] {
         assert!(h.app.widgets.iter().any(|(id, _)| id == &format!("maskNew:{kind}")), "{kind}");
