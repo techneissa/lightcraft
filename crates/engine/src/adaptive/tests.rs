@@ -297,3 +297,62 @@ fn updating_a_preset_keeps_no_selection() {
     assert!(saved["masks"][0]["components"][0]["shape"].is_object(), "{saved}");
     assert!(saved["masks"][0]["components"][0]["shape"].get("seg").is_none(), "{saved}");
 }
+
+/// Issue #355: a Subject + brush mask pasted to a photo whose subject is elsewhere and bigger puts the brush on that
+/// photo's subject (the same place in its box, scaled with it), also when pasted again onto the part it keeps. On a
+/// photo where no subject is found, the brush stays where it was and the paste says so. The pasted mask is a mask of
+/// the photo: hidden, deleted and undone like any other.
+#[test]
+fn a_brush_part_follows_its_subject_to_the_photo_it_is_pasted_to() {
+    let (mut s, [a, b, c]) = session();
+    let cells = |x0: usize, y0: usize, x1: usize, y1: usize| {
+        let logits: Vec<f32> = (0..64).map(|i| if (x0..x1).contains(&(i % 8)) && (y0..y1).contains(&(i / 8)) { 5.0 } else { -5.0 }).collect();
+        SegMask::from_logits(8, &logits)
+    };
+    // A's subject is small, top left; B's is bigger, bottom right; C has none
+    let (sa, sb) = (cells(1, 1, 3, 4), cells(4, 2, 8, 8));
+    let (box_a, box_b) = ([0.125, 0.125, 0.375, 0.5], [0.5, 0.25, 1.0, 1.0]);
+    let (sa2, sb2) = (sa.clone(), sb.clone());
+    s.adaptive.set_finder(Some(Arc::new(move |id, _| {
+        Ok(if id == a {
+            Some(sa2.clone())
+        } else if id == b {
+            Some(sb2.clone())
+        } else {
+            None
+        })
+    })));
+    let mut d = (*s.develop_of(a).unwrap()).clone();
+    // a brush over the top of A's subject (its head)
+    let head = lightcraft_geom::Point { x: 0.25, y: 0.15 };
+    let stroke = lightcraft_develop::BrushStroke { points: vec![head].into(), size: 0.02, ..Default::default() };
+    let subject = MaskShape::Subject { seg: Some(sa), detail: vec![], edge: 0.0 };
+    let brush = MaskShape::Brush { strokes: vec![stroke] };
+    d.masks = vec![Mask { id: 1, components: vec![part(MaskOp::Add, subject), part(MaskOp::Add, brush)], ..Default::default() }];
+    s.set_develop(a, d, "Look").unwrap();
+    s.execute("develop.copy", &json!({"groups": ["masks"]})).unwrap();
+    let out = s.execute("develop.paste", &json!({"ids": [b.0, c.0]})).unwrap();
+    assert!(out["maskNote"].is_string(), "C's brush couldn't follow: the paste says so ({out})");
+    let brush_of = |s: &Session, id: PhotoId| match &s.develop_of(id).unwrap().masks[0].components[1].shape {
+        MaskShape::Brush { strokes } => (strokes[0].points[0], strokes[0].size),
+        other => panic!("{other:?}"),
+    };
+    let rel = |p: lightcraft_geom::Point, r: [f64; 4]| ((p.x - r[0]) / (r[2] - r[0]), (p.y - r[1]) / (r[3] - r[1]));
+    let (on_b, size_b) = brush_of(&s, b);
+    let ((ux, uy), (vx, vy)) = (rel(head, box_a), rel(on_b, box_b));
+    assert!((ux - vx).abs() < 1e-9 && (uy - vy).abs() < 1e-9, "the same place in B's subject: {on_b:?}");
+    assert!(size_b > 0.02, "and as much bigger as B's subject");
+    assert_eq!(s.develop_of(b).unwrap().masks[0].ai_box, None, "nothing kept once it is placed");
+    assert_eq!(brush_of(&s, c), (head, 0.02), "C: where it was");
+    // pasted again, B keeps its own subject and the brush lands at the same place
+    s.execute("develop.paste", &json!({"ids": [b.0]})).unwrap();
+    assert_eq!(brush_of(&s, b), (on_b, size_b));
+    // a mask of B like any other: hidden, deleted, and back with undo
+    s.execute("library.select", &json!({"ids": [b.0], "active": b.0})).unwrap();
+    s.execute("mask.visible", &json!({"id": 1, "visible": false})).unwrap();
+    assert!(!s.develop_of(b).unwrap().masks[0].visible);
+    s.execute("mask.delete", &json!({"id": 1})).unwrap();
+    assert!(s.develop_of(b).unwrap().masks.is_empty());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(s.develop_of(b).unwrap().masks.len(), 1);
+}

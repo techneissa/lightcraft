@@ -9,6 +9,8 @@
 
 use crate::{DevelopSettings, Mask, MaskShape, SegMask};
 
+pub mod place;
+
 /// The [`SegMask::model`] of a selection still to be found on its photo.
 pub const WAITING: &str = "waiting";
 
@@ -182,14 +184,25 @@ impl DevelopSettings {
     }
 }
 
+/// What [`adapt`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Adapted {
+    /// AI parts that wait to be found on the photo.
+    pub waiting: usize,
+    /// Masks whose brush and gradient parts can't follow their AI part ([`place`]): they stay where they were.
+    pub unplaced: usize,
+}
+
 /// `incoming`, settings another photo's masks reach photo `own`'s with (Paste, Sync, Auto Sync): each AI part keeps
 /// `own`'s selection when `own` has the same part found already (the same mask, place and recipe, the photo turned
-/// the same way), else it waits to be found on this photo. How many wait.
-pub fn adapt(own: Option<&DevelopSettings>, incoming: &mut DevelopSettings) -> usize {
+/// the same way), else it waits to be found on this photo. A mask's brush and gradient parts follow its AI part
+/// (issue #355): moved now to `own`'s part when it is kept, else when the part is found ([`place::follow_found`]).
+pub fn adapt(own: Option<&DevelopSettings>, incoming: &mut DevelopSettings) -> Adapted {
     let turned_alike = own.is_some_and(|o| o.orientation == incoming.orientation);
-    let mut waiting = 0;
+    let mut out = Adapted::default();
     for m in &mut incoming.masks {
         let theirs = own.filter(|_| turned_alike).and_then(|o| o.masks.iter().find(|q| q.id == m.id));
+        let from = place::source_box(m);
         for (i, c) in m.components.iter_mut().enumerate() {
             let Some(recipe) = c.shape.recipe() else { continue };
             let kept = theirs
@@ -201,12 +214,26 @@ pub fn adapt(own: Option<&DevelopSettings>, incoming: &mut DevelopSettings) -> u
                 Some((seg, detail)) => c.shape.set_found(seg, detail),
                 None => {
                     c.shape.set_waiting();
-                    waiting += 1;
+                    out.waiting += 1;
                 }
             }
         }
+        if !place::follows(m) {
+            m.ai_box = None;
+            continue;
+        }
+        m.ai_box = from;
+        let placed = match (from, place::anchor_waiting(m)) {
+            (None, _) => false,
+            (Some(_), true) => true,
+            (Some(_), false) => !place::follow_found(m),
+        };
+        if !placed {
+            m.ai_box = None;
+            out.unplaced += 1;
+        }
     }
-    waiting
+    out
 }
 
 /// Mark as still to be found each AI part that never really was: a rough one (no selection, drawn the classical way)
@@ -220,9 +247,11 @@ pub fn forget_unfound(masks: &mut [Mask]) {
     }
 }
 
-/// Leave only what each AI part selects (presets: a preset never carries one photo's selection).
+/// Leave only what each AI part selects (presets: a preset never carries one photo's selection), and where the mask's
+/// first AI part was, for its brush and gradient parts to follow it on another photo ([`place::keep_box`]).
 pub fn strip_found(masks: &mut [Mask]) {
     for m in masks {
+        place::keep_box(m);
         for c in &mut m.components {
             if c.shape.is_detected() {
                 c.shape.set_found(None, Vec::new());

@@ -1451,13 +1451,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
                 // `id` names the preset here: the photos are `ids`, else the selection
                 let ids = s.targets(&json!({"ids": p.get("ids")}))?;
+                let mut unplaced = 0;
                 let ops = ids
                     .iter()
                     .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, _)| {
+                    .filter_map(|(id, before)| {
                         // the same composition, white balance preparation and final scale as previews and import
                         // (`Session::preset_applied`, issues #2159 and #2910)
                         let mut next = s.preset_applied(id, &preset, amount)?;
+                        // (masks whose brush and gradient parts can't follow their AI part: issue #355)
+                        unplaced += lightcraft_develop::adaptive::place::unplaced_new(&before, &next);
                         if let Some(f) = faces.as_mut() {
                             f.apply(s, id, &mut next, amount);
                         }
@@ -1465,6 +1468,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     })
                     .collect::<Vec<_>>();
                 s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
+                s.adaptive_unplaced(unplaced);
                 queue_denoise_given(s, &ids, &preset.settings);
                 // photos the preset put on macOS Colour that this computer makes with Camera Matching colours
                 let mut out = json!({"macosFallback": super::macos_colour::fallbacks(s, &ids)});
