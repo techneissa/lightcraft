@@ -267,7 +267,7 @@ fn face_of(p: &Person, hints: &[FaceHint], orient: Orientation, read: &[Part]) -
     let masks = p
         .parts
         .iter()
-        .map(|(part, planes)| (part_of(*part), planes))
+        .filter_map(|(part, planes)| Some((part_of(*part)?, planes)))
         .filter(|(part, _)| read.contains(part))
         .filter_map(|(part, planes)| Some((part, part_mask(planes, orient)?)))
         .collect();
@@ -297,9 +297,9 @@ fn hint_for<'a>(r: &lightcraft_parsing::NormRect, hints: &'a [FaceHint]) -> Opti
     hints.iter().map(|h| (iou(r, &h.rect), h)).filter(|(o, _)| *o >= SAME_FACE_IOU).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, h)| h)
 }
 
-fn part_of(p: lightcraft_parsing::Part) -> Part {
+fn part_of(p: lightcraft_parsing::Part) -> Option<Part> {
     use lightcraft_parsing::Part as P;
-    match p {
+    Some(match p {
         P::EntirePerson => Part::EntirePerson,
         P::FacialSkin => Part::FacialSkin,
         P::BodySkin => Part::BodySkin,
@@ -316,7 +316,8 @@ fn part_of(p: lightcraft_parsing::Part) -> Part {
         P::Hat => Part::Hat,
         P::Bag => Part::Bag,
         P::Others => Part::Others,
-    }
+        P::Neck | P::Arms | P::Legs | P::Forehead => return None,
+    })
 }
 
 /// A part's planes as one mask, turned by `orient`: one plane as it is; several merged (their maximum) over the box

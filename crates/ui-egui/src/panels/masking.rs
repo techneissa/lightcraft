@@ -162,6 +162,10 @@ fn new_mask_tiles(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, ti
                 ui.painter().galley(at, g.clone(), t.text_dim);
             }
             let resp = if compact { resp.on_hover_text(label) } else { resp };
+            // (fork, issue #500: a right-click on Subject or Object lists the person parts)
+            if matches!(*kind, "subject" | "object") {
+                super::person_parts_menu::tile_menu(app, &resp, photo, kind);
+            }
             if resp.clicked() {
                 new_mask(app, ui.ctx(), photo, kind);
             }

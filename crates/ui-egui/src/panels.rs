@@ -45,6 +45,7 @@ pub mod match_look;
 pub mod notices;
 pub mod people;
 pub mod person;
+pub mod person_parts_menu;
 pub mod photo_menu;
 pub mod presets;
 // fork: the Portrait tab (`fork/retouch-foundation.md`)

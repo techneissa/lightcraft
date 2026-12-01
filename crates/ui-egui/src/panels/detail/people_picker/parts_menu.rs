@@ -125,57 +125,72 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
         pk.parts.iter().map(|it| p.layout_no_wrap(crate::i18n::tr(&it.label).to_string(), font.clone(), Color32::WHITE).size().x).fold(0.0, f32::max);
     let w = (widest + 56.0).max(MIN_W).max(rect.width());
     let at = pos2(card.right() - w, card.bottom() + 4.0);
+    let avail_h = (ctx.content_rect().bottom() - at.y - 8.0).max(160.0);
+    let need_h: f32 = 2.0 * PAD
+        + pk.parts.len() as f32 * ROW_H
+        + pk.parts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, it)| it.group.map(|h| if i > 0 { 7.0 } else { 0.0 } + if !h.is_empty() { HEAD_H } else { 0.0 }))
+            .sum::<f32>();
     let area = egui::Area::new(egui::Id::unique((pk.id, "people-picker-parts-menu"))).order(egui::Order::Foreground).fixed_pos(at).show(&ctx, |ui| {
         let frame = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(28, 28, 28, 240)).corner_radius(6.0).inner_margin(PAD);
         frame.show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let row_w = w - 2.0 * PAD;
-            for (i, it) in pk.parts.iter().enumerate() {
-                if let Some(head) = it.group {
-                    if i > 0 {
-                        let (r, _) = ui.allocate_exact_size(vec2(row_w, 7.0), Sense::hover());
-                        ui.painter().hline(r.x_range().shrink(6.0), r.center().y, egui::Stroke::new(1.0, Color32::from_gray(70)));
+            let mut draw_rows = |ui: &mut egui::Ui| {
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let row_w = w - 2.0 * PAD;
+                for (i, it) in pk.parts.iter().enumerate() {
+                    if let Some(head) = it.group {
+                        if i > 0 {
+                            let (r, _) = ui.allocate_exact_size(vec2(row_w, 7.0), Sense::hover());
+                            ui.painter().hline(r.x_range().shrink(6.0), r.center().y, egui::Stroke::new(1.0, Color32::from_gray(70)));
+                        }
+                        if !head.is_empty() {
+                            let (r, _) = ui.allocate_exact_size(vec2(row_w, HEAD_H), Sense::hover());
+                            ui.painter().text(
+                                pos2(r.left() + 8.0, r.center().y),
+                                Align2::LEFT_CENTER,
+                                crate::i18n::tr(head),
+                                t.semibold(10.5),
+                                Color32::from_gray(150),
+                            );
+                        }
                     }
-                    if !head.is_empty() {
-                        let (r, _) = ui.allocate_exact_size(vec2(row_w, HEAD_H), Sense::hover());
-                        ui.painter().text(
-                            pos2(r.left() + 8.0, r.center().y),
-                            Align2::LEFT_CENTER,
-                            crate::i18n::tr(head),
-                            t.semibold(10.5),
-                            Color32::from_gray(150),
-                        );
+                    let (r, row) = ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click());
+                    register(ui, format!("{}:part:{}", pk.id, it.key), r);
+                    let on = pk.selected_parts.contains(&i);
+                    crate::widgets::announce_selected(&row, crate::i18n::tr(&it.label).to_string(), on);
+                    if row.hovered() || hi == Some(i) {
+                        ui.painter().rect_filled(r, 4.0, Color32::from_white_alpha(28));
+                    }
+                    if on {
+                        paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(14.0, 14.0)), Icon::Check, t.accent);
+                    }
+                    let label = ui.painter().text(
+                        pos2(r.left() + 26.0, r.center().y),
+                        Align2::LEFT_CENTER,
+                        crate::i18n::tr(&it.label),
+                        font.clone(),
+                        Color32::WHITE,
+                    );
+                    if it.marked {
+                        // a small dot after the name: this part has a mask of its own
+                        let dot = Rect::from_center_size(pos2(label.right() + 9.0, r.center().y), vec2(DOT, DOT));
+                        ui.painter().circle_filled(dot.center(), DOT / 2.0, t.accent);
+                        register(ui, format!("{}:partMask:{}", pk.id, it.key), dot);
+                    }
+                    if row.on_hover_text(crate::i18n::tr("⌘-click to select several")).clicked() {
+                        out = Some((select(pk.selected_parts, i, add), add));
+                        if !add {
+                            set_open(&ctx, pk, false);
+                        }
                     }
                 }
-                let (r, row) = ui.allocate_exact_size(vec2(row_w, ROW_H), Sense::click());
-                register(ui, format!("{}:part:{}", pk.id, it.key), r);
-                let on = pk.selected_parts.contains(&i);
-                crate::widgets::announce_selected(&row, crate::i18n::tr(&it.label).to_string(), on);
-                if row.hovered() || hi == Some(i) {
-                    ui.painter().rect_filled(r, 4.0, Color32::from_white_alpha(28));
-                }
-                if on {
-                    paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), vec2(14.0, 14.0)), Icon::Check, t.accent);
-                }
-                let label = ui.painter().text(
-                    pos2(r.left() + 26.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    crate::i18n::tr(&it.label),
-                    font.clone(),
-                    Color32::WHITE,
-                );
-                if it.marked {
-                    // a small dot after the name: this part has a mask of its own
-                    let dot = Rect::from_center_size(pos2(label.right() + 9.0, r.center().y), vec2(DOT, DOT));
-                    ui.painter().circle_filled(dot.center(), DOT / 2.0, t.accent);
-                    register(ui, format!("{}:partMask:{}", pk.id, it.key), dot);
-                }
-                if row.on_hover_text(crate::i18n::tr("⌘-click to select several")).clicked() {
-                    out = Some((select(pk.selected_parts, i, add), add));
-                    if !add {
-                        set_open(&ctx, pk, false);
-                    }
-                }
+            };
+            if need_h > avail_h {
+                egui::ScrollArea::vertical().max_height(avail_h).auto_shrink([true, true]).show(ui, draw_rows);
+            } else {
+                draw_rows(ui);
             }
         });
     });

@@ -281,7 +281,12 @@ fn people_json(parsed: &Parsed) -> Value {
             let rect = |r: &lightcraft_parsing::NormRect| json!([r.x0, r.y0, r.x1, r.y1]);
             let parts: Vec<&str> = Pick::ALL
                 .iter()
-                .filter(|pk| pk.parts().iter().any(|part| q.parts.contains_key(part)))
+                .filter(|pk| {
+                    pk.parts().iter().any(|part| {
+                        q.parts.contains_key(part)
+                            || (*part == lightcraft_parsing::Part::Forehead && lightcraft_parsing::forehead::can_compute(q))
+                    })
+                })
                 .map(|pk| pk.id())
                 .collect();
             json!({"index": i, "name": person_name(q, i), "personId": q.person_id, "face": q.face.as_ref().map(rect), "bounds": q.bounds.as_ref().map(rect), "parts": parts})
@@ -324,7 +329,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Select People: New Mask",
             [],
             None,
-            "{parts?: [entirePerson|entireFace|facialSkin|bodySkin|hair|eyebrows|eyeWhites|iris|lips|teeth|clothes|clothesTop|clothesBottom|dress|shoes|hat|bag|background] (default [\"entirePerson\"]; several make one mask), face?: person index|\"all\" (default all), name?} — a new mask of those parts of one person or of everyone, drawn from the photo's people parse (waits for it when it is not known) and stored with the mask → {activeMask, mask}",
+            "{parts?: [entirePerson|entireFace|facialSkin|bodySkin|neck|arms|legs|hair|forehead|eyebrows|eyeWhites|iris|lips|teeth|clothes|clothesTop|clothesBottom|dress|shoes|hat|bag|background] (default [\"entirePerson\"]; several make one mask), face?: person index|\"all\" (default all), name?} — a new mask of those parts of one person or of everyone, drawn from the photo's people parse (waits for it when it is not known) and stored with the mask → {activeMask, mask}",
             has_active,
             add
         ),
@@ -342,7 +347,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Select People: Change Parts",
             [],
             None,
-            "{id?: mask id (default the selected mask), component?: part index (default its first Select People part), parts?: [entirePerson|entireFace|facialSkin|bodySkin|hair|eyebrows|eyeWhites|iris|lips|teeth|clothes|clothesTop|clothesBottom|dress|shoes|hat|bag|background], face?: person index|\"all\"} — change which parts, and whose, a Select People mask selects (what is not given stays; the same parts of the same face change nothing) → {activeMask, unchanged?}",
+            "{id?: mask id (default the selected mask), component?: part index (default its first Select People part), parts?: [entirePerson|entireFace|facialSkin|bodySkin|neck|arms|legs|hair|forehead|eyebrows|eyeWhites|iris|lips|teeth|clothes|clothesTop|clothesBottom|dress|shoes|hat|bag|background], face?: person index|\"all\"} — change which parts, and whose, a Select People mask selects (what is not given stays; the same parts of the same face change nothing) → {activeMask, unchanged?}",
             has_active,
             set
         ),
