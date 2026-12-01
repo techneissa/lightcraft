@@ -182,8 +182,9 @@ fn dim_rejected_photos_is_on_by_default_saved_and_in_settings() {
     assert!(saved.contains("\"dimRejected\":false"), "saved under its name");
     let read: crate::UiState = serde_json::from_str(&saved).unwrap();
     assert!(!read.settings.dim_rejected, "off survives a restart");
-    // the check box on Settings ▸ Interface switches it
-    let mut h = demo([1200.0, 800.0]);
+    // the check box on Settings ▸ Interface switches it (a window tall enough for the whole page: a click
+    // never lands on a box scrolled out of sight)
+    let mut h = demo([1200.0, 1400.0]);
     let t = Duration::from_secs(10);
     h.app.ui.dialog = Some(crate::state::Dialog::Settings { tab: "interface".into() });
     h.settle(SETTLE);
