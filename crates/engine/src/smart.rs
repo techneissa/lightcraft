@@ -257,6 +257,7 @@ pub fn encode_for(img: &Rgb32f, info: Option<&SourceInfo>, want: &LocalWant) -> 
 
 /// Encode pixels with the database identity captured by their producer, rather than a later
 /// database that may have replaced it while the image was decoded or encoded.
+#[cfg(test)]
 pub(crate) fn encode_with_lens_key(img: &Rgb32f, info: Option<&SourceInfo>, lens_key: u64) -> Result<Vec<u8>, String> {
     encode_for_with_lens_key(img, info, &LocalWant::No, lens_key)
 }

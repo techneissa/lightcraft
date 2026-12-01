@@ -249,6 +249,24 @@ fn entries<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<se
     }
 }
 
+/// Mask presets from `presets.json` (fork, issue #329): read entry by entry, the bad ones kept in a copy of the file.
+fn read_mask_presets(
+    list: Vec<serde_json::Value>,
+    settings: &mut SettingsLoad,
+    store: &mut dyn Store,
+) -> Vec<lightcraft_develop::mask_presets::MaskPreset> {
+    let (masks, bad_masks) = read_each::<lightcraft_develop::mask_presets::MaskPreset>(list);
+    let (masks, bad_mask_names) = crate::mask_presets::read_user(masks);
+    if bad_masks + bad_mask_names > 0 {
+        settings.set_aside(
+            store,
+            "presets.json",
+            &format!("{} mask preset(s) in it aren't valid or were left out or cut", bad_masks + bad_mask_names),
+        );
+    }
+    masks
+}
+
 /// The entries of `list` that read as `T`, and how many didn't.
 fn read_each<T: serde::de::DeserializeOwned>(list: Vec<serde_json::Value>) -> (Vec<T>, usize) {
     let total = list.len();
@@ -727,6 +745,24 @@ impl Session {
         Ok(())
     }
 
+    /// Let the open library's background snapshot land, and what its log's thread was handed reach the file
+    /// ([`Self::open_stores`]). Fails, leaving it open, when its changes can't be written.
+    fn land_open_library(&mut self) -> Result<()> {
+        let Some(old) = self.library.as_mut() else { return Ok(()) };
+        if let Err(e) = old.journal.wait() {
+            log::error!("library: {e}");
+        }
+        if let Err(e) = old.journal.flush() {
+            old.log_held = old.journal.unwritten();
+            // a snapshot that holds every op leaves nothing for the files to miss
+            if old.journal.snapshot_seq() < old.journal.seq() {
+                return Err(EngineError::NotSaved(format!("the open library's changes aren't on disk yet, so it stays open: {e}")));
+            }
+            log::error!("library: {e} (every change is in its snapshot)");
+        }
+        Ok(())
+    }
+
     /// Open `stores`; the new library takes `lock` once nothing can fail any more. `folder` is the
     /// folder they write to, when they write to one: the thumbnail cache asks it too.
     fn open_stores(&mut self, stores: LibraryStores, seed_demo: bool, lock: &mut Option<LibraryLock>, folder: Option<OpenedFolder>) -> Result<()> {
@@ -737,19 +773,7 @@ impl Session {
         // what its log's thread was handed reach the file before the new journal reads it. When
         // that can't be written, the open fails and the current library stays open with what its
         // thread holds (retried): read now, the files would miss it (review of #3557).
-        if let Some(old) = self.library.as_mut() {
-            if let Err(e) = old.journal.wait() {
-                log::error!("library: {e}");
-            }
-            if let Err(e) = old.journal.flush() {
-                old.log_held = old.journal.unwritten();
-                // a snapshot that holds every op leaves nothing for the files to miss
-                if old.journal.snapshot_seq() < old.journal.seq() {
-                    return Err(EngineError::NotSaved(format!("the open library's changes aren't on disk yet, so it stays open: {e}")));
-                }
-                log::error!("library: {e} (every change is in its snapshot)");
-            }
-        }
+        self.land_open_library()?;
         self.presets_before_switch()?;
         // what Auto AI Denoise recorded belongs to the library being left
         self.denoise_auto_flush(true);
@@ -894,17 +918,8 @@ impl Session {
                 settings.set_aside(files.as_mut(), "presets.json", &format!("{bad} preset(s) in it aren't valid or were left out or cut"));
             }
 
-            // mask presets (fork, issue #329): read entry by entry too, the bad ones kept in a copy of the file
-            let (masks, bad_masks) = read_each::<lightcraft_develop::mask_presets::MaskPreset>(f.mask_presets);
-            let (masks, bad_mask_names) = crate::mask_presets::read_user(masks);
-            self.mask_presets = masks;
-            if bad_masks + bad_mask_names > 0 {
-                settings.set_aside(
-                    files.as_mut(),
-                    "presets.json",
-                    &format!("{} mask preset(s) in it aren't valid or were left out or cut", bad_masks + bad_mask_names),
-                );
-            }
+            // mask presets (fork, issue #329)
+            self.mask_presets = read_mask_presets(f.mask_presets, &mut settings, files.as_mut());
         }
         // view state
         if let Some(v) = settings.read::<ViewFile>(files.as_mut(), "view.json") {

@@ -390,53 +390,7 @@ pub fn apply(s: &mut Session, m: Measured) -> Result<Value> {
         }
         out.push(row);
     }
-    let mut stacks = 0;
-    if params.stack_groups {
-        // (official) Photos already in a stack stay where they are (like `stack.auto`): a burst is stacked from its
-        // other photos when two or more remain. A burst culling grouped has its best on top; a burst arranged by
-        // hand keeps its order, its pick (place 0) on top.
-        let index = s.catalog.stack_index();
-        let mut members: std::collections::BTreeMap<u32, Vec<(PhotoId, f32)>> = Default::default();
-        let mut arranged: std::collections::BTreeMap<u32, Vec<(u32, PhotoId)>> = Default::default();
-        for (i, r) in rows.iter().enumerate() {
-            if index.contains_key(&r.id) || !s.catalog.photo(r.id).is_some_and(|ph| !ph.deleted) {
-                continue;
-            }
-            match kept_by_hand[i] {
-                Some(k) => {
-                    if let Some(g) = k.group {
-                        arranged.entry(g).or_default().push((k.rank.unwrap_or(u32::MAX), r.id));
-                    }
-                }
-                None => {
-                    if let Some(g) = group_of[i] {
-                        members.entry(g).or_default().push((r.id, frame_score(r)));
-                    }
-                }
-            }
-        }
-        let mut orders: Vec<Vec<PhotoId>> = Vec::new();
-        for group in members.values() {
-            let Some(top) = group.iter().fold(None::<(PhotoId, f32)>, |b, m| if b.is_none_or(|b| m.1 > b.1) { Some(*m) } else { b }) else {
-                continue;
-            };
-            let mut photos = vec![top.0];
-            photos.extend(group.iter().map(|m| m.0).filter(|p| *p != top.0));
-            orders.push(photos);
-        }
-        for group in arranged.values_mut() {
-            group.sort();
-            orders.push(group.iter().map(|m| m.1).collect());
-        }
-        for photos in orders {
-            if photos.len() >= 2
-                && let Some(op) = s.catalog.group_ops(photos[0], &photos, true)
-            {
-                ops.push(op);
-                stacks += 1;
-            }
-        }
-    }
+    let stacks = if params.stack_groups { stack_bursts(s, &rows, &kept_by_hand, &group_of, &mut ops) } else { 0 };
     if !ops.is_empty() {
         s.commit("Assisted Culling", Op::Batch { ops })?;
     }
@@ -455,6 +409,56 @@ pub fn apply(s: &mut Session, m: Measured) -> Result<Value> {
         "suggestReject": suggest,
         "eyes": {"measured": measured, "fromParse": from_parse, "kept": kept, "failed": eye_failed, "unavailable": eyes_missing, "meshEngine": mesh_engine},
     }))
+}
+
+/// Stack each burst of `rows` (ops pushed onto `ops`); how many stacks were made.
+fn stack_bursts(s: &mut Session, rows: &[Row], kept_by_hand: &[Option<Analysis>], group_of: &[Option<u32>], ops: &mut Vec<Op>) -> usize {
+    let mut stacks = 0;
+    // (official) Photos already in a stack stay where they are (like `stack.auto`): a burst is stacked from its
+    // other photos when two or more remain. A burst culling grouped has its best on top; a burst arranged by
+    // hand keeps its order, its pick (place 0) on top.
+    let index = s.catalog.stack_index();
+    let mut members: std::collections::BTreeMap<u32, Vec<(PhotoId, f32)>> = Default::default();
+    let mut arranged: std::collections::BTreeMap<u32, Vec<(u32, PhotoId)>> = Default::default();
+    for (i, r) in rows.iter().enumerate() {
+        if index.contains_key(&r.id) || !s.catalog.photo(r.id).is_some_and(|ph| !ph.deleted) {
+            continue;
+        }
+        match kept_by_hand[i] {
+            Some(k) => {
+                if let Some(g) = k.group {
+                    arranged.entry(g).or_default().push((k.rank.unwrap_or(u32::MAX), r.id));
+                }
+            }
+            None => {
+                if let Some(g) = group_of[i] {
+                    members.entry(g).or_default().push((r.id, frame_score(r)));
+                }
+            }
+        }
+    }
+    let mut orders: Vec<Vec<PhotoId>> = Vec::new();
+    for group in members.values() {
+        let Some(top) = group.iter().fold(None::<(PhotoId, f32)>, |b, m| if b.is_none_or(|b| m.1 > b.1) { Some(*m) } else { b }) else {
+            continue;
+        };
+        let mut photos = vec![top.0];
+        photos.extend(group.iter().map(|m| m.0).filter(|p| *p != top.0));
+        orders.push(photos);
+    }
+    for group in arranged.values_mut() {
+        group.sort();
+        orders.push(group.iter().map(|m| m.1).collect());
+    }
+    for photos in orders {
+        if photos.len() >= 2
+            && let Some(op) = s.catalog.group_ops(photos[0], &photos, true)
+        {
+            ops.push(op);
+            stacks += 1;
+        }
+    }
+    stacks
 }
 
 /// Reject the photos the user chose from a run's suggestions (one undo step); the ones already rejected, or gone,

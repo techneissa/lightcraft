@@ -771,7 +771,7 @@ pub(crate) fn commit_folder_move(s: &mut Session, from: &str, to: &str) -> std::
         .collect();
     let n = ops.len();
     // what the library knows about the folder (and those inside it) goes along, in the same step
-    ops.extend(s.catalog.folder_records_follow(&from, &to));
+    ops.extend(s.catalog.folder_records_follow(from, to));
     let name = Path::new(&to).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let renamed = src.parent() == dst.parent();
     let label = if renamed { format!("Rename Folder to “{name}”") } else { format!("Move Folder “{name}”") };
@@ -782,10 +782,10 @@ pub(crate) fn commit_folder_move(s: &mut Session, from: &str, to: &str) -> std::
             return Err(e.to_string());
         }
         // the catalog didn't take it: put the folder back where the photos still point
-        let back = rename_folder_on_disk(&to, &from).err().map(|b| format!("; moving it back failed too: {b}")).unwrap_or_default();
+        let back = rename_folder_on_disk(to, from).err().map(|b| format!("; moving it back failed too: {b}")).unwrap_or_default();
         return Err(format!("{e}{back}"));
     }
-    follow_folder(s, &from, &to);
+    follow_folder(s, from, to);
     Ok(n)
 }
 
