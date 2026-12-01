@@ -915,6 +915,35 @@ fn mask_list_rename_hide_and_overlay_colour() {
     assert_eq!(h.app.ui.mask_overlay_color, all[(i + 1) % all.len()]);
 }
 
+/// A submask row being renamed keeps its other controls where they were (only the name becomes a field), and
+/// Return saves the new name.
+#[test]
+fn renaming_a_submask_keeps_the_rest_of_its_row() {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "radial"}));
+    exec(&mut h, "mask.addComponent", json!({"kind": "radial", "op": "subtract", "center": [0.8, 0.5]}));
+    h.settle(SETTLE);
+    let mask = develop(&h).masks[0].id;
+    let at = |h: &Headless, id: &str| h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| *r);
+    let ids = ["component:1", "partDelete:1", "partInvert:1", "partMode:1"];
+    let before: Vec<_> = ids.iter().map(|id| at(&h, id)).collect();
+    assert!(before.iter().all(Option::is_some), "the row's controls are listed: {before:?}");
+
+    h.app.ui.renaming_component = Some((mask, 1, "Hole".into()));
+    h.settle(Duration::from_secs(5));
+    let after: Vec<_> = ids.iter().map(|id| at(&h, id)).collect();
+    assert_eq!(before, after, "the row keeps its size and every control in its place while the name is a field");
+    assert!(h.app.widgets.iter().any(|(w, _)| w.starts_with("field:componentRename:")), "the name is a field");
+
+    h.request("ui.key", json!({"key": "A", "cmd": true}), T);
+    h.request("ui.text", json!({"text": "Hole punch"}), T);
+    h.request("ui.key", json!({"key": "Enter"}), T);
+    h.settle(Duration::from_secs(5));
+    assert!(h.app.ui.renaming_component.is_none());
+    assert_eq!(develop(&h).masks[0].components[1].name.as_deref(), Some("Hole punch"));
+    assert_eq!(ids.iter().map(|id| at(&h, id)).collect::<Vec<_>>(), before, "and after it");
+}
+
 #[test]
 fn command_drag_straightens_in_crop() {
     let mut h = detail("panel.crop");

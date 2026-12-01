@@ -49,8 +49,14 @@ pub(super) fn versions(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) 
             let kind = crate::inline_rename::Kind::Version(i);
             let renaming = app.ui.rename_row.as_ref().is_some_and(|rr| rr.kind == kind);
             if renaming {
-                let field = Rect::from_min_max(pos2(x, r.top() + 5.0), pos2(r.right() - 24.0, r.top() + 31.0));
-                crate::inline_rename::field(app, ui, &kind, field);
+                let label = Rect::from_min_max(pos2(x, r.top() + 5.0), pos2(r.right() - 24.0, r.top() + 31.0));
+                crate::inline_rename::field_label(
+                    app,
+                    ui,
+                    &kind,
+                    Rect::from_center_size(label.center(), vec2(label.width(), 16.0)),
+                    t.semibold(13.0),
+                );
             } else {
                 ui.painter().with_clip_rect(r.with_max_x(r.right() - 24.0)).text(
                     pos2(x, r.top() + 18.0),

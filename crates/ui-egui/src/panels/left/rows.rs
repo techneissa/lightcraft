@@ -192,13 +192,8 @@ fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, row: Row) -> egui::Respo
         icon,
         if selected { t.text } else { t.icon },
     );
-    // a row being renamed in place: its name is a text field
-    if let Some(kind) = app.ui.rename_row.as_ref().map(|r| r.kind.clone()).filter(|k| k.is_row(id)) {
-        let field = Rect::from_min_max(pos2(r.left() + 40.0 + indent, r.top() + 3.0), pos2(inner.right() - 4.0, r.bottom() - 3.0));
-        crate::inline_rename::field(app, ui, &kind, field);
-        note_width(ui, 42.0 + indent + 160.0);
-        return resp;
-    }
+    // a row being renamed in place: its name is a text field (the rest of the row stays)
+    let renaming = app.ui.rename_row.as_ref().map(|r| r.kind.clone()).filter(|k| k.is_row(id));
     let font = t.font(13.5);
     let color = if selected { t.text } else { t.text_label };
     // a count of nothing is there, but fainter: the rows that hold photos stand out
@@ -222,7 +217,14 @@ fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, row: Row) -> egui::Respo
     // the name gives way to the count: cut with an ellipsis, in full on hover
     let room = count_left - mark_w - 8.0 - label_left;
     let shown = if full_w <= room { label.to_string() } else { crate::widgets::elide_head(label, room.max(0.0), measure) };
-    let label_rect = ui.painter().text(pos2(label_left, r.center().y), Align2::LEFT_CENTER, &shown, font.clone(), color);
+    let label_rect = if let Some(kind) = renaming {
+        let galley = ui.painter().layout_no_wrap(shown.clone(), font.clone(), color);
+        let label = Rect::from_min_size(pos2(label_left, r.center().y - galley.size().y / 2.0), vec2(room.max(40.0), galley.size().y));
+        crate::inline_rename::field_label(app, ui, &kind, label, font.clone());
+        label
+    } else {
+        ui.painter().text(pos2(label_left, r.center().y), Align2::LEFT_CENTER, &shown, font.clone(), color)
+    };
     register(ui, format!("label:{id}"), label_rect);
     let resp = if shown != label { resp.on_hover_text(label) } else { resp };
     let mut needed = row_need(indent, full_w, mark_w, count_galley.as_ref().map(|g| g.size().x));

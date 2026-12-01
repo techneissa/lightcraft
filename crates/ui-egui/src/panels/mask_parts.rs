@@ -437,9 +437,6 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     for (i, c) in m.components.iter().enumerate() {
         let (_, icon) = kind_label(&c.shape);
         let label = lightcraft_engine::cmd::mask_names::submask_name(m, i);
-        if rename_row(app, ui, m, i, c) {
-            continue;
-        }
         // the name wraps to more lines rather than being cut short, the row growing with it (merge of 2026-12-01)
         let room = BUTTON_W * 2.0 + if i > 0 { MODE_W } else { 0.0 } + 8.0;
         let g = name_galley(ui.painter(), &label, egui::FontId { size, ..t.font(13.0) }, t.text, (ui.available_width() - NAME_LEFT - room).max(1.0));
@@ -487,7 +484,14 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             part_mode(m, i),
         );
         paint(ui.painter(), Rect::from_min_size(r.min + vec2(ICON_LEFT, (r.height() - 16.0) / 2.0), vec2(16.0, 16.0)), icon, t.text_label);
-        ui.painter().galley(pos2(r.left() + NAME_LEFT, r.center().y - g.size().y / 2.0), g, t.text);
+        // while renamed, the name is a field in the label's own place; the rest of the row stays
+        let name_at = pos2(r.left() + NAME_LEFT, r.center().y - g.size().y / 2.0);
+        if renaming_part(app, m, i) {
+            let label_rect = Rect::from_min_size(name_at, vec2((ui.available_width() - NAME_LEFT - room).max(1.0), g.size().y));
+            rename_field(app, ui, m, i, c, label_rect, egui::FontId { size, ..t.font(13.0) });
+        } else {
+            ui.painter().galley(name_at, g, t.text);
+        }
         // (an AI part says which model made it)
         let resp = match super::selection_model::part_tip(&c.shape) {
             Some(tip) => resp.on_hover_text(tip),
@@ -600,24 +604,27 @@ pub fn paint_mode(p: &egui::Painter, rect: Rect, op: MaskOp, col: egui::Color32)
     }
 }
 
-/// The inline rename field of part `i`. Whether it is showing in place of the row. As in every list a name that is
-/// empty or another part's of this mask is refused with the reason.
-pub(super) fn rename_row(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, c: &MaskComponent) -> bool {
+/// Whether part `i` of mask `m` is being renamed.
+pub(super) fn renaming_part(app: &LightcraftApp, m: &Mask, i: usize) -> bool {
+    app.ui.renaming_component.as_ref().is_some_and(|(id, k, _)| *id == m.id && *k == i)
+}
+
+/// The inline rename field of part `i`, in the place of its name `label` (a rect as wide as the room the name has, in
+/// `font`): the row around it is drawn as always. As in every list a name that is empty or another part's of this mask
+/// is refused with the reason. Does nothing unless the part is being renamed.
+pub(super) fn rename_field(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, c: &MaskComponent, label: Rect, font: egui::FontId) {
     let mask = m.id;
-    let Some((_, _, mut name)) = app.ui.renaming_component.clone().filter(|(id, k, _)| *id == mask && *k == i) else { return false };
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
-    register(ui, format!("componentRename:{i}"), row);
+    let Some((_, _, mut name)) = app.ui.renaming_component.clone().filter(|(id, k, _)| *id == mask && *k == i) else { return };
     let others = m.components.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, o)| o.name.as_deref());
     let verdict = crate::inline_rename::verdict(&name, others);
     // (a part without a name of its own shows a generated one: typing that back names nothing)
     let unchanged =
         Some(name.trim()) == c.name.as_deref() || (c.name.is_none() && name.trim() == lightcraft_engine::cmd::mask_names::submask_name(m, i));
-    let outcome = crate::inline_rename::edit(ui, &format!("field:componentRename:{mask}:{i}"), &mut name, row, &verdict, unchanged);
+    let outcome = crate::inline_rename::edit_label(ui, &format!("field:componentRename:{mask}:{i}"), &mut name, label, font, &verdict, unchanged);
     let params = json!({"id": mask, "component": i, "action": "rename"});
     crate::inline_rename::finish_with(app, ui.ctx(), outcome, "mask.component", params, "name", name, |app, name| {
         app.ui.renaming_component = name.map(|n| (mask, i, n));
     });
-    true
 }
 
 /// The buttons at the right of part `i`'s row `r`: the mode dropdown (not on the base part, which is always Add),

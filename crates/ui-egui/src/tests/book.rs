@@ -269,6 +269,11 @@ fn photos_dragged_onto_a_book_in_the_side_bar_are_added() {
     assert!(book(&h).unplaced.contains(&target));
 }
 
+/// The text of the side bar's book rename field (book 2), as if typed.
+fn set_rename(h: &mut Headless, text: &str) {
+    h.app.ui.rename_row = Some(crate::inline_rename::RowRename { kind: crate::inline_rename::Kind::Book(2), text: text.into() });
+}
+
 #[test]
 fn the_side_bar_renames_in_place_and_refuses_empty_and_taken_names() {
     let mut h = demo();
@@ -281,19 +286,19 @@ fn the_side_bar_renames_in_place_and_refuses_empty_and_taken_names() {
     let r = h.request("ui.clickWidget", json!({"id": "source:book:2", "count": 2}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(T);
-    assert!(has(&h, "field:bookRename"));
-    h.app.ui.book.rename = Some((2, "Shore".into()));
+    assert!(has(&h, "field:rename:book:2"));
+    set_rename(&mut h, "Shore");
     key(&mut h, "Enter");
     assert_eq!(name(&h, 2), "Shore");
     // Esc cancels
-    h.app.ui.book.rename = Some((2, "Reef".into()));
+    set_rename(&mut h, "Reef");
     h.settle(T);
     key(&mut h, "Escape");
     assert_eq!(name(&h, 2), "Shore");
-    assert!(h.app.ui.book.rename.is_none());
+    assert!(h.app.ui.rename_row.is_none());
     // a taken name and an empty one are refused
     for bad in ["alps", "   "] {
-        h.app.ui.book.rename = Some((2, bad.into()));
+        set_rename(&mut h, bad);
         h.settle(T);
         key(&mut h, "Enter");
         assert_eq!(name(&h, 2), "Shore", "`{bad}` is refused");
