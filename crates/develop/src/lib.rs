@@ -25,7 +25,7 @@ mod shared_strokes;
 pub mod spot_area;
 pub mod spot_circle;
 
-pub use color_swap::{ColorSwap, MAX_SWAPS};
+pub use color_swap::{ColorSwap, MAX_SWAPS, SwapArea};
 pub use controls::{CONTROLS, ControlSpec, Section, Track};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups};
 pub use reflection_area::{Glare, GlareStroke, ReflectionArea, ReflectionMode};

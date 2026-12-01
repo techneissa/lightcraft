@@ -6,7 +6,7 @@
 
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::DevelopSettings;
-use lightcraft_develop::color_swap::{ColorSwap, MAX_NAME, MAX_SWAPS};
+use lightcraft_develop::color_swap::{ColorSwap, MAX_NAME, MAX_SWAPS, SwapArea};
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::{Value, json};
 
@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Change Recolor",
             [],
             None,
-            "{index, name?, on?, from?: \"#rrggbb\"|null, to?: \"#rrggbb\"|null, keepLightness?, range?, intensity?, hueRange?, satRange?, lumRange?, softness?: 0..100} — changes one swap, as one undo step; answers the swap (`colorSwap.list`'s entry)",
+            "{index, name?, on?, from?: \"#rrggbb\"|null, to?: \"#rrggbb\"|null, keepLightness?, range?, intensity?, hueRange?, satRange?, lumRange?, softness?: 0..100, area?: {center?: {x, y}, rx?, ry?, angle?, feather?}|null} — changes one swap, as one undo step. `area` limits the swap to an oval of the photo (as a radial mask: centre 0..1 across and down, semi-axes as shares of the long edge, angle in degrees, feather 0..100; keys left out keep their value, or an oval centred on the photo); null works on the whole photo again; answers the swap (`colorSwap.list`'s entry)",
             has_active,
             set
         ),
@@ -58,7 +58,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "List Recolors",
             [],
             None,
-            "{} — the active photo's swaps in order: `{index, name, on, from, to, active, keepLightness, range, intensity, hueRange, satRange, lumRange, softness}` (colours as \"#rrggbb\" or null)",
+            "{} — the active photo's swaps in order: `{index, name, on, from, to, active, keepLightness, range, intensity, hueRange, satRange, lumRange, softness, area}` (colours as \"#rrggbb\" or null; `area` null for the whole photo)",
             has_active,
             list
         ),
@@ -81,6 +81,7 @@ fn entry_json(i: usize, e: &ColorSwap) -> Value {
         "satRange": e.sat_range,
         "lumRange": e.lum_range,
         "softness": e.softness,
+        "area": e.area,
     })
 }
 
@@ -118,6 +119,34 @@ fn flag(p: &Value, key: &str, c: &str) -> Result<Option<bool>> {
     }
 }
 
+/// An optional area parameter: `Some(None)` for a null (the whole photo), `Some(Some(a))` for `current` (or an oval
+/// centred on the photo) with the keys given changed.
+fn area(p: &Value, current: Option<SwapArea>, c: &str) -> Result<Option<Option<SwapArea>>> {
+    let v = match p.get("area") {
+        None => return Ok(None),
+        Some(Value::Null) => return Ok(Some(None)),
+        Some(v) => v.as_object().ok_or_else(|| bad(c, "`area` must be an object {center: {x, y}, rx, ry, angle, feather} or null"))?,
+    };
+    let num = |key: &str| -> Result<Option<f64>> {
+        match v.get(key).filter(|v| !v.is_null()) {
+            None => Ok(None),
+            Some(n) => Ok(Some(n.as_f64().filter(|a| a.is_finite()).ok_or_else(|| bad(c, format!("`area.{key}` must be a number")))?)),
+        }
+    };
+    let mut a = current.unwrap_or_default();
+    if let Some(centre) = v.get("center").filter(|v| !v.is_null()) {
+        let at = |k: &str| centre.get(k).and_then(Value::as_f64).filter(|a| a.is_finite());
+        let (Some(x), Some(y)) = (at("x"), at("y")) else { return Err(bad(c, "`area.center` must be {x, y}")) };
+        a.center = lightcraft_geom::Point::new(x, y);
+    }
+    for (key, slot) in [("rx", &mut a.rx), ("ry", &mut a.ry), ("angle", &mut a.angle), ("feather", &mut a.feather)] {
+        if let Some(n) = num(key)? {
+            *slot = n;
+        }
+    }
+    Ok(Some(Some(a.sanitized())))
+}
+
 /// The changes of `p` applied to `e` (every parameter checked first, so a bad one changes nothing).
 fn change(e: &mut ColorSwap, p: &Value, c: &str) -> Result<()> {
     let name = match p.get("name") {
@@ -134,6 +163,10 @@ fn change(e: &mut ColorSwap, p: &Value, c: &str) -> Result<()> {
         ("lumRange", percent(p, "lumRange", c)?),
         ("softness", percent(p, "softness", c)?),
     ];
+    let area = area(p, e.area, c)?;
+    if let Some(a) = area {
+        e.area = a;
+    }
     if let Some(n) = name {
         e.name = n;
     }

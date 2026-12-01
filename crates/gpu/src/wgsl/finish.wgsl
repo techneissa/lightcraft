@@ -1075,7 +1075,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     d = recolor_masks(d, i);
     // --- Recolor (fork, issue #460): after the masks' Recolor, and a decontaminated edge's two colours (`wgsl/color_swap.wgsl`)
-    d = color_swaps(d);
+    d = color_swaps(d, x, y);
 
     // --- vignette (display linear, post-crop)
     if (pu(F_VIG) != 0u) {

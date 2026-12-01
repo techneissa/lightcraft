@@ -66,6 +66,8 @@ pub(crate) use info::{draw_focus_point, failed_pill, loupe_pill, rendering_overd
 use lens_blur::{lens_blur_brush_overlay, lens_blur_shape_overlay};
 /// Fork (issue #288): Relight's light on the photo.
 mod relight;
+// fork (issue #481): the Recolor entry's oval area
+mod color_swap_area;
 /// Fork (issue #294): what ⌥ shows while a Relight control is dragged.
 mod relight_alt;
 pub use look_ahead::LookAhead;
@@ -992,6 +994,8 @@ fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
         RightPanel::Edit if app.ui.tool.starts_with("lensBlur") => lens_blur_brush_overlay(app, ui, resp, map, d),
         // fork (issue #288): Relight's light, dragged on the photo while its section is open
         RightPanel::Edit if relight::shown(app, d) && relight::overlay(app, ui, resp, map, d) => {}
+        // fork (issue #481): the Recolor entry's oval area, dragged on the photo while its section is open
+        RightPanel::Edit if color_swap_area::overlay(app, ui, resp, map, d) => {}
         _ => {
             // side by side / stacked: Before shows the same frame, so a click in its view (white
             // balance, colour samples, targeted adjustment) means the same point of the photo.

@@ -135,6 +135,9 @@ const FIELDS: &[(&str, usize)] = &[
     ("SW", 8 * SWAP_WORDS),
     ("SWV", 1),
     ("SWV_W", SWAP_WORDS),
+    // issue #481: output pixel → long-edge units, for the entries' areas (`ColorSwaps::out_to_long`; 0 = no area)
+    ("SW_AREA", 1),
+    ("SW_AFF", 6),
 ];
 
 /// `(name, index)` of every field (for the WGSL constants).
@@ -326,6 +329,10 @@ pub fn finish_block(fp: &FinishParams, masks: &[[f32; MASK_TERMS]], present: &Pr
     if let Some(v) = &fp.swaps.view {
         p.b("SWV", true);
         p.fs("SWV_W", &v.words());
+    }
+    if let Some(m) = fp.swaps.out_to_long {
+        p.b("SW_AREA", true);
+        p.fs("SW_AFF", &m);
     }
     p.f("SKIN", ops.skin);
     p.fs("BANDH", lightcraft_pipeline::colorops::band_hues());

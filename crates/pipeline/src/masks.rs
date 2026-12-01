@@ -185,6 +185,14 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A radial mask's weight at `r`, the distance from its centre in radii (1 on the oval), for a feather `f` of 0..1:
+/// 1 inside, fading to 0 on the oval over the feather's share of the radius. Recolor's area uses it too
+/// (`color_swap::AreaK`), and the GPU kernel repeats it (`swap_area` in `color_swap.wgsl`).
+#[inline]
+pub fn radial_falloff(r: f32, f: f32) -> f32 {
+    1.0 - smooth(1.0 - f.max(0.01), 1.0, r)
+}
+
 /// The visible masks with components, evaluated in order (`mattes`: the source's, see [`Mattes`]).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(masks: &[Mask], frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Vec<Evaluated> {
@@ -409,7 +417,7 @@ fn shape_alpha_in(
                 let d = p - c;
                 let (x, y) = (d.x * co - d.y * s, d.x * s + d.y * co);
                 let r = ((x / rx).powi(2) + (y / ry).powi(2)).sqrt() as f32;
-                let a = 1.0 - smooth(1.0 - f.max(0.01), 1.0, r);
+                let a = radial_falloff(r, f);
                 if inv { 1.0 - a } else { a }
             });
         }
