@@ -31,7 +31,9 @@ fn pointer(h: &mut Headless, kind: &str, x: f64, y: f64) {
     h.step();
 }
 
-fn spots(h: &Headless) -> Vec<lightcraft_develop::Spot> {
+/// The active photo's spots, once a new spot's source search has landed (fork: it runs on a worker, `fork/remove-lag.md`).
+fn spots(h: &mut Headless) -> Vec<lightcraft_develop::Spot> {
+    assert!(h.settle_spot_sources(), "a spot's source search never answered");
     h.app.session.develop_of(h.app.session.active().expect("active photo")).unwrap_or_default().spots.clone()
 }
 
@@ -48,7 +50,7 @@ fn a_brushed_stroke_stores_points_at_a_spacing_and_ignores_a_held_pointer() {
         pointer(&mut h, "drag", 0.38, 0.5);
     }
     pointer(&mut h, "up", 0.38, 0.5);
-    let s = spots(&h);
+    let s = spots(&mut h);
     assert_eq!(s.len(), 1, "one spot");
     let p = &s[0].points;
     assert!((3..=12).contains(&p.len()), "a stroke of ~64 px with a point every ~8 px is a handful of points, got {}", p.len());
@@ -62,7 +64,7 @@ fn a_click_is_still_a_single_point_spot() {
     let mut h = remove_tool();
     pointer(&mut h, "down", 0.6, 0.4);
     pointer(&mut h, "up", 0.6, 0.4);
-    let s = spots(&h);
+    let s = spots(&mut h);
     assert_eq!((s.len(), s[0].points.len()), (1, 1));
 }
 
@@ -75,14 +77,14 @@ fn a_stroke_is_grabbed_anywhere_along_it() {
         T,
     );
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(spots(&h)[0].points.len(), 4);
+    assert_eq!(spots(&mut h)[0].points.len(), 4);
     // the third point is 0.08 of the width (about 60 px) from the pin: grabbing there moves the spot, adds none
     pointer(&mut h, "move", 0.38, 0.5);
     pointer(&mut h, "down", 0.38, 0.5);
     pointer(&mut h, "drag", 0.38, 0.55);
     pointer(&mut h, "drag", 0.38, 0.6);
     pointer(&mut h, "up", 0.38, 0.6);
-    let s = spots(&h);
+    let s = spots(&mut h);
     assert_eq!(s.len(), 1, "grabbed the stroke instead of painting a new spot");
     assert!((s[0].points[0].y - 0.6).abs() < 0.03 && (s[0].points[0].x - 0.3).abs() < 0.01, "{:?}", s[0].points);
     assert_eq!(s[0].points.len(), 4);
@@ -157,7 +159,7 @@ fn the_wheel_sizes_the_spot_under_the_pointer_and_elsewhere_the_next_stroke() {
     let brush = h.app.ui.remove_size;
     wheel(&mut h, 1.0, egui::Modifiers::NONE);
     assert!((h.app.ui.remove_size / brush - 1.1).abs() < 0.01, "the next stroke's brush grows");
-    assert_eq!(spots(&h)[0].size, 0.04, "the selected spot keeps its size");
+    assert_eq!(spots(&mut h)[0].size, 0.04, "the selected spot keeps its size");
     assert_eq!(h.app.session.active_spot, None, "and is let go, so the brush no longer shows its settings");
     h.step();
     assert!((h.app.ui.remove_size / brush - 1.1).abs() < 0.01, "the brush keeps its new size");
@@ -165,7 +167,7 @@ fn the_wheel_sizes_the_spot_under_the_pointer_and_elsewhere_the_next_stroke() {
     pointer(&mut h, "move", 0.3, 0.5);
     wheel(&mut h, 1.0, egui::Modifiers::NONE);
     wheel(&mut h, -1.0, egui::Modifiers::SHIFT);
-    let s = spots(&h);
+    let s = spots(&mut h);
     assert!((s[0].size / 0.04 - 1.1).abs() < 0.01, "the spot under the pointer grows, got {}", s[0].size);
     assert_eq!(s[0].feather, 35.0, "and Shift+wheel feathers it");
     assert_eq!(h.app.session.active_spot, Some(0));
@@ -185,14 +187,14 @@ fn notches_on_consecutive_frames_all_count_and_undo_as_one_step() {
     for _ in 0..4 {
         wheel(&mut h, 1.0, egui::Modifiers::NONE);
     }
-    let grown = spots(&h)[0].size;
+    let grown = spots(&mut h)[0].size;
     assert!((grown / 0.04 - 1.1f64.powi(4)).abs() < 0.01, "four notches: ×1.1⁴, got {grown}");
     // the gesture ends off the spot; one undo takes back all of it
     pointer(&mut h, "move", 0.7, 0.5);
     assert!(h.app.session.interaction.is_none(), "the wheel gesture is committed");
     let r = h.request("engine.execute", json!({"command": "edit.undo"}), T);
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(spots(&h)[0].size, 0.04, "one undo step for the whole gesture");
+    assert_eq!(spots(&mut h)[0].size, 0.04, "one undo step for the whole gesture");
 }
 
 #[test]
@@ -214,7 +216,7 @@ fn leaving_the_loupe_ends_a_wheel_gesture() {
     assert!(h.app.session.interaction.is_none(), "the wheel gesture is committed, so no later edit joins it");
     let r = h.request("engine.execute", json!({"command": "edit.undo"}), T);
     assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(spots(&h)[0].size, 0.04, "and is one undo step");
+    assert_eq!(spots(&mut h)[0].size, 0.04, "and is one undo step");
 }
 
 #[test]
@@ -234,7 +236,7 @@ fn the_wheel_sizes_the_spot_the_pointer_has_just_moved_onto() {
     let to = egui::pos2(img.min.x + 0.7 * img.width(), img.min.y + 0.5 * img.height());
     h.events.push(egui::Event::PointerMoved(to));
     wheel(&mut h, 1.0, egui::Modifiers::NONE);
-    let s = spots(&h);
+    let s = spots(&mut h);
     assert_eq!(s[0].size, 0.04, "the spot the pointer left keeps its size");
     assert!((s[1].size / 0.04 - 1.1).abs() < 0.01, "the spot under the pointer grows, got {}", s[1].size);
 }
@@ -253,7 +255,7 @@ fn a_spot_the_wheel_has_grown_is_grabbed_out_to_its_new_edge() {
     for _ in 0..8 {
         wheel(&mut h, 1.0, egui::Modifiers::NONE);
     }
-    let grown = spots(&h)[0].size;
+    let grown = spots(&mut h)[0].size;
     assert!(grown > 0.04, "{grown}");
     let img = h.app.image_rect.expect("photo drawn");
     let long = img.width().max(img.height());
@@ -262,6 +264,6 @@ fn a_spot_the_wheel_has_grown_is_grabbed_out_to_its_new_edge() {
     let to = egui::pos2(img.center().x + between, img.center().y);
     h.events.push(egui::Event::PointerMoved(to));
     wheel(&mut h, 1.0, egui::Modifiers::NONE);
-    assert!((spots(&h)[0].size / grown - 1.1).abs() < 0.01, "the grown spot is still under the pointer: {}", spots(&h)[0].size);
+    assert!((spots(&mut h)[0].size / grown - 1.1).abs() < 0.01, "the grown spot is still under the pointer: {}", spots(&mut h)[0].size);
     assert_eq!(h.app.session.active_spot, Some(0), "and stays selected (the brush isn't resized instead)");
 }
