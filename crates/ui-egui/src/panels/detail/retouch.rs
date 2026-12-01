@@ -26,11 +26,20 @@ pub(super) fn grab_radius(s: &lightcraft_develop::Spot, long: f64) -> f32 {
 pub(super) const SPOT_BODIES: &str = "remove-spot-bodies";
 
 /// The target or source among `bodies` under `q` (its pin or anywhere along its stroke) as `(spot, is
-/// source, distance)`: the selected spot's first, then the nearest.
+/// source, distance)`: the selected spot's first, then the nearest. A pin also takes a press within [`PIN_HIT`], however
+/// small its spot (fork: a tiny spot stays clickable).
 pub(super) fn spot_under(bodies: &[(usize, bool, Vec<Pos2>, f32)], active: Option<usize>, q: Pos2) -> Option<(usize, bool, f32)> {
     bodies
         .iter()
-        .filter_map(|(spot, source, pts, r)| Some((*spot, *source, spot_outline::grab_distance(pts, q, r.max(8.0))?)))
+        .filter_map(|(spot, source, pts, r)| {
+            let body = spot_outline::grab_distance(pts, q, r.max(8.0));
+            let pin = pts.first().map(|p| p.distance(q)).filter(|d| *d < PIN_HIT);
+            let d = match (body, pin) {
+                (Some(a), Some(b)) => a.min(b),
+                (a, b) => a.or(b)?,
+            };
+            Some((*spot, *source, d))
+        })
         .min_by(|a, b| (Some(a.0) != active, a.2).partial_cmp(&(Some(b.0) != active, b.2)).unwrap_or(std::cmp::Ordering::Equal))
 }
 
