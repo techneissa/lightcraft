@@ -11,7 +11,9 @@ use super::tests::{Answer, D50, Fake, arw, load, options};
 use super::{GAIN_STOPS, TRANSFER_EDGE, request};
 use crate::media::DenoiseSpec;
 
-/// A Sony ARW of `model`, 72 × 48, whose RGGB mosaic holds 6 × 6 tiles of different colours.
+/// A Sony ARW of `model`, 72 × 48, whose RGGB mosaic holds 6 × 6 tiles of different colours, none clipped once white
+/// balanced (a denoised picture's clipped highlights are rebuilt by value, the plain one's with the sensor's clip mask:
+/// the two would differ there).
 fn arw_tiles(model: &str) -> Vec<u8> {
     use craft_tiff::tags::{self as t, photometric};
     use craft_tiff::{ByteOrder, IfdBuilder, ImageData, TiffWriter, Value};
@@ -22,7 +24,7 @@ fn arw_tiles(model: &str) -> Vec<u8> {
     for y in 0..h {
         for x in 0..w {
             let colour = [0, 1, 1, 2][(y % 2) * 2 + x % 2];
-            let v = 1500.0 + 7000.0 * tiles[(y / 6) * 12 + x / 6][colour];
+            let v = 1500.0 + 4000.0 * tiles[(y / 6) * 12 + x / 6][colour];
             data.extend_from_slice(&(v as u16).to_le_bytes());
         }
     }

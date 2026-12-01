@@ -335,7 +335,12 @@ mod tests {
             .rendered
             .unwrap()
             .image;
-        assert_eq!(view, export);
+        // (an export shrinks with a sharper filter than a view, #2970: the view it is compared with is made with it too)
+        let mut sharp = session.render_job(id, 128, 128, false, true).unwrap();
+        sharp.request.downscale = lightcraft_pipeline::Downscale::Sharp;
+        sharp.cache = None;
+        sharp.view_cache = None;
+        assert_eq!(sharp.run().rendered.unwrap().image, export);
         session.execute("develop.set", &serde_json::json!({"control":"reflection.amount","value":0})).unwrap();
         let zero = session.render_job(id, 128, 128, false, true).unwrap().run().rendered.unwrap().image;
         assert_eq!(plain, zero);

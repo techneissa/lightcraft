@@ -340,7 +340,12 @@ mod tests {
             .rendered
             .unwrap()
             .image;
-        assert_eq!(view, export);
+        // (an export shrinks with a sharper filter than a view, #2970: the view it is compared with is made with it too)
+        let mut sharp = session.render_job(id, 128, 128, false, false).unwrap();
+        sharp.request.downscale = lightcraft_pipeline::Downscale::Sharp;
+        sharp.cache = None;
+        sharp.view_cache = None;
+        assert_eq!(sharp.run().rendered.unwrap().image, export);
         let _ = std::fs::remove_dir_all(dir);
     }
 
