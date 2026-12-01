@@ -17,6 +17,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod cache;
+pub mod forehead;
 pub mod image;
 pub mod models;
 pub mod profile;
@@ -61,7 +62,7 @@ pub use parser::{Backend, Options, Parser, Runtimes, Units, best_device};
 pub use types::{FaceHint, Landmark, NormRect, Parsing, Part, Person, Plane, joined};
 
 /// The version of how parts are made from the models' outputs; part of every cached parse's key.
-pub const PARSE_VERSION: u32 = 2;
+pub const PARSE_VERSION: u32 = 3;
 /// A photo whose long side is shorter than this has no people to find (the parse is empty).
 pub const MIN_SIDE: usize = 16;
 

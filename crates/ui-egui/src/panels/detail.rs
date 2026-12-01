@@ -548,6 +548,7 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
     super::portrait::overlay(app, ui, canvas, id);
     // the Select People picker, on the photo (fork, `fork/select-people.md`)
     super::select_people::overlay(app, ui, canvas, id);
+    super::person_parts_menu::drain_pending(app, ui.ctx(), id);
     // what is on screen isn't the render on its way (a stand-in, the last render after an edit,
     // a magnified frame under its window): say so once that has lasted a moment
     let coming = render_coming(app, shown, windows, ViewMode { split, show_before, split_view });
@@ -565,7 +566,7 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
     if !fullscreen {
         photo.preview_only.as_deref().inspect(|why| preview_only_pill(ui, canvas, why));
     }
-    loupe_context_menu(app, resp, id);
+    loupe_context_menu(app, resp, id, &map, d);
 }
 
 struct LoupePaint<'a> {
@@ -614,7 +615,7 @@ pub(crate) fn brush_in_use(app: &LightcraftApp) -> Option<bool> {
 }
 
 /// The loupe's right-click menu: zoom commands and the grid's photo menu.
-fn loupe_context_menu(app: &mut LightcraftApp, resp: &egui::Response, id: PhotoId) {
+fn loupe_context_menu(app: &mut LightcraftApp, resp: &egui::Response, id: PhotoId, map: &CanvasMap, d: &DevelopSettings) {
     // with a brush in use the right-click opens the brush panel instead (Alt+right-drag resizes the brush)
     if let Some(remove) = brush_panel::active(app) {
         if !resp.ctx.input(|i| i.modifiers.alt) {
@@ -622,6 +623,9 @@ fn loupe_context_menu(app: &mut LightcraftApp, resp: &egui::Response, id: PhotoI
                 .close_behavior(crate::widgets::context_menu_close(resp, egui::PopupCloseBehavior::CloseOnClickOutside))
                 .show(|ui| brush_panel::show(app, ui, remove));
         }
+        return;
+    }
+    if super::person_parts_menu::loupe_menu(app, resp, id, map, d) {
         return;
     }
     crate::widgets::context_menu(resp, |ui| {

@@ -191,6 +191,34 @@ pub fn mask_of(d: &lightcraft_develop::DevelopSettings, parsed: &Parsed, picks: 
     d.masks.iter().filter(|m| Some(m.id) != except).find(has).map(|m| m.id)
 }
 
+/// The person of `p` at normalized parse coordinates `(x, y)` (0..1, upright before user rotation), for right-clicking
+/// a person on the photo. Picks the person with the highest coverage (`> 0.5`) at that point (checking `EntirePerson`,
+/// falling back to any part plane or face box when `EntirePerson` is absent).
+pub fn person_at(p: &Parsing, x: f32, y: f32) -> Option<usize> {
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return None;
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (i, q) in p.people.iter().enumerate() {
+        let score = if q.parts.contains_key(&lightcraft_parsing::Part::EntirePerson) {
+            q.sample(lightcraft_parsing::Part::EntirePerson, x, y)
+        } else {
+            let any = q.parts.values().flat_map(|planes| planes.iter()).fold(0.0f32, |a, pl| a.max(pl.sample(x, y)));
+            if any > 0.0 {
+                any
+            } else if q.face.is_some_and(|f| x >= f.x0 && x <= f.x1 && y >= f.y0 && y <= f.y1) {
+                1.0
+            } else {
+                0.0
+            }
+        };
+        if score > 0.5 && best.is_none_or(|(_, b)| score > b) {
+            best = Some((i, score));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
 /// The name a person goes by in the picker: their name in People (in title case), else "Person 2".
 pub fn person_name(q: &Person, i: usize) -> String {
     match q.person_id.as_deref().map(str::trim).filter(|n| !n.is_empty()) {

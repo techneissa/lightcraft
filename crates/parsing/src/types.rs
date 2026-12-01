@@ -17,6 +17,14 @@ pub enum Part {
     FacialSkin,
     /// Neck, arms, hands and legs.
     BodySkin,
+    /// The skin of the neck (from the face parser's neck class).
+    Neck,
+    /// Arms (including hands, from the clothes parser's arm classes).
+    Arms,
+    /// Legs (from the clothes parser's leg classes).
+    Legs,
+    /// Forehead skin above the eyebrows and below the hairline (from face landmarks).
+    Forehead,
     Hair,
     Eyebrows,
     EyeWhites,
@@ -34,10 +42,14 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 16] = [
+    pub const ALL: [Part; 20] = [
         Part::EntirePerson,
         Part::FacialSkin,
         Part::BodySkin,
+        Part::Neck,
+        Part::Arms,
+        Part::Legs,
+        Part::Forehead,
         Part::Hair,
         Part::Eyebrows,
         Part::EyeWhites,
@@ -59,6 +71,10 @@ impl Part {
             Part::EntirePerson => "entirePerson",
             Part::FacialSkin => "facialSkin",
             Part::BodySkin => "bodySkin",
+            Part::Neck => "neck",
+            Part::Arms => "arms",
+            Part::Legs => "legs",
+            Part::Forehead => "forehead",
             Part::Hair => "hair",
             Part::Eyebrows => "eyebrows",
             Part::EyeWhites => "eyeWhites",
@@ -81,6 +97,10 @@ impl Part {
             Part::EntirePerson => "Entire Person",
             Part::FacialSkin => "Facial Skin",
             Part::BodySkin => "Body Skin",
+            Part::Neck => "Neck",
+            Part::Arms => "Arms",
+            Part::Legs => "Legs",
+            Part::Forehead => "Forehead",
             Part::Hair => "Hair",
             Part::Eyebrows => "Eyebrows",
             Part::EyeWhites => "Eye Whites",

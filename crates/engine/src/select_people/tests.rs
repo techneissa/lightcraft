@@ -26,7 +26,7 @@ pub(super) fn plane(r: NormRect, side: usize) -> Plane {
 }
 
 /// A person whose every part is its own small square inside the box at (`x`, `y`) of side `s`: part `i` of
-/// `Part::ALL` at column `i % 4`, row `i / 4`.
+/// `Part::ALL` at column `i % 5`, row `i / 5`.
 pub(super) fn person(x: f32, y: f32, s: f32, name: Option<&str>) -> Person {
     let mut q = Person {
         face: Some(NormRect::new(x, y, x + s, y + s)),
@@ -35,9 +35,9 @@ pub(super) fn person(x: f32, y: f32, s: f32, name: Option<&str>) -> Person {
         bounds: Some(NormRect::new(x, y, x + s, y + s)),
         ..Person::default()
     };
-    let c = s / 4.0;
+    let c = s / 5.0;
     for (i, part) in Part::ALL.into_iter().enumerate() {
-        let (px, py) = (x + (i % 4) as f32 * c, y + (i / 4) as f32 * c);
+        let (px, py) = (x + (i % 5) as f32 * c, y + (i / 5) as f32 * c);
         // (Entire Person: the whole box)
         let r = if part == Part::EntirePerson {
             NormRect::new(x, y, x + s, y + s)
@@ -73,8 +73,8 @@ pub(super) fn at(main: &SegMask, detail: &[SegMask], x: f64, y: f64) -> f32 {
 /// The centre of part `part`'s square in [`person`].
 pub(super) fn centre(x: f32, y: f32, s: f32, part: Part) -> (f64, f64) {
     let i = Part::ALL.iter().position(|p| *p == part).unwrap();
-    let c = s / 4.0;
-    (f64::from(x + (i % 4) as f32 * c + c / 2.0), f64::from(y + (i / 4) as f32 * c + c / 2.0))
+    let c = s / 5.0;
+    (f64::from(x + (i % 5) as f32 * c + c / 2.0), f64::from(y + (i / 5) as f32 * c + c / 2.0))
 }
 
 #[test]
@@ -321,4 +321,13 @@ fn two_people_side_by_side_make_one_top_without_a_line_where_they_meet() {
         let x = 0.15 + 0.7 * f64::from(k) / 40.0;
         assert!(at(&main, &detail, x, 0.5) > 0.95, "x {x}: {}", at(&main, &detail, x, 0.5));
     }
+}
+
+#[test]
+fn person_at_hits_each_person_and_misses_background() {
+    let p = parse(vec![person(0.1, 0.2, 0.25, Some("ann")), person(0.6, 0.3, 0.25, Some("bob"))]);
+    assert_eq!(super::person_at(&p, 0.2, 0.3), Some(0));
+    assert_eq!(super::person_at(&p, 0.7, 0.4), Some(1));
+    assert_eq!(super::person_at(&p, 0.5, 0.5), None);
+    assert_eq!(super::person_at(&p, -0.1, 0.5), None);
 }

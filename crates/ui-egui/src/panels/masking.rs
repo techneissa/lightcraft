@@ -142,6 +142,9 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 register(ui, format!("maskNewLabel:{kind}"), Rect::from_min_size(at, g.size()));
                 ui.painter().galley(at, g, t.text_dim);
                 let resp = if elided { resp.on_hover_text(label) } else { resp };
+                if matches!(*kind, "subject" | "object") {
+                    super::person_parts_menu::tile_menu(app, &resp, id, kind);
+                }
                 if resp.clicked() {
                     match *kind {
                         "colorRange" => {

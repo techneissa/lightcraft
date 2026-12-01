@@ -17,7 +17,7 @@ pub const HAT: usize = 1;
 
 /// Which classes make each part (ATR order: 0 background, 1 hat, 2 hair, 3 sunglasses, 4 upper clothes, 5 skirt,
 /// 6 pants, 7 dress, 8 belt, 9–10 shoes, 11 face, 12–13 legs, 14–15 arms, 16 bag, 17 scarf).
-const GROUPS: [(Part, &[usize]); 9] = [
+const GROUPS: [(Part, &[usize]); 11] = [
     (Part::Hat, &[HAT]),
     (Part::Hair, &[2]),
     (Part::ClothesTop, &[4]),
@@ -25,6 +25,8 @@ const GROUPS: [(Part, &[usize]); 9] = [
     (Part::Dress, &[7]),
     (Part::Shoes, &[9, 10]),
     (Part::BodySkin, &[12, 13, 14, 15]),
+    (Part::Arms, &[14, 15]),
+    (Part::Legs, &[12, 13]),
     (Part::Bag, &[16]),
     (Part::Others, &[3, 8, 17]),
 ];
@@ -189,5 +191,22 @@ mod tests {
         assert_eq!(grid(1, 1, 768), (768, 768));
         assert_eq!(grid(10_000, 1, 768), (768, 32));
         assert_eq!(grid(5, 5, 0), (32, 32));
+    }
+
+    #[test]
+    fn arms_and_legs_map_to_their_atr_classes() {
+        // 4 × 1 grid: cell 0 = left leg (12), cell 1 = right leg (13), cell 2 = left arm (14), cell 3 = right arm (15)
+        let (w, h) = (4, 1);
+        let n = w * h;
+        let mut probs = vec![0.0f32; CLASSES * n];
+        for (i, c) in [12usize, 13, 14, 15].into_iter().enumerate() {
+            probs[c * n + i] = 1.0;
+        }
+        let map = BodyMap { w, h, probs };
+        let owners = Owners { owner: vec![1; n], people: 1 };
+        let got: std::collections::BTreeMap<Part, Plane> = planes(&map, &owners, 0, false).into_iter().collect();
+        assert_eq!(got[&Part::Legs].data, vec![1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(got[&Part::Arms].data, vec![0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(got[&Part::BodySkin].data, vec![1.0, 1.0, 1.0, 1.0]);
     }
 }
