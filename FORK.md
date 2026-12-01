@@ -25,6 +25,8 @@ local folder: [fork/where-things-are.md](fork/where-things-are.md).
 
 Known failures (on this Mac, and on Fork CI only): [fork/known-failures.md](fork/known-failures.md).
 
+Merge decisions (where the fork's version stays; read before every upstream merge): [fork/merge-decisions.md](fork/merge-decisions.md).
+
 ## Add a feature
 
 A feature branch adds files and never edits a list two other branches also edit (techneissa, 2026-11-01: five
