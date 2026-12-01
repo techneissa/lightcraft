@@ -29,6 +29,14 @@ pub fn hover_text(spec: &ControlSpec, label: &str) -> String {
     }
 }
 
+/// The hover text of a develop control that is not a slider (a checkbox), by its id: its name, then what it does.
+pub fn develop_hover_text(id: &str, label: &str) -> String {
+    match develop(id) {
+        Some(help) => crate::i18n::tr_format!("{label}: {help}", label = label, help = crate::i18n::tr(help)),
+        None => label.to_string(),
+    }
+}
+
 /// The hover text of a curve channel button.
 pub fn curve_channel_help(channel: &str) -> &'static str {
     match channel {
@@ -159,6 +167,7 @@ fn develop(id: &str) -> Option<&'static str> {
         "colorSwap.satRange" => "widens or narrows the saturations that get swapped.",
         "colorSwap.lumRange" => "widens or narrows the lightness that gets swapped, so shadows and highlights of the color follow.",
         "colorSwap.softness" => "makes the edge of the range fade out more gradually or end more crisply.",
+        "colorSwap.keepLightness" => "each pixel keeps its own lightness, so folds and shading stay; off, the new color's lightness is used.",
         "redEye.pupilSize" => "sets how large the corrected pupil is.",
         "redEye.darken" => "sets how dark the corrected pupil is.",
         _ => return mixer(id),

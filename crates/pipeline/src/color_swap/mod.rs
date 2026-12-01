@@ -12,7 +12,8 @@
 //! shirt" as its middle, which is what lets a swap work in light and shadow. The three terms join as one distance, and
 //! the weight is 1 up to [`SwapK::edge`] (a share of the distance) and falls to 0 at the distance 1 with a smoothstep:
 //! no step anywhere in the colour space, so no banding in a gradient and no halo at an edge. Range scales all three
-//! half-widths, the per-term ranges scale one each, and Edge Softness moves where the fade starts.
+//! half-widths, the per-term ranges scale one each (from a quarter to four times, [`WIDTH_SPREAD`]), and Edge
+//! Softness moves where the fade starts (even at 0 the fade is a fifth of the distance, so an edge never turns hard).
 //!
 //! **What changes**: [`crate::recolor::shade`], the part of mask Recolor that keeps shading: the pixel's chroma
 //! relative to the From colour's becomes relative to the To colour's, its hue offset from the From hue (a little)
@@ -29,12 +30,17 @@ use crate::recolor::{self, Reference, Style, srgb_to_oklab, wrap};
 /// Words per entry in the GPU parameter block ([`SwapK::words`]).
 pub const SWAP_WORDS: usize = 16;
 
-/// Hue half-width (radians) at Range 50 and a hue range of 0, and what the hue range adds at 100.
-pub const HUE_WIDTH: [f32; 2] = [0.12, 0.7];
-/// Saturation (chroma over lightness) half-width, the same two numbers.
-pub const SAT_WIDTH: [f32; 2] = [0.05, 0.40];
-/// Lightness half-width, the same two numbers.
-pub const LUM_WIDTH: [f32; 2] = [0.15, 1.05];
+/// Hue half-width (radians) at Range 50 and a hue range of 50.
+pub const HUE_WIDTH: f32 = 0.47;
+/// Saturation (chroma over lightness) half-width at Range 50 and a saturation range of 50.
+pub const SAT_WIDTH: f32 = 0.25;
+/// Lightness half-width at Range 50 and a lightness range of 50.
+pub const LUM_WIDTH: f32 = 0.675;
+/// What a per-term range at 0 divides its half-width by, and at 100 multiplies it by (in even steps of ratio between):
+/// a wide enough span that each slider visibly narrows and widens what the entry reaches (issue #480).
+pub const WIDTH_SPREAD: f32 = 4.0;
+/// The fade's width (a share of the distance) at Edge Softness 0, and what Softness 100 adds: 50 fades over 0.55.
+pub const FADE: [f32; 2] = [0.2, 0.7];
 /// A From colour with less chroma than the first value has no hue to select by; from the second it has all of it.
 pub const FROM_COLOURED: [f32; 2] = [0.015, 0.05];
 /// A pixel with less chroma than the first value is not of a coloured From colour whatever its hue says; from the
@@ -70,7 +76,7 @@ pub struct SwapK {
     pub wh: f32,
     pub ws: f32,
     pub wl: f32,
-    /// Where the fade starts, as a share of the distance (the weight is 1 inside it): `1 − (0.1 + 0.9 · softness)`.
+    /// Where the fade starts, as a share of the distance (the weight is 1 inside it): `1 − (0.2 + 0.7 · softness)` ([`FADE`]).
     pub edge: f32,
     /// The To colour in OkLab.
     pub target: [f32; 3],
@@ -91,7 +97,8 @@ impl SwapK {
         let [l, c, h] = lab_to_lch(srgb_to_oklab(e.from?));
         let f = |v: f64| (v / 100.0) as f32;
         let reach = (f(e.range) * 2.0).max(0.05);
-        let width = |[lo, span]: [f32; 2], share: f64| (lo + span * f(share)) * reach;
+        // 50 is the half-width itself; each step of the slider multiplies it by the same ratio
+        let width = |mid: f32, share: f64| mid * WIDTH_SPREAD.powf(2.0 * f(share) - 1.0) * reach;
         let target = srgb_to_oklab(e.to.unwrap_or(VIEW_AMBER));
         Some(SwapK {
             l,
@@ -101,7 +108,7 @@ impl SwapK {
             wh: width(HUE_WIDTH, e.hue_range),
             ws: width(SAT_WIDTH, e.sat_range),
             wl: width(LUM_WIDTH, e.lum_range),
-            edge: 1.0 - (0.1 + 0.9 * f(e.softness)),
+            edge: 1.0 - (FADE[0] + FADE[1] * f(e.softness)),
             target,
             k: if e.to.is_some() { f(e.intensity) } else { 0.0 },
             keep: e.keep_lightness,
