@@ -1,6 +1,7 @@
 //! The brush panel a right-click on the photo opens while a brush is in use (Photoshop's brush
 //! picker): the Masking brush's Size, Feather and Flow, or the Remove tool's Size, Feather and
-//! Opacity, at the pointer, so the brush changes without a trip to the side panel.
+//! Opacity, at the pointer, so the brush changes without a trip to the side panel. A selected Remove
+//! spot is let go as the panel opens, so it shows and sets the next stroke's brush.
 
 use super::LightcraftApp;
 use crate::state::RightPanel;
@@ -19,6 +20,10 @@ pub(super) fn active(app: &LightcraftApp) -> Option<bool> {
 /// The panel's sliders; they scale as the side panel's do (Masking Size 1-100, Remove Size 1-250).
 pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, remove: bool) {
     ui.set_min_width(220.0);
+    // the side panel copies a selected spot's settings over the brush's every frame, which would undo a change here
+    if remove {
+        super::brush::deselect_spot(app, RightPanel::Remove);
+    }
     let (scale, max, name) = if remove { (1000.0, 250.0, "Opacity") } else { (400.0, 100.0, "Flow") };
     let (size, feather, third) = if remove {
         (&mut app.ui.remove_size, &mut app.ui.remove_feather, &mut app.ui.remove_opacity)

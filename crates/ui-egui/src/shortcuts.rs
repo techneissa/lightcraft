@@ -786,8 +786,8 @@ const DIGIT_PAIR_SECONDS: f64 = 0.8;
 
 /// With a brush in use the digit keys set its strength, as in Photoshop: 1-9 are 10-90 %, 0 is 100 %,
 /// and two digits typed quickly an exact value (`3` `5` is 35 %). The Masking brush's Flow, the
-/// Remove tool's Opacity. Whether `f` was one of those digits (the rating and colour label keys
-/// then leave the photo alone).
+/// Remove tool's Opacity (letting a selected spot go, which keeps its own). Whether `f` was one of
+/// those digits (the rating and colour label keys then leave the photo alone).
 fn brush_digit_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool {
     let Some(remove) = crate::panels::detail::brush_in_use(app) else { return false };
     let digit: u32 = match f {
@@ -827,6 +827,8 @@ fn brush_digit_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> boo
         }
     });
     let name = if remove {
+        // the side panel copies a selected spot's settings over the brush's every frame
+        crate::panels::detail::deselect_spot(app, crate::state::RightPanel::Remove);
         app.ui.remove_opacity = value as f32;
         "Opacity"
     } else {

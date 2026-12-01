@@ -41,7 +41,7 @@ mod retouch;
 mod window;
 
 use brush::brush_wheel;
-pub(crate) use brush::settle_wheel_edit;
+pub(crate) use brush::{deselect_spot, settle_wheel_edit};
 use crop::crop_overlay;
 #[cfg(test)]
 pub(crate) use crop::readout_rect;
