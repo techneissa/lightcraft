@@ -124,14 +124,14 @@ pub fn context_menu_item(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
 /// The Export dialog's Format row (`dropdown:exportFormat`, items `exportFormat:{key}`), with a GIF
 /// button after it: GIF makes one animation of all the photos, not a file each, so it swaps the
-/// dialog for Export Animated GIF (`button:exportFormat-gif`).
+/// dialog for Export Animated GIF (`button:exportAnimatedGif`).
 pub(super) fn export_formats<V: PartialEq + Copy>(app: &mut LightcraftApp, ui: &mut egui::Ui, options: &[(V, &str, &str)], value: &mut V) {
     field(ui, "Format", |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if let Some(v) = crate::widgets::menu_dropdown(ui, "exportFormat", "Format", "", options, *value) {
             *value = v;
         }
-        if crate::widgets::text_button(ui, "exportFormat-gif", "GIF", false)
+        if crate::widgets::text_button(ui, "exportAnimatedGif", "GIF", false)
             .on_hover_text(crate::i18n::tr("One animated GIF of the selected photos"))
             .clicked()
         {
@@ -218,7 +218,7 @@ mod tests {
         let mut h = crate::headless::Headless::new(app, [1400.0, 900.0], 1.0);
         h.app.run("dialog.export", json!({})).unwrap();
         h.settle(t);
-        let r = h.request("ui.clickWidget", json!({"id": "button:exportFormat-gif"}), t);
+        let r = h.request("ui.clickWidget", json!({"id": "button:exportAnimatedGif"}), t);
         assert_eq!(r["ok"], true, "{r}");
         h.settle(t);
         assert!(matches!(h.app.ui.dialog, Some(Dialog::AnimatedGif { .. })), "GIF in Export opens it");

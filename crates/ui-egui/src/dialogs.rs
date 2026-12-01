@@ -1925,6 +1925,8 @@ fn export_destination_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Token
                 }
             });
             crate::widgets::name_combo(&c.response, crate::i18n::tr("Insert variable"));
+            // (fork, `fork/hover-help.md`)
+            let _ = c.response.clone().on_hover_text(crate::i18n::tr("Insert a variable into the subfolder name"));
             crate::widgets::register(ui, "combo:exportSubfolderTags", c.response.rect);
             if let Some(tag) = chosen {
                 crate::import::insert_at_cursor(ui.ctx(), subfolder_id, &mut opts.subfolder, tag);

@@ -240,7 +240,8 @@ pub fn grip(ui: &mut Ui, row: &Row) {
     let t = Tokens::get(&ctx);
     let (rect, _) = ui.allocate_exact_size(vec2(GRIP_W, ui.spacing().interact_size.y), Sense::hover());
     let id = grip_id(row.salt);
-    let resp = ui.interact(rect, id, Sense::click_and_drag());
+    // (hover text: fork, `fork/hover-help.md`)
+    let resp = ui.interact(rect, id, Sense::click_and_drag()).on_hover_text(crate::i18n::tr("Drag to move, or use the arrow keys"));
     register(ui, format!("ruleGrip:{}", row.salt), rect);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken(row)));
     let (dragging_this, dragging) = with_state(&ctx, |s| (s.drag.as_ref().is_some_and(|d| d.from == row.path), s.drag.is_some()));
