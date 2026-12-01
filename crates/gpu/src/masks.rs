@@ -62,6 +62,8 @@ struct Kept {
 #[derive(Clone)]
 struct BrushPart {
     base: u64,
+    /// The frame (`plan.geo`) it was stamped for.
+    geo: u64,
     chain: Vec<u64>,
     rows: Rows,
     plane: Arc<Buf>,
@@ -131,6 +133,23 @@ impl AlphaStore {
     /// Drop everything.
     pub(crate) fn clear(&self) {
         *self.lock() = Inner::default();
+    }
+
+    /// Drop kept alphas and brush planes from frames other than `geo` when they exceed `keep_bytes`
+    /// (preserving frame-independent `mattes`), so a pan between large zoom windows releases the
+    /// old window's mask buffers before stage 1 allocates, while small windows still hit on pan-back.
+    pub(crate) fn trim_other_geo(&self, geo: u64, keep_bytes: usize) {
+        let mut g = self.lock();
+        let slot_bytes: usize = g.slots.iter().filter(|k| k.geo != geo).map(|k| k.buf.len * 4).sum();
+        let brush_bytes: usize = g.brushes.iter().filter(|p| p.geo != geo).map(|p| p.plane.len * 4).sum();
+        if slot_bytes.saturating_add(brush_bytes) > keep_bytes {
+            g.slots.retain(|k| k.geo == geo);
+            g.brushes.retain(|p| p.geo == geo);
+            g.cpu_brushes = BrushCache::default();
+            if g.guide.as_ref().is_some_and(|(gg, _)| *gg != geo) {
+                g.guide = None;
+            }
+        }
     }
 
     /// Host memory held (the planes of Auto Mask brush parts).
@@ -248,7 +267,7 @@ fn brush_part(
         }
     }
     if keep && whole && !strokes.is_empty() && from < strokes.len() {
-        parts.push(BrushPart { base, chain, rows, plane: Arc::new(rows.cut(cx, &plane, 0, env.w)) });
+        parts.push(BrushPart { base, geo: env.keys.geo, chain, rows, plane: Arc::new(rows.cut(cx, &plane, 0, env.w)) });
         while parts.len() > BRUSH_ENTRIES {
             parts.remove(0);
         }

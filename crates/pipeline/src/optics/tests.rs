@@ -506,3 +506,46 @@ fn the_min_max_filter_matches_a_brute_force_scan_and_is_linear_in_its_radius() {
     let _ = min_filter(&big, 2000, true);
     assert!(t.elapsed().as_secs() < 20, "took {:?}", t.elapsed());
 }
+
+/// Issue #410: `Warp::source_bounds` encloses every channel's source position sampled by a window
+/// (lens distortion, embedded warp, lateral CA, perspective, crop and straighten), stays tight
+/// compared to the whole photo, and returns `None` when a perspective horizon crosses the window.
+#[test]
+fn source_bounds_encloses_every_covered_pixel() {
+    let lens = EmbeddedLens {
+        warp: Some(EmbeddedWarp {
+            planes: [[1.0, -0.04, 0.015, 0.0, 0.001, -0.002], [1.0, -0.035, 0.012, 0.0, 0.001, -0.002], [1.0, -0.03, 0.01, 0.0, 0.001, -0.002]],
+            center: Point::new(0.51, 0.49),
+            radius: 0.6,
+        }),
+        ..Default::default()
+    };
+    let mut s = DevelopSettings::default();
+    s.optics.lens_profile = true;
+    s.optics.distortion = -45.0;
+    s.optics.ca_red = 60.0;
+    s.optics.ca_blue = -50.0;
+    s.geometry.horizontal = 20.0;
+    s.geometry.vertical = -15.0;
+    s.crop.geometry = lightcraft_geom::CropGeometry { rect: lightcraft_geom::Rect::new(0.08, 0.1, 0.92, 0.9), angle: 4.5 };
+    let full = crate::geometry::Frame::with_lens(1200, 800, &s, true, Some(&lens));
+    let win = full.window(1200, 800, crate::PixelWindow { x: 400, y: 250, w: 220, h: 160 });
+    let wp = win.warp.as_ref().expect("warp");
+    let o2t = win.out_to_oriented(220, 160);
+    let [bx0, by0, bx1, by1] = wp.source_bounds(&o2t, 220, 160).expect("bounded");
+    assert!(bx1 - bx0 < 500.0 && by1 - by0 < 400.0, "tight to the window, not the photo: {bx0}..{bx1}, {by0}..{by1}");
+    for y in 0..160 {
+        for x in 0..220 {
+            let Some((c, g)) = wp.frame(&o2t, x, y) else { continue };
+            for p in [g, wp.corrected_to_source(c, 0), wp.corrected_to_source(c, 2)] {
+                assert!(p.x >= bx0 && p.x <= bx1 && p.y >= by0 && p.y <= by1, "({x},{y}) -> {p:?} outside {bx0}..{bx1} x {by0}..{by1}");
+            }
+        }
+    }
+    // perspective horizon in view: undecided -> None so the caller falls back to the whole source
+    let mut horizon = Warp::identity(900.0, 600.0);
+    let m8 = -((75.5 - 300.0) / 450.0 * 2.0);
+    horizon.persp_inv = Homography([1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, m8]);
+    horizon.persp = horizon.persp_inv.inverse().expect("invertible");
+    assert_eq!(horizon.source_bounds(&Affine::IDENTITY, 900, 600), None);
+}

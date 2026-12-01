@@ -9,7 +9,7 @@ use lightcraft_develop::{DevelopSettings, controls};
 use lightcraft_pipeline::{RenderRequest, SourceInfo};
 use lightcraft_raster::Rgb32f;
 
-use super::{Cx, sample};
+use super::{Cx, sample, source_cut};
 
 #[test]
 fn the_device_resamples_a_reshaped_face_like_the_cpu() {
@@ -41,8 +41,10 @@ fn the_device_resamples_a_reshaped_face_like_the_cpu() {
             assert!(p.frame.warp.as_ref().is_some_and(|w| w.reshape.is_some()), "{name}: a reshape");
             let want = p.frame.sample(&src, p.w, p.h);
             let mut cx = Cx::new(gpu);
-            let buf = Arc::new(gpu.upload(&src.data.iter().flatten().copied().collect::<Vec<f32>>()));
-            let out = sample(&mut cx, &src, buf, &p);
+            let sp = p.frame.sample_plan(src.width, src.height, p.w, p.h);
+            let cut = source_cut(&p.frame, &sp, (src.width, src.height), (p.w, p.h));
+            let buf = Arc::new(gpu.upload_rgb_rect(&src, cut.raw));
+            let out = sample(&mut cx, &src, (buf, cut.raw), &p, &sp, &cut);
             let got = cx.read_rgb(&out, p.w, p.h);
             let mut plain = p.frame.clone();
             if let Some(wp) = &mut plain.warp {

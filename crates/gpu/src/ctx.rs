@@ -812,6 +812,69 @@ impl Gpu {
         Buf::held(Tracked::new(buf), len)
     }
 
+    /// Upload the sub-rectangle `[x0, y0, x1, y1)` of `src` as packed RGB f32s, copying rows
+    /// in parallel straight into the queue's staging buffer (no intermediate host copy) and
+    /// reusing a pooled device buffer when available.
+    pub fn upload_rgb_rect(&self, src: &lightcraft_raster::Rgb32f, rect: [usize; 4]) -> Buf {
+        let [x0, y0, x1, y1] = rect;
+        if x0 == 0 && y0 == 0 && x1 == src.width && y1 == src.height {
+            return self.upload(&src.data);
+        }
+        let rw = x1.saturating_sub(x0).min(src.width.saturating_sub(x0));
+        let rh = y1.saturating_sub(y0).min(src.height.saturating_sub(y0));
+        let len = rw.saturating_mul(rh).saturating_mul(3);
+        let byte_len = len.saturating_mul(4);
+        if failed() {
+            return Buf::held(Tracked::new(self.placeholder()), len);
+        }
+        if byte_len == 0 {
+            return self.buffer(1);
+        }
+        if byte_len as u64 > self.limit() {
+            self.over_limit(byte_len as u64);
+            return Buf::held(Tracked::new(self.placeholder()), len);
+        }
+        let Some(size) = wgpu::BufferSize::new(byte_len as u64) else {
+            return self.buffer(1);
+        };
+        let buf = self.buffer(len);
+        if let Some(mut view) = self.queue.write_buffer_with(buf.raw(), 0, size) {
+            const PART: usize = 1 << 20;
+            let row_bytes = rw * 12;
+            let copy_span = |mut dst: wgpu::WriteOnly<'_, [u8]>, mut out_off: usize| {
+                let mut dst_pos = 0;
+                let total = dst.len();
+                while dst_pos < total {
+                    let dy = out_off / row_bytes;
+                    let in_row = out_off % row_bytes;
+                    let take = (row_bytes - in_row).min(total - dst_pos);
+                    let row_start = (y0 + dy) * src.width + x0;
+                    if let Some(row) = src.data.get(row_start..row_start + rw) {
+                        let row_slice: &[u8] = bytemuck::cast_slice(row);
+                        dst.slice(dst_pos..dst_pos + take).copy_from_slice(&row_slice[in_row..in_row + take]);
+                    }
+                    dst_pos += take;
+                    out_off += take;
+                }
+            };
+            {
+                let (whole, tail) = view.slice(..).into_chunks::<PART>();
+                let tail_off = whole.len() * PART;
+                let mut parts: Vec<_> = whole.into_iter().enumerate().map(|(i, d)| Some((i * PART, d))).collect();
+                lightcraft_raster::par_rows(&mut parts, 1, |_, part| {
+                    for (off, d) in part.iter_mut().filter_map(Option::take) {
+                        copy_span(wgpu::WriteOnly::<[u8]>::from(d), off);
+                    }
+                });
+                copy_span(tail, tail_off);
+            }
+            drop(view);
+        } else {
+            fail(FailKind::OutOfMemory, "out of device memory: the upload's staging buffer couldn't be allocated".into());
+        }
+        buf
+    }
+
     /// A buffer holding `contents` (zero-padded to the copy alignment), written through the queue. Not
     /// `create_buffer_init`: it maps the new buffer, and mapping one that couldn't be allocated (out of device
     /// memory) panics inside wgpu instead of raising an error the render's scopes catch (issue #1764).

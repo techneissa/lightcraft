@@ -501,9 +501,9 @@ fn ask(app: &mut LightcraftApp, ctx: &egui::Context, a: &Ask, job: RenderJob, dr
     });
     let store = &mut app.renderer.full;
     let render = disk.is_none() || store.disk_missed == Some(key);
-    // (a render only for a photo zoomed into: one stepped past or only seen whole renders nothing, and the settle time
-    // counts from the zoom)
-    if render && !store.opened.as_ref().is_some_and(|o| o.photo == a.id && o.zoomed) {
+    // (a render only while zoomed into a photo the user zoomed: one stepped past, seen only whole, or returned to Fit
+    // renders nothing until the user zooms in again, and the settle time counts from the zoom)
+    if render && (!a.zoomed || !store.opened.as_ref().is_some_and(|o| o.photo == a.id && o.zoomed)) {
         store.rest = None;
         return;
     }

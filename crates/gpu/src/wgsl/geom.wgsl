@@ -2,15 +2,19 @@
 // resample through the crop/straighten/flip affine or the full lens + perspective warp.
 // Bindings: src (rgb), dst (rgb).
 
-fn src_px(w: u32, h: u32, x: i32, y: i32) -> vec3<f32> {
-    let cx = u32(clamp(x, 0, i32(w) - 1));
-    let cy = u32(clamp(y, 0, i32(h) - 1));
-    let j = 3u * (cy * w + cx);
+// Clamp `(x, y)` in the full `w × h` image, then read from the cut `[ox..ox+cw) × [oy..oy+ch)` stored in `src`.
+// Clamping against the full size first keeps boundary pixels and `tx/ty` weights bit-identical to a whole-image upload.
+fn src_px_cut(w: u32, h: u32, x: i32, y: i32, ox: i32, oy: i32, cw: u32, ch: u32) -> vec3<f32> {
+    let cx = clamp(x, 0, i32(w) - 1) - ox;
+    let cy = clamp(y, 0, i32(h) - 1) - oy;
+    let ux = u32(clamp(cx, 0, i32(cw) - 1));
+    let uy = u32(clamp(cy, 0, i32(ch) - 1));
+    let j = 3u * (uy * cw + ux);
     return vec3<f32>(src[j], src[j + 1u], src[j + 2u]);
 }
 
-// `Rgb32f::sample_bilinear` (pixel centres at +0.5, clamped edges).
-fn bilinear(w: u32, h: u32, x: f32, y: f32) -> vec3<f32> {
+// `Rgb32f::sample_bilinear` (pixel centres at +0.5, clamped edges) from a cut of `w × h`.
+fn bilinear_cut(w: u32, h: u32, x: f32, y: f32, ox: i32, oy: i32, cw: u32, ch: u32) -> vec3<f32> {
     let fx = x - 0.5;
     let fy = y - 0.5;
     let x0 = floor(fx);
@@ -19,10 +23,10 @@ fn bilinear(w: u32, h: u32, x: f32, y: f32) -> vec3<f32> {
     let ty = fy - y0;
     let ix = i32(x0);
     let iy = i32(y0);
-    let a = src_px(w, h, ix, iy);
-    let b = src_px(w, h, ix + 1, iy);
-    let c = src_px(w, h, ix, iy + 1);
-    let d = src_px(w, h, ix + 1, iy + 1);
+    let a = src_px_cut(w, h, ix, iy, ox, oy, cw, ch);
+    let b = src_px_cut(w, h, ix + 1, iy, ox, oy, cw, ch);
+    let c = src_px_cut(w, h, ix, iy + 1, ox, oy, cw, ch);
+    let d = src_px_cut(w, h, ix + 1, iy + 1, ox, oy, cw, ch);
     let top = a + (b - a) * tx;
     let bot = c + (d - c) * tx;
     return top + (bot - top) * ty;
@@ -53,7 +57,7 @@ fn orient(@builtin(global_invocation_id) g: vec3<u32>) {
     put(g.y * ow + g.x, vec3<f32>(src[j], src[j + 1u], src[j + 2u]));
 }
 
-// Bilinear resample through an affine (output px → base px). P: bw, bh, w, h, affine[6].
+// Bilinear resample through an affine (output px → base px). P: bw, bh, w, h, affine[6], ox, oy, cw, ch.
 @compute @workgroup_size(16, 16)
 fn sample_affine(@builtin(global_invocation_id) g: vec3<u32>) {
     let w = pu(2u);
@@ -65,7 +69,7 @@ fn sample_affine(@builtin(global_invocation_id) g: vec3<u32>) {
     let py = f32(g.y) + 0.5;
     let x = pf(4u) * px + pf(6u) * py + pf(8u);
     let y = pf(5u) * px + pf(7u) * py + pf(9u);
-    put(g.y * w + g.x, bilinear(pu(0u), pu(1u), x, y));
+    put(g.y * w + g.x, bilinear_cut(pu(0u), pu(1u), x, y, i32(pu(10u)), i32(pu(11u)), pu(12u), pu(13u)));
 }
 
 // --- the lens / perspective warp (`lightcraft_pipeline::optics::Warp`), in oriented-source px.
@@ -73,8 +77,8 @@ fn sample_affine(@builtin(global_invocation_id) g: vec3<u32>) {
 // 10 sx, 11 sy, 12 W, 13 H, 14 persp?, 15..24 persp_inv, 24 k1, 25..28 ca, 28 lens_dist,
 // 29 warp?, 30..48 warp planes (3 × 6), 48 warp centre x, 49 y, 50 warp radius, 51 vig_stops,
 // 52 vig_power, 53 lens_vig, 54 vignette?, 55..60 vignette k, 60 vignette centre x, 61 y,
-// 62 vignette radius, 63 per-channel?, 64 gain?
-const WP_N: u32 = 65u;
+// 62 vignette radius, 63 per-channel?, 64 gain?, 65 ox, 66 oy, 67 cw, 68 ch
+const WP_N: u32 = 69u;
 
 fn centre() -> vec2<f32> {
     return vec2<f32>(pf(12u) / 2.0, pf(13u) / 2.0);
@@ -235,13 +239,17 @@ fn sample_warp(@builtin(global_invocation_id) g: vec3<u32>) {
         put(g.y * w + g.x, vec3<f32>(BLANK_R, BLANK_G, BLANK_B));
         return;
     }
+    let ox = i32(pu(65u));
+    let oy = i32(pu(66u));
+    let cw = pu(67u);
+    let ch = pu(68u);
     let r = reshaped(s);
-    var v = bilinear(bw, bh, r.x * sx, r.y * sy);
+    var v = bilinear_cut(bw, bh, r.x * sx, r.y * sy, ox, oy, cw, ch);
     if (pu(63u) != 0u) {
         let qr = reshaped(corrected_to_source(c, 0u));
-        v.x = bilinear(bw, bh, qr.x * sx, qr.y * sy).x;
+        v.x = bilinear_cut(bw, bh, qr.x * sx, qr.y * sy, ox, oy, cw, ch).x;
         let qb = reshaped(corrected_to_source(c, 2u));
-        v.z = bilinear(bw, bh, qb.x * sx, qb.y * sy).z;
+        v.z = bilinear_cut(bw, bh, qb.x * sx, qb.y * sy, ox, oy, cw, ch).z;
     }
     if (pu(64u) != 0u) {
         v = v * warp_gain(r);

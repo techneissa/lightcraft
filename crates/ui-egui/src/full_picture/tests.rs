@@ -505,3 +505,24 @@ fn z_to_fit_and_back_on_a_photo_opened_zoomed_builds_its_picture() {
     until_ready(&mut h);
     assert_eq!(h.app.renderer.full.stats.rendered, rendered + 1, "the photo zoomed into with Z");
 }
+
+// Given a photo I zoomed into earlier and returned to Fit, when I edit it at Fit and rest, then no
+// whole-frame full-size picture renders while I stay at Fit; zooming back in builds it again.
+#[test]
+fn an_edit_at_fit_after_zooming_does_not_render_the_full_picture() {
+    let fixture = RenderFixture::new("full-picture-fit-edit", 1);
+    let mut h = loupe(&fixture, None);
+    assert!(h.settle(SETTLE), "100 % settles");
+    until_ready(&mut h);
+    let rendered = h.app.renderer.full.stats.rendered;
+    view(&mut h, json!("fit"), [0.5, 0.5]);
+    exec(&mut h, "develop.set", json!({"values": {"light.exposure": 0.4}}));
+    assert!(h.settle(SETTLE), "Fit edit settles");
+    let until = h.app.tick_now() + 2.0 * super::SETTLE_SECS;
+    assert!(h.step_until(SETTLE, |h| h.app.tick_now() > until));
+    assert!(!h.app.renderer.full.holds_anything(), "no full-size build while at Fit: {}", h.app.renderer.full.to_json());
+    assert_eq!(h.app.renderer.full.stats.rendered, rendered);
+    look_closer(&mut h, [0.5, 0.5]);
+    until_ready(&mut h);
+    assert_eq!(h.app.renderer.full.stats.rendered, rendered + 1, "zooming back in builds the new look");
+}

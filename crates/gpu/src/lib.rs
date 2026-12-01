@@ -514,7 +514,7 @@ pub fn trim_pool(keep: u64) {
     let _ = keep;
 }
 
-/// Device bytes of the one big source (a zoom window's original) shared by every view of the photo.
+/// Device bytes of the shared source cut (a zoom window's rectangle of the original) kept for the photo's views.
 pub fn shared_source_bytes() -> usize {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -526,7 +526,7 @@ pub fn shared_source_bytes() -> usize {
     }
 }
 
-/// Big sources uploaded to the shared copy so far (a diagnostic: one big photo is uploaded once, not once per window).
+/// Source cuts uploaded to the shared copy so far (a diagnostic: views covering the same area share one upload).
 pub fn source_uploads() -> u64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
