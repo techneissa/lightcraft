@@ -406,4 +406,6 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("dialog.captureTime", "Edit Capture Time…", None, "Photo>Metadata"),
     ("photo.tagFromTracklog", "Auto-Tag from Tracklog…", None, "Photo>Metadata"),
     ("app.exportPrevious", "Export with Previous", Some("Cmd+Alt+Shift+E"), "File"),
+    // Live person-part hover preview in Masking: {part?, person?|face?, clear?} (reads saved parse only, no mask/undo)
+    ("selectPeople.preview", "Preview Person Part", None, ""),
 ];

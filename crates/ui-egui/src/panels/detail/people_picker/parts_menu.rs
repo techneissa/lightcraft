@@ -29,6 +29,10 @@ fn highlight_id(pk: &Picker<'_>) -> egui::Id {
     egui::Id::unique((pk.id, "people-picker-parts-highlight"))
 }
 
+fn kbd_active_id(pk: &Picker<'_>) -> egui::Id {
+    egui::Id::unique((pk.id, "people-picker-parts-kbd"))
+}
+
 pub(super) fn is_open(ctx: &egui::Context, pk: &Picker<'_>) -> bool {
     ctx.data(|d| d.get_temp::<bool>(open_id(pk))).unwrap_or(false)
 }
@@ -40,8 +44,16 @@ pub(super) fn set_open(ctx: &egui::Context, pk: &Picker<'_>, open: bool) {
         } else {
             d.remove::<bool>(open_id(pk));
             d.remove::<usize>(highlight_id(pk));
+            d.remove::<bool>(kbd_active_id(pk));
         }
     });
+}
+
+/// Output of [`show`]: a changed selection (with whether ⌘ was held) and the hovered/focused row index.
+#[derive(Default)]
+pub(super) struct MenuOut {
+    pub picked: Option<(Vec<usize>, bool)>,
+    pub hovered: Option<usize>,
 }
 
 /// The button's text for the parts picked (`selected`, indexes of `parts`).
@@ -60,8 +72,8 @@ pub(super) fn button_width(p: &egui::Painter, text: &str, font: egui::FontId, ma
     (p.layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x + 30.0).min(max)
 }
 
-/// Draw the button at `rect` and, when open, the menu below `card`. The new parts selection, when it changed.
-pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, text: &str) -> Option<(Vec<usize>, bool)> {
+/// Draw the button at `rect` and, when open, the menu below `card`.
+pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, text: &str) -> MenuOut {
     let ctx = ui.ctx().clone();
     let t = Tokens::get(&ctx);
     let font = t.font(11.5);
@@ -80,15 +92,17 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
     }
     if !open {
         crate::widgets::register_opener(&ctx, format!("{}:part:", pk.id), open_id(pk));
-        return None;
+        return MenuOut::default();
     }
     crate::widgets::dropdown_search::mark_open(&ctx);
     let add = ui.input(|i| i.modifiers.command);
-    let mut out = None;
+    let pointer_moved = ctx.input(|i| i.pointer.delta().length_sq() > 0.0);
+    let mut out = MenuOut::default();
 
     // the keyboard
     let n = pk.parts.len();
     let mut hi: Option<usize> = ctx.data(|d| d.get_temp::<usize>(highlight_id(pk)));
+    let mut kbd_active = ctx.data(|d| d.get_temp::<bool>(kbd_active_id(pk))).unwrap_or(false);
     let (down, up, enter, esc) = ctx.input_mut(|i| {
         (
             i.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
@@ -100,16 +114,22 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
     if n > 0 {
         if down {
             hi = Some(hi.map_or(0, |h| (h + 1) % n));
+            kbd_active = true;
         }
         if up {
             hi = Some(hi.map_or(n - 1, |h| (h + n - 1) % n));
+            kbd_active = true;
         }
+    }
+    if pointer_moved && !down && !up {
+        kbd_active = false;
     }
     if let Some(h) = hi {
         ctx.data_mut(|d| d.insert_temp(highlight_id(pk), h));
     }
+    ctx.data_mut(|d| d.insert_temp(kbd_active_id(pk), kbd_active));
     if enter && let Some(h) = hi.filter(|h| *h < n) {
-        out = Some((select(pk.selected_parts, h, add), add));
+        out.picked = Some((select(pk.selected_parts, h, add), add));
         if !add {
             set_open(&ctx, pk, false);
             return out;
@@ -117,7 +137,7 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
     }
     if esc {
         set_open(&ctx, pk, false);
-        return None;
+        return MenuOut::default();
     }
 
     // the menu: as wide as its widest row, its right edge on the card's
@@ -133,6 +153,9 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
             .enumerate()
             .filter_map(|(i, it)| it.group.map(|h| if i > 0 { 7.0 } else { 0.0 } + if !h.is_empty() { HEAD_H } else { 0.0 }))
             .sum::<f32>();
+    let mut hovered_row: Option<usize> = None;
+    let mut focused_row: Option<usize> = None;
+    let mut closed_by_click = false;
     let area = egui::Area::new(egui::Id::unique((pk.id, "people-picker-parts-menu"))).order(egui::Order::Foreground).fixed_pos(at).show(&ctx, |ui| {
         let frame = egui::Frame::new().fill(Color32::from_rgba_unmultiplied(28, 28, 28, 240)).corner_radius(6.0).inner_margin(PAD);
         frame.show(ui, |ui| {
@@ -160,7 +183,13 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
                     register(ui, format!("{}:part:{}", pk.id, it.key), r);
                     let on = pk.selected_parts.contains(&i);
                     crate::widgets::announce_selected(&row, crate::i18n::tr(&it.label).to_string(), on);
-                    if row.hovered() || hi == Some(i) {
+                    if row.hovered() {
+                        hovered_row = Some(i);
+                    }
+                    if row.has_focus() {
+                        focused_row = Some(i);
+                    }
+                    if row.hovered() || row.has_focus() || hi == Some(i) {
                         ui.painter().rect_filled(r, 4.0, Color32::from_white_alpha(28));
                     }
                     if on {
@@ -180,9 +209,10 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
                         register(ui, format!("{}:partMask:{}", pk.id, it.key), dot);
                     }
                     if row.on_hover_text(crate::i18n::tr("⌘-click to select several")).clicked() {
-                        out = Some((select(pk.selected_parts, i, add), add));
+                        out.picked = Some((select(pk.selected_parts, i, add), add));
                         if !add {
                             set_open(&ctx, pk, false);
+                            closed_by_click = true;
                         }
                     }
                 }
@@ -200,6 +230,9 @@ pub(super) fn show(ui: &mut egui::Ui, pk: &Picker<'_>, rect: Rect, card: Rect, t
         ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !rect.contains(p)));
     if outside {
         set_open(&ctx, pk, false);
+    } else if !closed_by_click {
+        let hi_valid = hi.filter(|&h| h < n);
+        out.hovered = if kbd_active { hi_valid.or(focused_row).or(hovered_row) } else { hovered_row.or(focused_row) };
     }
     out
 }

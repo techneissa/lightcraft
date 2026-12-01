@@ -1755,6 +1755,7 @@ fn ui_commands_12(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
             Some(prev) => crate::control::export_active(app, &lightcraft_engine::export::ExportOptions::known_keys_only(&prev)),
             None => Err("nothing exported yet — use Export…".into()),
         },
+        "selectPeople.preview" => select_people_preview_command(app, p),
         _ => return None,
     };
     Some(r)
@@ -2534,4 +2535,40 @@ fn show_right_panel(app: &mut LightcraftApp, to_detail: bool) {
         app.ui.view = ViewMode::Detail;
     }
     remove_brush(app);
+}
+
+/// The `selectPeople.preview` UI command: show or clear a live overlay preview of a person part
+/// from the photo's saved people parse without creating a mask, adding undo steps, or running a model.
+fn select_people_preview_command(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
+    use lightcraft_engine::select_people::Pick;
+    if p.get("clear").and_then(Value::as_bool) == Some(true) || p.get("part").is_none_or(Value::is_null) {
+        app.ui.people_part_preview = None;
+        return Ok(json!({"preview": Value::Null}));
+    }
+    let part_id = p.get("part").and_then(Value::as_str).ok_or("selectPeople.preview: `part` must be a part id string")?;
+    let part = Pick::from_id(part_id).ok_or_else(|| {
+        let ids: Vec<&str> = Pick::ALL.iter().map(|pk| pk.id()).collect();
+        format!("selectPeople.preview: unknown part `{part_id}` ({})", ids.join("|"))
+    })?;
+    let person_val = p.get("person").or_else(|| p.get("face"));
+    let person = match person_val {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s == "all" => None,
+        Some(v) => {
+            let k = v.as_u64().and_then(|k| usize::try_from(k).ok()).ok_or("selectPeople.preview: `person` must be an index or \"all\"")?;
+            Some(k)
+        }
+    };
+    let photo = app.session.active().ok_or("selectPeople.preview: no active photo")?;
+    // Read-only lookup of the saved parse: never start a model run per hover/preview.
+    let ready = app.session.people_of(photo).ready.is_some();
+    app.ui.people_part_preview = Some(crate::state::PeoplePartPreview { photo, person, part });
+    Ok(json!({
+        "preview": {
+            "photo": photo.0,
+            "person": person.map_or(json!("all"), |k| json!(k)),
+            "part": part.id(),
+        },
+        "ready": ready,
+    }))
 }

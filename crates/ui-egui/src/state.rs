@@ -22,6 +22,15 @@ pub use view::{
     ToolOverlay, ViewMode, Zoom,
 };
 
+/// Live hover/keyboard preview of a person part from the saved people parse (not a mask, no undo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PeoplePartPreview {
+    pub photo: lightcraft_engine::catalog::PhotoId,
+    /// `None` means everyone ("all"), `Some(k)` means person index `k` in the photo's parse.
+    pub person: Option<usize>,
+    pub part: lightcraft_engine::select_people::Pick,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct UiState {
@@ -143,6 +152,14 @@ pub struct UiState {
     pub mask_hover: Option<(lightcraft_engine::catalog::PhotoId, u32)>,
     #[serde(skip)]
     pub mask_hover_prev: Option<(lightcraft_engine::catalog::PhotoId, u32)>,
+    /// Live preview of a person part in the Masking overlay, set and cleared by `selectPeople.preview`.
+    #[serde(skip)]
+    pub people_part_preview: Option<PeoplePartPreview>,
+    /// The person-part row hovered or keyboard-focused in a parts menu this frame and the last.
+    #[serde(skip)]
+    pub part_hover: Option<PeoplePartPreview>,
+    #[serde(skip)]
+    pub part_hover_prev: Option<PeoplePartPreview>,
     pub mask_overlay_mode: String,
     pub mask_overlay_color: [u8; 3],
     pub mask_overlay_opacity: f32,
@@ -699,6 +716,9 @@ impl Default for UiState {
             mask_overlay: true,
             mask_hover: None,
             mask_hover_prev: None,
+            people_part_preview: None,
+            part_hover: None,
+            part_hover_prev: None,
             mask_overlay_mode: "color".into(),
             mask_overlay_color: [230, 30, 40],
             mask_overlay_opacity: 50.0,
