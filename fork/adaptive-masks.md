@@ -13,6 +13,12 @@ List: Presets, Paste, Sync and Auto Sync carry what an AI mask selects (Subject,
   classical way without SAM 3), an Object from its clicks at the same places, a Describe part from its words, a
   Select People part from the photo's people (its face by name, else by place; everyone's parts are everyone's).
   Brush, gradient and range parts come as they were, and combine (add, subtract, intersect) with the found parts.
+- **Brush and gradient parts follow their AI part** (issue #355). A mask's brush, linear and radial parts are moved
+  from the box its first AI part selected on the first photo to the box it selects on the new one (the same place in
+  the box, scaled with it), so a brush that added hair lands on the new person's head. The first photo's box is kept
+  with the mask (`Mask::ai_box`, absent once placed) while the part waits; a preset keeps it too. A mask whose parts
+  can't follow (where the AI part was isn't known, or nothing was found on the new photo) keeps them where they were,
+  and the paste, sync or preset says so in one line (the command's `maskNote`, a toast in the app).
 - **The edit lands at once.** In the app the photos' other settings change at once; the AI parts are found in the
   background, one photo at a time, with one row in the ring ("Finding AI masks", ✕ stops it). Until a part is found,
   its mask shows nothing (neither the part nor its inverse), never the first photo's selection. The models' caches
@@ -48,7 +54,7 @@ Mac only, like every fork feature.
 
 ## Own files
 
-`crates/develop/src/adaptive.rs`, `crates/develop/src/adaptive/tests.rs`, `crates/engine/src/adaptive.rs`,
+`crates/develop/src/adaptive.rs`, `crates/develop/src/adaptive/place.rs`, `crates/develop/src/adaptive/tests.rs`, `crates/engine/src/adaptive.rs`,
 `crates/engine/src/adaptive/tests.rs`, `crates/engine/src/segment/adaptive_jobs.rs`, `crates/engine/src/cmd/adaptive.rs`,
 `fork/adaptive-masks.md`, `fork/tests.d/adaptive-masks.txt`
 
@@ -60,8 +66,11 @@ Mac only, like every fork feature.
   and `crates/gpu/src/render.rs`, `masks.rs`, `decontam.rs`, `dirty.rs`: the masks a render draws are
   `Mask::renders()` (visible, with parts, none waiting) instead of `visible && !components.is_empty()`. CPU and GPU
   must change together.
+- `crates/develop/src/settings.rs`: `Mask::ai_box` (issue #355). `crates/develop/src/presets.rs` (`add_masks`): keeps
+  the box (`place::keep_box`). `crates/engine/src/cmd/develop.rs` (`preset.apply`): counts masks whose parts can't follow.
+  `crates/ui-egui/src/app.rs` (`mask_notes`): the toast.
 - `crates/engine/src/lib.rs`: `pub mod adaptive`, field `Session::adaptive`; `run_command` calls `adaptive_after` at
-  depth 0 (the photos the command changed, and the photo it opened); `auto_sync_ops` calls `adapted`.
+  depth 0 (the photos the command changed, and the photo it opened), then `adaptive_note` (its `maskNote`); `auto_sync_ops` calls `adapted`.
 - `crates/engine/src/cmd/develop.rs` (`pasted`): `adapted` for Paste, Paste from Previous and Sync.
 - `crates/engine/src/segment.rs`: `mod adaptive_jobs`; `segment_poll` calls `adaptive_poll`.
 - `crates/engine/src/activity.rs`: `Activity::start_background_batch`. `crates/engine/src/library.rs`: opening a library

@@ -473,6 +473,8 @@ fn add_masks(out: &mut DevelopSettings, masks: &[Value], amount: f64) {
         {
             continue;
         }
+        // (where its AI part was, for its brush and gradient parts to follow it: issue #355)
+        crate::adaptive::place::keep_box(&mut m);
         for c in &mut m.components {
             if c.shape.is_detected() {
                 c.shape.set_waiting();

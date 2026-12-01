@@ -28,6 +28,10 @@ use crate::activity::{Cancel, TaskGuard};
 use crate::segment::adaptive_jobs::{Ask, Replies};
 use crate::select_people::Parsed;
 
+/// The line a paste, a sync or a preset ends with when some masks' brush and gradient parts couldn't follow their AI
+/// part (issue #355).
+pub const UNPLACED: &str = "Some brush and gradient parts couldn't follow their AI mask and kept their place in the frame";
+
 /// Stands in for the models in tests: what an AI part other than Select People selects on a photo (`Ok(None)`:
 /// nothing found). Background is turned around afterwards, as the model's subject is.
 pub type Finder = Arc<dyn Fn(PhotoId, &MaskShape) -> Result<Option<SegMask>, String> + Send + Sync>;
@@ -99,6 +103,11 @@ pub struct Adaptive {
     failed: u64,
     replies: Replies,
     finder: Option<Finder>,
+    /// Masks whose brush and gradient parts couldn't follow their AI part since the last command reported them
+    /// (issue #355).
+    unplaced: usize,
+    /// What the app hasn't shown yet ([`Session::take_mask_notes`]).
+    notes: Vec<String>,
 }
 
 impl Adaptive {
@@ -208,6 +217,8 @@ struct Filled {
     failed: Vec<String>,
     /// A part waits for something other than what was found (its recipe changed, or the photo was turned).
     rejected: bool,
+    /// Masks whose brush and gradient parts couldn't follow their AI part: nothing was found for it.
+    unplaced: usize,
 }
 
 /// Every photo an op changes.
@@ -226,9 +237,35 @@ fn photos_of(ops: &[Op]) -> Vec<PhotoId> {
 impl Session {
     /// `synced`, the settings photo `x` gets from another photo's (`before`: its own until now; Paste, Sync, Auto
     /// Sync): each AI part keeps `x`'s own selection when `x` had the same part found, else waits to be found on `x`.
-    pub(crate) fn adapted(&self, before: &DevelopSettings, mut synced: DevelopSettings) -> DevelopSettings {
-        lightcraft_develop::adaptive::adapt(Some(before), &mut synced);
+    /// A mask's brush and gradient parts follow its AI part (issue #355): moved now when `x` keeps its own part, else
+    /// once the part is found; those that can't are counted for the command's note ([`Session::adaptive_note`]).
+    pub(crate) fn adapted(&mut self, before: &DevelopSettings, mut synced: DevelopSettings) -> DevelopSettings {
+        let a = lightcraft_develop::adaptive::adapt(Some(before), &mut synced);
+        self.adaptive.unplaced += a.unplaced;
         synced
+    }
+
+    /// Count `n` masks whose brush and gradient parts couldn't follow their AI part (issue #355).
+    pub(crate) fn adaptive_unplaced(&mut self, n: usize) {
+        self.adaptive.unplaced += n;
+    }
+
+    /// After a command: the line that says some masks' brush and gradient parts stayed where they were (issue #355),
+    /// also queued for the app to show ([`Session::take_mask_notes`]); `None` when all could follow their AI part.
+    pub(crate) fn adaptive_note(&mut self) -> Option<String> {
+        if std::mem::take(&mut self.adaptive.unplaced) == 0 {
+            return None;
+        }
+        let note = UNPLACED.to_string();
+        if !self.adaptive.notes.contains(&note) {
+            self.adaptive.notes.push(note.clone());
+        }
+        Some(note)
+    }
+
+    /// Lines about pasted masks the app hasn't shown yet (issue #355), each once.
+    pub fn take_mask_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.adaptive.notes)
     }
 
     /// After a command: find the waiting AI parts of the photos its `ops` changed, and of the photo it opened.
@@ -302,6 +339,7 @@ impl Session {
             found.push((w, f));
         }
         let filled = self.adaptive_fill(id, d.orientation, found);
+        self.adaptive.unplaced += filled.unplaced;
         if let Some(why) = filled.failed.first() {
             log::info!("AI masks found again: {why}");
         }
@@ -336,6 +374,7 @@ impl Session {
             return out;
         }
         let mut d = (*now).clone();
+        let mut masks = Vec::new();
         for (w, f) in found {
             let Some(c) = d.masks.iter_mut().find(|m| m.id == w.mask).and_then(|m| m.components.get_mut(w.component)) else { continue };
             if !c.shape.is_waiting() {
@@ -363,6 +402,13 @@ impl Session {
                 None => c.shape.set_found(f.seg, f.detail),
             }
             out.changed = true;
+            masks.push(w.mask);
+        }
+        // their brush and gradient parts follow the AI parts found (issue #355)
+        for m in d.masks.iter_mut().filter(|m| masks.contains(&m.id)) {
+            if lightcraft_develop::adaptive::place::follow_found(m) {
+                out.unplaced += 1;
+            }
         }
         if out.changed
             && let Err(e) = self.apply_system(Op::SetDevelop { id, settings: Arc::new(d), label: "AI Masks".into(), edited })
@@ -436,9 +482,11 @@ impl Session {
         let mut filled = Filled::default();
         let _ = self.execute_fn("adaptive.fill", |s| {
             filled = s.adaptive_fill(id, orientation, found);
+            // (said when this command ends)
+            s.adaptive.unplaced += filled.unplaced;
             Ok(serde_json::Value::Null)
         });
-        let Filled { changed, failed, rejected } = filled;
+        let Filled { changed, failed, rejected, .. } = filled;
         // its parts changed or it was turned meanwhile, and some still wait: found again as they are now
         if (again || rejected) && self.develop_of(id).is_some_and(|d| d.masks.iter().any(lightcraft_develop::Mask::is_waiting)) {
             if !self.adaptive.queue.contains(&id) {

@@ -504,6 +504,15 @@ impl LightcraftApp {
     pub(crate) fn tick_preview_builds(&mut self, ctx: &egui::Context) {
         self.session.start_waiting();
         self.preview_build_status(ctx);
+        self.mask_notes(ctx);
+    }
+
+    /// Say when pasted masks' brush and gradient parts couldn't follow their AI mask (issue #355): after the paste, or
+    /// once the AI mask was looked for on the photo in the background.
+    fn mask_notes(&mut self, ctx: &egui::Context) {
+        if let Some(note) = self.session.take_mask_notes().pop() {
+            self.toast(ctx, crate::i18n::tr(&note));
+        }
     }
 
     /// Announce the end of a Build Previews run, and of those a build waiting in line replaced before it was announced

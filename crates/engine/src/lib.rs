@@ -868,7 +868,7 @@ impl Session {
         let had_masks = self.active().and_then(|p| self.develop_of(p)).is_some_and(|d| !d.masks.is_empty());
         self.depth += 1;
         // last-resort guard: a panic in a command is that command's error, not a crash
-        let r = guard::catch(&format!("`{id}`"), || f(self)).unwrap_or_else(|e| Err(EngineError::Other(e)));
+        let mut r = guard::catch(&format!("`{id}`"), || f(self)).unwrap_or_else(|e| Err(EngineError::Other(e)));
         self.depth -= 1;
         if self.depth == 0 {
             self.reconcile_segmenter();
@@ -883,6 +883,12 @@ impl Session {
             // (fork, `fork/adaptive-masks.md`)
             let opened = self.active().filter(|_| self.active() != was_active);
             self.adaptive_after(log_start, opened);
+            // pasted masks whose brush and gradient parts couldn't follow their AI part: the command says so (issue #355)
+            if let Some(note) = self.adaptive_note()
+                && let Ok(serde_json::Value::Object(o)) = &mut r
+            {
+                o.insert("maskNote".into(), serde_json::Value::String(note));
+            }
         }
         if self.depth == 0 && was_active.is_some() && self.active() != was_active {
             self.previous_active = was_active;
@@ -1179,7 +1185,15 @@ impl Session {
             }
             op => Op::Batch { ops: std::iter::once(op).chain(std::mem::take(&mut e.retry_inverse)).collect() },
         };
-        Some(UndoEntry { label: e.label.clone(), op, folder: None, retry_inverse: Vec::new(), retry_sidecars: Vec::new(), answered_offer: None, book: None })
+        Some(UndoEntry {
+            label: e.label.clone(),
+            op,
+            folder: None,
+            retry_inverse: Vec::new(),
+            retry_sidecars: Vec::new(),
+            answered_offer: None,
+            book: None,
+        })
     }
 
     pub fn redo_step(&mut self) -> Result<String> {

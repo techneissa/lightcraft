@@ -59,17 +59,17 @@ fn a_photo_keeps_its_own_selection_of_the_same_part() {
     let mut incoming = with_subject();
     let MaskShape::Subject { seg, .. } = &mut incoming.masks[0].components[0].shape else { panic!() };
     *seg = Some(SegMask::from_logits(2, &[-3.0; 4]));
-    assert_eq!(adapt(Some(&own), &mut incoming), 0);
+    assert_eq!(adapt(Some(&own), &mut incoming).waiting, 0);
     assert_eq!(incoming.masks[0].components[0].shape, own.masks[0].components[0].shape);
     // another photo, or this one turned, finds its own
-    assert_eq!(adapt(None, &mut incoming.clone()), 1);
+    assert_eq!(adapt(None, &mut incoming.clone()).waiting, 1);
     let mut turned = with_subject();
     turned.orientation = lightcraft_geom::Orientation::Rotate90;
-    assert_eq!(adapt(Some(&own), &mut turned), 1);
+    assert_eq!(adapt(Some(&own), &mut turned).waiting, 1);
     // a different description is a different part
     let mut other = with_subject();
     other.masks[0].components[0].shape = MaskShape::Prompt { text: "dog".into(), seg: Some(found()), detail: vec![], edge: 0.0, region: None };
-    assert_eq!(adapt(Some(&own), &mut other), 1);
+    assert_eq!(adapt(Some(&own), &mut other).waiting, 1);
 }
 
 /// A waiting part reads back as one, and a build that doesn't know the mark sees a selection of nothing.
@@ -81,4 +81,17 @@ fn a_waiting_part_survives_a_save_and_selects_nothing() {
     assert!(back.masks[0].is_waiting());
     let logits = SegMask::waiting().logits().unwrap();
     assert!(logits.iter().all(|l| *l < -15.0));
+}
+
+/// Issue #355: a mask whose AI part isn't known on the first photo (a rough part, nothing found) can't move its brush:
+/// it stays where it was, and the paste counts it; a preset keeps where its AI part was.
+#[test]
+fn a_brush_without_a_known_ai_box_stays_and_is_counted() {
+    let mut rough = with_subject();
+    rough.masks[0].components[0].shape.set_found(None, vec![]);
+    let before = rough.masks[0].components[1].clone();
+    assert_eq!(adapt(None, &mut rough).unplaced, 1);
+    assert_eq!(rough.masks[0].components[1], before);
+    let p = Preset::from_settings("p", "P", "G", &with_subject(), &[SettingsGroup::Masks]);
+    assert!(p.apply(&DevelopSettings::default(), 1.0).masks[0].ai_box.is_some(), "the preset keeps where its subject was");
 }

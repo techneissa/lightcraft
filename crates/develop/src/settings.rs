@@ -1406,6 +1406,12 @@ pub struct Mask {
     /// made (`lightcraft_engine::cmd::mask_invert`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub before_invert: Vec<(MaskOp, bool)>,
+    /// Fork (issue #355, `lightcraft_develop::adaptive::place`): the box `[x0, y0, x1, y1]` (normalized, in the
+    /// mask's coordinates) its first AI part selected on the photo the mask came from, kept while that part waits on
+    /// another photo (Paste, Sync, a preset), so its brush and gradient parts can be moved to the same part there.
+    /// `None` on a mask whose AI parts are found, and on every mask from before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_box: Option<[f64; 4]>,
 }
 
 /// Smallest side of a Describe region, normalized: a smaller box (a slip of the mouse, a hostile document) is no area
@@ -1449,6 +1455,7 @@ impl Default for Mask {
             decontaminate: 0.0,
             on_photo: true,
             before_invert: Vec::new(),
+            ai_box: None,
         }
     }
 }
