@@ -9,7 +9,7 @@
 //! update it with the current settings, rename, export or delete it; a built-in to export it.
 //! Every action goes through a `slideshow.templates.*` command.
 
-use egui::{RichText, Sense, Stroke, vec2};
+use egui::{Rect, RichText, Sense, Stroke, vec2};
 use lightcraft_engine::slide_template::{PREVIOUS, SlideLook, Template};
 use serde_json::json;
 
@@ -94,26 +94,6 @@ fn apply(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, name: &str) {
 fn template_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, tpl: &Template, current: bool, hovered: &mut Option<String>) {
     let ctx = ui.ctx().clone();
     let name = shown_name(tpl);
-    if let Some(Pending::Rename(id, mut text)) = pending(&ctx).filter(|p| matches!(p, Pending::Rename(id, _) if *id == tpl.id)) {
-        let r = TextField::singleline("field:slideshowTemplateRename", &mut text)
-            .width(ui.available_width().clamp(80.0, 260.0))
-            .select_on_focus(true)
-            .show(ui);
-        if !r.editing && r.ending.is_none() {
-            r.response.request_focus();
-        }
-        if r.committed() {
-            set_pending(&ctx, None);
-            if text.trim() != tpl.name {
-                act(app, &ctx, "slideshow.templates.rename", json!({"id": id, "name": text}), |_| String::new());
-            }
-        } else if r.cancelled() {
-            set_pending(&ctx, None);
-        } else {
-            set_pending(&ctx, Some(Pending::Rename(id, text)));
-        }
-        return;
-    }
     if pending(&ctx) == Some(Pending::Delete(tpl.id.clone())) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(crate::i18n::tr_format!("Delete “{name}”?", name = name)).color(t.caution));
@@ -141,7 +121,19 @@ fn template_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, tpl: &Te
         p.rect_stroke(rect.shrink(0.5), 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
     }
     let colour = if current { t.text } else { t.text_label };
-    p.text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &name, t.font(12.0), colour);
+    // while renamed, the name is a field in the label's own place (Return or a click away saves, Esc cancels)
+    if let Some(Pending::Rename(id, mut text)) = pending(&ctx).filter(|p| matches!(p, Pending::Rename(id, _) if *id == tpl.id)) {
+        let label = Rect::from_min_size(rect.left_center() + vec2(8.0, -7.0), vec2((rect.width() - 16.0).max(40.0), 14.0));
+        let verdict = crate::inline_rename::verdict(&text, std::iter::empty());
+        let unchanged = text.trim() == tpl.name;
+        let done = crate::inline_rename::edit_label(ui, "field:slideshowTemplateRename", &mut text, label, t.font(12.0), &verdict, unchanged);
+        let mut keep = None;
+        let params = json!({"id": id});
+        crate::inline_rename::finish_with(app, &ctx, done, "slideshow.templates.rename", params, "name", text, |_, still| keep = still);
+        set_pending(&ctx, keep.map(|text| Pending::Rename(id, text)));
+    } else {
+        ui.painter().text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &name, t.font(12.0), colour);
+    }
     if resp.clicked() {
         apply(app, &ctx, &tpl.id, &name);
     }

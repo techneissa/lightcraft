@@ -1,4 +1,4 @@
-//! Renaming a row of a list in place: albums and folders of albums, keywords, presets, versions.
+//! Renaming a row of a list in place: albums and folders of albums, keywords, presets, versions, books.
 //!
 //! One behaviour for all of them: double-click the row or choose Rename… and the name turns into a
 //! [`TextField`]; Return or a click away saves, Esc cancels. A name that is empty or already
@@ -27,6 +27,8 @@ pub(crate) enum Kind {
     Preset(String),
     /// A version of the active photo, by index.
     Version(usize),
+    /// A photo book, by id.
+    Book(u32),
 }
 
 impl Kind {
@@ -37,6 +39,7 @@ impl Kind {
             Kind::Keyword(path) => format!("keyword:{path}"),
             Kind::Preset(id) => format!("preset:{id}"),
             Kind::Version(i) => format!("version:{i}"),
+            Kind::Book(id) => format!("book:{id}"),
         }
     }
 
@@ -45,6 +48,7 @@ impl Kind {
         match self {
             Kind::Album(id) => row == format!("album:{id}") || row == format!("folder:{id}"),
             Kind::Keyword(path) => row.strip_prefix("keyword:") == Some(path.as_str()),
+            Kind::Book(id) => row == format!("book:{id}"),
             _ => false,
         }
     }
@@ -74,6 +78,7 @@ fn current_name(app: &LightcraftApp, kind: &Kind) -> Option<String> {
         Kind::Version(i) => {
             app.session.active().and_then(|id| app.session.catalog.photo(id)).and_then(|p| p.versions.get(*i)).map(|v| v.name.clone())
         }
+        Kind::Book(id) => app.session.books.find(Some(*id)).ok().map(|b| b.name.clone()),
     }
 }
 
@@ -102,6 +107,7 @@ pub(crate) fn check(app: &LightcraftApp, kind: &Kind, text: &str) -> Result<Stri
             .and_then(|id| cat.photo(id))
             .map(|p| p.versions.iter().enumerate().filter(|(k, _)| k != i).map(|(_, v)| v.name.clone()).collect())
             .unwrap_or_default(),
+        Kind::Book(id) => app.session.books.books.iter().filter(|b| b.id != *id).map(|b| b.name.clone()).collect(),
     };
     verdict(text, others.iter().map(String::as_str))
 }
@@ -132,6 +138,43 @@ struct Memo {
 /// typed, `verdict` what [`check`] (or the caller's own rule) says of it, `unchanged` that it is
 /// the name the item has now. The caller carries out `Save`.
 pub(crate) fn edit(ui: &mut egui::Ui, widget: &str, text: &mut String, rect: egui::Rect, verdict: &Result<String, String>, unchanged: bool) -> Done {
+    edit_styled(ui, widget, text, rect, verdict, unchanged, None)
+}
+
+/// The sideways room the field's box takes left of its text, so the text stays where the label's was.
+const LABEL_PAD: f32 = 4.0;
+
+/// The inline field of a row whose name label is at `label` (the rect the label's text took, as wide as
+/// the room it may have): the row keeps every other part (chevron, badge, icon, buttons) and its height,
+/// and the field takes the label's place in the label's `font`, centred on the label's line, its text
+/// starting where the label's did. The caller draws the rest of the row as it always does.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn edit_label(
+    ui: &mut egui::Ui,
+    widget: &str,
+    text: &mut String,
+    label: egui::Rect,
+    font: egui::FontId,
+    verdict: &Result<String, String>,
+    unchanged: bool,
+) -> Done {
+    let height = ui.ctx().fonts_mut(|f| f.row_height(&font)) + 2.0;
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(label.left() - LABEL_PAD, label.center().y - height / 2.0),
+        egui::vec2(label.width() + LABEL_PAD, height),
+    );
+    edit_styled(ui, widget, text, rect, verdict, unchanged, Some(font))
+}
+
+fn edit_styled(
+    ui: &mut egui::Ui,
+    widget: &str,
+    text: &mut String,
+    rect: egui::Rect,
+    verdict: &Result<String, String>,
+    unchanged: bool,
+    font: Option<egui::FontId>,
+) -> Done {
     let memo_id = egui::Id::unique(("inline-rename", widget));
     let mut memo: Memo = ui.data(|d| d.get_temp(memo_id)).unwrap_or_default();
     let first = memo.frames == 0;
@@ -140,7 +183,15 @@ pub(crate) fn edit(ui: &mut egui::Ui, widget: &str, text: &mut String, rect: egu
     }
     let shown = ui
         .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            TextField::singleline(widget, text).width(rect.width()).select_on_focus(true).begin_edit(first).show(ui)
+            let field = TextField::singleline(widget, text).width(rect.width()).select_on_focus(true).begin_edit(first);
+            match font {
+                Some(font) => {
+                    // a field the height of its line, in the label's font: the row does not grow
+                    ui.spacing_mut().interact_size.y = 0.0;
+                    field.font(font).margin(egui::Margin::symmetric(LABEL_PAD as i8, 1)).show(ui)
+                }
+                None => field.show(ui),
+            }
         })
         .inner;
     memo.frames = memo.frames.saturating_add(1);
@@ -221,11 +272,25 @@ pub(crate) fn finish_with(
 /// Draw the field of the rename of `kind` inside `rect`, and act on how the edit ends. Nothing is
 /// drawn when `kind` is not the one being renamed.
 pub(crate) fn field(app: &mut LightcraftApp, ui: &mut egui::Ui, kind: &Kind, rect: egui::Rect) {
+    field_in(app, ui, kind, rect, None);
+}
+
+/// [`field`] in the place of a row's name label (`label`, as wide as the room the name has, drawn in
+/// `font`): the rest of the row is drawn as always (see [`edit_label`]).
+pub(crate) fn field_label(app: &mut LightcraftApp, ui: &mut egui::Ui, kind: &Kind, label: egui::Rect, font: egui::FontId) {
+    field_in(app, ui, kind, label, Some(font));
+}
+
+fn field_in(app: &mut LightcraftApp, ui: &mut egui::Ui, kind: &Kind, rect: egui::Rect, font: Option<egui::FontId>) {
     let Some(mut state) = app.ui.rename_row.take().filter(|r| &r.kind == kind) else { return };
     let widget = format!("field:rename:{}", kind.widget());
     let verdict = check(app, kind, &state.text);
     let unchanged = current_name(app, kind).is_some_and(|now| now == state.text.trim());
-    match edit(ui, &widget, &mut state.text, rect, &verdict, unchanged) {
+    let done = match font {
+        Some(font) => edit_label(ui, &widget, &mut state.text, rect, font, &verdict, unchanged),
+        None => edit(ui, &widget, &mut state.text, rect, &verdict, unchanged),
+    };
+    match done {
         Done::Editing => app.ui.rename_row = Some(state),
         Done::Cancelled => {}
         Done::Save(name) => finish(app, ui.ctx(), kind, name),
@@ -267,6 +332,7 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, kind: &Kind, name: Strin
         }
         Kind::Preset(id) => app.run("preset.rename", json!({"id": id, "name": name})),
         Kind::Version(i) => app.run("version.rename", json!({"index": i, "name": name})),
+        Kind::Book(id) => app.run("book.rename", json!({"book": id, "name": name})),
     };
     if let Err(e) = result {
         app.toast(ctx, e);

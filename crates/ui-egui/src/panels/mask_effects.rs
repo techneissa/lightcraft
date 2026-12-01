@@ -551,23 +551,6 @@ pub fn manage_body(
                     if star.clicked() {
                         toggle_star = Some((e.name.clone(), !e.favorite));
                     }
-                    if let Some((old, mut text)) = rename.clone().filter(|(old, _)| *old == e.name) {
-                        // inline rename, as in every list: a name that is empty or another preset's is refused with the reason
-                        use crate::inline_rename::Done;
-                        let (rect, _) = ui.allocate_exact_size(vec2(240.0, 24.0), Sense::hover());
-                        let verdict = crate::inline_rename::verdict(&text, effects.iter().filter(|o| o.name != old).map(|o| o.name.as_str()));
-                        let unchanged = text.trim() == old;
-                        match crate::inline_rename::edit(ui, "field:effectRename", &mut text, rect, &verdict, unchanged) {
-                            Done::Editing => *rename = Some((old, text)),
-                            Done::Cancelled => *rename = None,
-                            Done::Save(to) => commit_rename = Some((old, to)),
-                            Done::Refused(why) => {
-                                *rename = None;
-                                refused = Some(why);
-                            }
-                        }
-                        return;
-                    }
                     let (rect, r) = ui.allocate_exact_size(vec2(240.0, 22.0), Sense::click());
                     if ui.is_rect_visible(rect) {
                         register(ui, format!("effectRow:{}", e.name), rect);
@@ -579,9 +562,29 @@ pub fn manage_body(
                     }
                     let g = crate::widgets::one_line(ui.painter(), &display_name(&e.name), t.font(12.5), t.text, rect.width() - 8.0);
                     let elided = g.elided;
-                    ui.painter().galley(rect.left_center() + vec2(4.0, -g.size().y / 2.0), g, t.text);
-                    let r = if elided { r.on_hover_text(display_name(&e.name)) } else { r };
-                    if r.clicked() {
+                    // while renamed, the name is a field in the label's own place (inline, as in every list: a name that is
+                    // empty or another preset's is refused with the reason); the rest of the row stays
+                    let renaming = rename.clone().filter(|(old, _)| *old == e.name);
+                    if let Some((old, mut text)) = renaming.clone() {
+                        use crate::inline_rename::Done;
+                        let label =
+                            egui::Rect::from_min_size(rect.left_center() + vec2(4.0, -g.size().y / 2.0), vec2(rect.width() - 8.0, g.size().y));
+                        let verdict = crate::inline_rename::verdict(&text, effects.iter().filter(|o| o.name != old).map(|o| o.name.as_str()));
+                        let unchanged = text.trim() == old;
+                        match crate::inline_rename::edit_label(ui, "field:effectRename", &mut text, label, t.font(12.5), &verdict, unchanged) {
+                            Done::Editing => *rename = Some((old, text)),
+                            Done::Cancelled => *rename = None,
+                            Done::Save(to) => commit_rename = Some((old, to)),
+                            Done::Refused(why) => {
+                                *rename = None;
+                                refused = Some(why);
+                            }
+                        }
+                    } else {
+                        ui.painter().galley(rect.left_center() + vec2(4.0, -g.size().y / 2.0), g, t.text);
+                    }
+                    let r = if elided && renaming.is_none() { r.on_hover_text(display_name(&e.name)) } else { r };
+                    if r.clicked() && renaming.is_none() {
                         let add = ui.input(|i| i.modifiers.command || i.modifiers.shift);
                         if add {
                             if sel {
@@ -593,7 +596,7 @@ pub fn manage_body(
                             *selected = vec![e.name.clone()];
                         }
                     }
-                    if r.double_clicked() {
+                    if r.double_clicked() && renaming.is_none() {
                         *rename = Some((e.name.clone(), e.name.clone()));
                     }
                     let mut info = summary(e);

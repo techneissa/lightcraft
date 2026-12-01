@@ -133,21 +133,6 @@ fn row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &[Mask
     let t = Tokens::get(ui.ctx());
     let sel = app.session.active_mask == Some(m.id);
     let rid = row_id(m.id);
-    if let Some((renaming, mut name)) = app.ui.renaming_mask.clone().filter(|(r, _)| *r == m.id) {
-        // inline rename, as in every list: Enter or leaving the field saves, Esc cancels, a name
-        // that is empty or another mask's is refused with the reason
-        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-        let rect = row.shrink2(vec2(2.0, 5.0));
-        register(ui, format!("maskRename:{renaming}"), rect);
-        let others = masks.iter().filter(|o| o.id != renaming).map(|o| o.name.as_str());
-        let verdict = crate::inline_rename::verdict(&name, others);
-        let unchanged = name.trim() == m.name;
-        let outcome = crate::inline_rename::edit(ui, &format!("field:maskRename:{renaming}"), &mut name, rect, &verdict, unchanged);
-        crate::inline_rename::finish_with(app, ui.ctx(), outcome, "mask.rename", json!({"id": renaming}), "name", name, |app, name| {
-            app.ui.renaming_mask = name.map(|n| (renaming, n));
-        });
-        return;
-    }
     // the whole name, wrapped, clear of the eye (and Invert on the picked row)
     let color = if m.visible { t.text } else { t.text_disabled };
     let font = if sel { t.semibold(13.0) } else { t.font(13.0) };
@@ -187,7 +172,20 @@ fn row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &[Mask
     thumbnail(app, ui, photo, m, pos2(r.left() + 8.0 + THUMB / 2.0, r.center().y));
     let at = pos2(r.left() + NAME_LEFT, r.center().y - name.size().y / 2.0);
     register(ui, format!("maskName:{}", m.id), Rect::from_min_size(at, name.size()));
-    ui.painter().galley(at, name, color);
+    // while renamed, the name is a field in the label's own place; the rest of the row stays
+    if let Some((renaming, mut typed)) = app.ui.renaming_mask.clone().filter(|(r, _)| *r == m.id) {
+        let others = masks.iter().filter(|o| o.id != renaming).map(|o| o.name.as_str());
+        let verdict = crate::inline_rename::verdict(&typed, others);
+        let unchanged = typed.trim() == m.name;
+        let label = Rect::from_min_size(at, vec2(room, name.size().y));
+        let font = if sel { t.semibold(13.0) } else { t.font(13.0) };
+        let outcome = crate::inline_rename::edit_label(ui, &format!("field:maskRename:{renaming}"), &mut typed, label, font, &verdict, unchanged);
+        crate::inline_rename::finish_with(app, ui.ctx(), outcome, "mask.rename", json!({"id": renaming}), "name", typed, |app, typed| {
+            app.ui.renaming_mask = typed.map(|n| (renaming, n));
+        });
+    } else {
+        ui.painter().galley(at, name, color);
+    }
     // show / hide on hover (and always while hidden)
     // (the pointer test, not `hovered`: over the eye, the row itself no longer counts as hovered)
     if ui.rect_contains_pointer(r) || !m.visible {

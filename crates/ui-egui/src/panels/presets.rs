@@ -233,8 +233,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     let kind = crate::inline_rename::Kind::Preset(pid.clone());
                     let renaming = !favorites && app.ui.rename_row.as_ref().is_some_and(|rr| rr.kind == kind);
                     if renaming {
-                        let field = Rect::from_min_max(pos2(text_x, r.top() + 2.0), pos2(r.right() - 30.0, r.bottom() - 2.0));
-                        crate::inline_rename::field(app, ui, &kind, field);
+                        let label = Rect::from_min_max(pos2(text_x, r.top()), pos2(r.right() - 30.0, r.bottom()));
+                        crate::inline_rename::field_label(app, ui, &kind, label, t.font(13.0));
                     } else {
                         let shown = ui.painter().text(pos2(text_x, r.center().y), Align2::LEFT_CENTER, &name, t.font(13.0), t.text_label);
                         // a portrait preset says whom it follows, or All Faces (fork, `fork/portrait-presets.md`)

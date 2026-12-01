@@ -17,7 +17,7 @@ use lightcraft_develop::{DevelopSettings, Mask, MaskOp};
 use serde_json::{Value, json};
 
 use super::mask_list::{arrows, row_id};
-use super::mask_parts::{click_part, paint_mode, part_mode, rename_row};
+use super::mask_parts::{click_part, paint_mode, part_mode, rename_field, renaming_part};
 use super::masking::{kind_label, menu_label};
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
@@ -217,9 +217,6 @@ fn list(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, d: &Arc<Deve
 
 fn mask_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &[Mask], index: usize) {
     let Some(m) = masks.get(index) else { return };
-    if rename_mask(app, ui, masks, m) {
-        return;
-    }
     let t = Tokens::get(ui.ctx());
     let sel = app.session.active_mask == Some(m.id);
     // the whole name, wrapped, clear of the eye (and Invert on the picked row)
@@ -227,7 +224,7 @@ fn mask_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &
     let font = if sel { t.semibold(12.5) } else { t.font(12.5) };
     let width = ui.available_width();
     let room = (width - NAME_LEFT - if sel { 52.0 } else { 28.0 }).max(24.0);
-    let name = ui.painter().layout(m.name.clone(), font, color, room);
+    let name = ui.painter().layout(m.name.clone(), font.clone(), color, room);
     let (r, _) = ui.allocate_exact_size(vec2(width, (name.size().y + 8.0).max(ROW)), Sense::hover());
     let rid = row_id(m.id);
     let resp = ui.interact(r, rid, Sense::click());
@@ -249,7 +246,13 @@ fn mask_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &
         crate::widgets::focus_ring(ui.painter(), r, &t);
     }
     mask_thumb(app, ui, photo, m, pos2(r.left() + 4.0 + THUMB.x / 2.0, r.center().y));
-    ui.painter().galley(pos2(r.left() + NAME_LEFT, r.center().y - name.size().y / 2.0), name, color);
+    // while renamed, the name is a field in the label's own place; the rest of the row stays
+    let name_at = pos2(r.left() + NAME_LEFT, r.center().y - name.size().y / 2.0);
+    if app.ui.renaming_mask.as_ref().is_some_and(|(id, _)| *id == m.id) {
+        rename_mask(app, ui, masks, m, Rect::from_min_size(name_at, vec2(room, name.size().y)), font);
+    } else {
+        ui.painter().galley(name_at, name, color);
+    }
     // show / hide on hover (and always while hidden)
     if ui.rect_contains_pointer(r) || !m.visible {
         let er = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(22.0, 22.0));
@@ -277,20 +280,16 @@ fn mask_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &
     crate::widgets::context_menu(&resp, |ui| super::mask_menus::mask_menu(app, ui, m.id, &m.name, m.visible, index, masks.len()));
 }
 
-/// The inline rename field in mask `m`'s row, while it is being renamed. Whether it showed.
-fn rename_mask(app: &mut LightcraftApp, ui: &mut egui::Ui, masks: &[Mask], m: &Mask) -> bool {
-    let Some((renaming, mut name)) = app.ui.renaming_mask.clone().filter(|(r, _)| *r == m.id) else { return false };
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
-    let rect = row.shrink2(vec2(2.0, 4.0));
-    register(ui, format!("maskRename:{renaming}"), rect);
+/// The inline rename field in mask `m`'s row, in the place of its name `label`, while it is being renamed.
+fn rename_mask(app: &mut LightcraftApp, ui: &mut egui::Ui, masks: &[Mask], m: &Mask, label: Rect, font: egui::FontId) {
+    let Some((renaming, mut name)) = app.ui.renaming_mask.clone().filter(|(r, _)| *r == m.id) else { return };
     let others = masks.iter().filter(|o| o.id != renaming).map(|o| o.name.as_str());
     let verdict = crate::inline_rename::verdict(&name, others);
     let unchanged = name.trim() == m.name;
-    let outcome = crate::inline_rename::edit(ui, &format!("field:maskRename:{renaming}"), &mut name, rect, &verdict, unchanged);
+    let outcome = crate::inline_rename::edit_label(ui, &format!("field:maskRename:{renaming}"), &mut name, label, font, &verdict, unchanged);
     crate::inline_rename::finish_with(app, ui.ctx(), outcome, "mask.rename", json!({"id": renaming}), "name", name, |app, name| {
         app.ui.renaming_mask = name.map(|n| (renaming, n));
     });
-    true
 }
 
 /// What the mask selects (white on black), fitted in its frame; its kind's icon until that picture is made.
@@ -336,13 +335,6 @@ fn parts(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     let top = ui.cursor().top();
     let mut last_mid = top;
     for (i, c) in m.components.iter().enumerate() {
-        if app.ui.renaming_component.as_ref().is_some_and(|(id, k, _)| *id == m.id && *k == i) {
-            ui.horizontal(|ui| {
-                ui.add_space(INDENT + BADGE);
-                rename_row(app, ui, m, i, c);
-            });
-            continue;
-        }
         let label = lightcraft_engine::cmd::mask_names::submask_name(m, i);
         let sel = selected == Some(i) || chosen.contains(&i);
         let width = ui.available_width();
@@ -369,7 +361,12 @@ fn parts(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
         let thumb = Rect::from_min_size(pos2(badge.right() + 4.0, r.center().y - PART_THUMB.y / 2.0), PART_THUMB);
         ui.painter().rect_filled(thumb, 2.0, t.inset);
         paint(ui.painter(), Rect::from_center_size(thumb.center(), vec2(11.0, 11.0)), kind_label(&c.shape).1, t.text_label);
-        ui.painter().galley(pos2(r.left() + name_left, r.center().y - name.size().y / 2.0), name, color);
+        let name_at = pos2(r.left() + name_left, r.center().y - name.size().y / 2.0);
+        if renaming_part(app, m, i) {
+            rename_field(app, ui, m, i, c, Rect::from_min_size(name_at, vec2((width - name_left - 4.0).max(24.0), name.size().y)), t.font(12.0));
+        } else {
+            ui.painter().galley(name_at, name, color);
+        }
         last_mid = r.center().y;
         if resp.clicked() {
             let mods = ui.input(|input| input.modifiers);

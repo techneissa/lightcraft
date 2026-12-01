@@ -95,8 +95,6 @@ pub struct BookUi {
     pub layout: usize,
     pub(crate) drag: Option<Drag>,
     pub(crate) pending: Option<Pending>,
-    /// The book being renamed in the side bar, and the text so far.
-    pub rename: Option<(u32, String)>,
     /// A question to answer before something is done.
     pub prompt: Option<Prompt>,
     /// Where a dragged photo may land in the spread, as drawn this frame.
