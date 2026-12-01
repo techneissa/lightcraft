@@ -21,11 +21,11 @@ fn mask_with(h: &Headless, part_id: &str) -> Mask {
         .unwrap_or_else(|| panic!("no mask of {part_id}"))
 }
 
-/// The app with an Entire Person mask made by the Person button (nobody has edited it).
+/// The app with an Entire Person mask made by the People tile (nobody has edited it).
 fn with_person_mask(tag_people: usize) -> (Headless, std::path::PathBuf) {
     let people = if tag_people == 1 { vec![person(0.1, Some("ann"))] } else { vec![person(0.1, Some("ann")), person(0.6, None)] };
     let (mut h, dir) = app(people);
-    click(&mut h, "button:maskMode-person", false);
+    click(&mut h, "maskNew:people", false);
     until(&mut h, "a Person mask", |h| !masks(h).is_empty());
     (h, dir)
 }

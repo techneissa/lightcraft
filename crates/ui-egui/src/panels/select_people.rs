@@ -1,10 +1,9 @@
 //! Fork feature (`fork/select-people.md`): Select People masks in the Masking panel.
 //!
-//! - Under Create New Mask, a choice of Person, Background and Custom. Person adds an Entire Person mask of
-//!   everyone, Background a mask of everything that is not a person; Custom shows the usual tiles (Object, Subject,
-//!   Brush…). The choice is not saved: the panel opens on Custom.
+//! - The People tile of Create New Mask adds an Entire Person mask of everyone and opens the picker; a line under
+//!   the tiles says what is going on. The open picker is not saved: another tile or another mask closes it.
 //! - The people picker (`panels/detail/people_picker.rs`) on the photo, at the image view's top-right corner,
-//!   while Person or Background is chosen or a Select People mask is selected: "All" and a round chip per person,
+//!   while the People tile has it open or a Select People mask is selected: "All" and a round chip per person,
 //!   then the parts (Entire Person, Entire Face, Facial Skin… Background). A plain click picks one part, ⌘-click
 //!   adds or removes one to the selected mask; a face chip picks whose. A plain click makes a mask of its own for
 //!   that part (or selects the one that has it), so each pick keeps its own edits; a mask nobody edited yet is
@@ -28,25 +27,36 @@ use crate::theme::Tokens;
 /// The id in `openFlyouts` that keeps the picker folded (absent: open, the default).
 pub(crate) const FOLDED: &str = "selectPeople.folded";
 
-/// Which way of making a mask the panel offers.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Mode {
-    Person,
-    Background,
-    #[default]
-    Custom,
+/// The People tile opened the picker: the mask that was selected then.
+#[derive(Clone, Copy)]
+struct Opened(Option<u32>);
+
+fn opened_id() -> egui::Id {
+    egui::Id::unique("selectPeople-opened")
 }
 
-fn mode_id() -> egui::Id {
-    egui::Id::unique("selectPeople-mode")
+/// Whether the picker the People tile opened is still open. Selecting another mask, one without a Select People part,
+/// closes it.
+fn is_open(app: &LightcraftApp, ctx: &egui::Context, photo: PhotoId) -> bool {
+    let Some(Opened(then)) = ctx.data(|d| d.get_temp::<Opened>(opened_id())) else { return false };
+    let now = app.session.active_mask;
+    if now.is_some() && now != then && active_part(app, photo).is_none() {
+        close(ctx);
+        return false;
+    }
+    true
 }
 
-pub(crate) fn mode(ctx: &egui::Context) -> Mode {
-    ctx.data(|d| d.get_temp::<Mode>(mode_id())).unwrap_or_default()
+/// Close the picker the People tile opened (another Create New Mask tile was clicked).
+pub(crate) fn close(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Opened>(opened_id()));
 }
 
-pub(crate) fn set_mode(ctx: &egui::Context, m: Mode) {
-    ctx.data_mut(|d| d.insert_temp(mode_id(), m));
+/// The People tile: open the picker and add an Entire Person mask of everyone (of the face picked last).
+pub(crate) fn open(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoId) {
+    ctx.data_mut(|d| d.insert_temp(opened_id(), Opened(app.session.active_mask)));
+    let face = ctx.data(|d| d.get_temp::<usize>(face_id(photo)));
+    add(app, ctx, photo, json!({"parts": ["entirePerson"], "face": face}));
 }
 
 /// A mask asked for before the photo's people were found: its `selectPeople.add` parameters, one per photo (made
@@ -80,30 +90,12 @@ fn add(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoId, params: Val
     ctx.data_mut(|d| d.insert_temp(pending_id(photo), Pending(params)));
 }
 
-/// The Person / Background / Custom row under Create New Mask. True when the usual tiles show (Custom).
-pub(crate) fn mode_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId) -> bool {
+/// The line under the Create New Mask tiles while the People tile has the picker open.
+pub(crate) fn status_line(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId) {
+    if !is_open(app, ui.ctx(), photo) {
+        return;
+    }
     let t = Tokens::get(ui.ctx());
-    let now = mode(ui.ctx());
-    if let Some(i) = segments(ui, now) {
-        let ctx = ui.ctx().clone();
-        match i {
-            0 => {
-                set_mode(&ctx, Mode::Person);
-                let face = ctx.data(|d| d.get_temp::<usize>(face_id(photo)));
-                add(app, &ctx, photo, json!({"parts": ["entirePerson"], "face": face}));
-            }
-            1 => {
-                set_mode(&ctx, Mode::Background);
-                add(app, &ctx, photo, json!({"parts": ["background"]}));
-            }
-            _ => set_mode(&ctx, Mode::Custom),
-        }
-    }
-    let now = mode(ui.ctx());
-    if now == Mode::Custom {
-        ui.add_space(6.0);
-        return true;
-    }
     ui.add_space(4.0);
     let st = app.session.people_of(photo);
     let line = match (&st.ready, &st.error) {
@@ -124,52 +116,6 @@ pub(crate) fn mode_row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoI
     {
         let _ = app.run("app.settings", json!({"tab": "faces"}));
     }
-    ui.add_space(4.0);
-    false
-}
-
-/// The three choices in a row sharing the width, each label at 11.5 pt or smaller so the longest fits its third
-/// of a narrow panel (each one `button:maskMode-<key>`). The one clicked, by index.
-fn segments(ui: &mut egui::Ui, now: Mode) -> Option<usize> {
-    const ITEMS: [(&str, &str, &str, Mode); 3] = [
-        ("Person", "person", "A mask of people or their parts", Mode::Person),
-        ("Background", "background", "A mask of everything that is not a person", Mode::Background),
-        ("Custom", "custom", "Object, Subject, Brush and the other masks", Mode::Custom),
-    ];
-    const GAP: f32 = 4.0;
-    let t = Tokens::get(ui.ctx());
-    // (rounded down: the row never reaches past the panel, which would widen what comes below it)
-    let seg_w = ((ui.available_width() - 2.0 * GAP) / 3.0).floor().max(24.0);
-    let widest = |size: f32| {
-        ITEMS.iter().map(|(l, ..)| ui.painter().layout_no_wrap(crate::i18n::tr(l).to_string(), t.semibold(size), t.text).size().x).fold(0.0, f32::max)
-    };
-    let size = [11.5, 11.0, 10.5, 10.0, 9.5, 9.0].into_iter().find(|s| widest(*s) + 8.0 <= seg_w).unwrap_or(9.0);
-    let mut clicked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-        for (i, (label, key, tip, mode)) in ITEMS.iter().enumerate() {
-            let label = crate::i18n::tr(label);
-            let (r, resp) = ui.allocate_exact_size(egui::vec2(seg_w, 24.0), egui::Sense::click());
-            crate::widgets::announce_selected(&resp, label.to_string(), now == *mode);
-            crate::widgets::register(ui, format!("button:maskMode-{key}"), r);
-            let resp = resp.on_hover_text(crate::i18n::tr(tip));
-            let fill = if now == *mode {
-                t.pressed
-            } else if resp.hovered() {
-                t.hover
-            } else {
-                t.button
-            };
-            let p = ui.painter();
-            p.rect(r, egui::CornerRadius::same(4), fill, egui::Stroke::new(1.0, t.button_border), egui::StrokeKind::Inside);
-            let g = crate::widgets::one_line(p, label, t.semibold(size), t.text, seg_w - 6.0);
-            p.galley(r.center() - g.size() / 2.0, g, t.text);
-            if resp.clicked() {
-                clicked = Some(i);
-            }
-        }
-    });
-    clicked
 }
 
 /// The selected mask's Select People part, if it has one: (the mask's id, its shape).
@@ -263,10 +209,10 @@ pub(crate) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, 
         }
     }
     let part = active_part(app, photo);
-    if part.is_none() && mode(&ctx) == Mode::Custom {
+    if !is_open(app, &ctx, photo) && part.is_none() {
         return;
     }
-    // (asked once per photo while the panel is open, not from every frame: a click on Person or Background asks again)
+    // (asked once per photo while the panel is open, not from every frame: a click on the People tile asks again)
     if ctx.data(|d| d.get_temp::<PhotoId>(asked_id())) != Some(photo) {
         ctx.data_mut(|d| d.insert_temp(asked_id(), photo));
         app.session.people_find(photo, false);

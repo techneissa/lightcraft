@@ -1,16 +1,16 @@
 # Select People: masks of people's parts
 
-List: Select People masks: Masking ▸ Person / Background / Custom and a picker on the photo (All or one face, then Entire Person, Entire Face, Facial / Body Skin, Hair, Eyebrows, Eyes (Whites), Iris, Lips, Teeth, Clothes and its kinds, Background; several with ⌘-click), each an ordinary mask drawn from the people parse (part of issue #79). Branch `feat/select-people`.
+List: Select People masks: Masking ▸ People and a picker on the photo (All or one face, then Entire Person, Entire Face, Facial / Body Skin, Hair, Eyebrows, Eyes (Whites), Iris, Lips, Teeth, Clothes and its kinds, Background; several with ⌘-click), each an ordinary mask drawn from the people parse (part of issue #79). Branch `feat/select-people`.
 
 ## What it does
 
-- **Masking ▸ Create New Mask** starts with a choice of **Person**, **Background** and **Custom**. Person adds an
-  Entire Person mask of everyone (of the face picked last on this photo), Background a mask of everything that is
-  not a person; Custom shows the usual tiles (Object, Describe, Subject, Brush…). Under Person and Background a line
-  says what to do, that people are being found, or why there are none (with Settings… when the models are not
-  downloaded). The choice is not saved: the panel opens on Custom.
+- **Masking ▸ Create New Mask ▸ People** (a tile of the grid, issue #495) adds an Entire Person mask of everyone (of
+  the face picked last on this photo) and opens the picker. A line under the tiles says what to do, that people are
+  being found, or why there are none (with Settings… when the models are not downloaded). The open picker is not
+  saved; another tile or another mask closes it. A mask of everything that is not a person is the picker's Background
+  part (the grid's Background tile is everything that is not the subject).
 - **The picker on the photo**: the people picker of the Portrait tab (`fork/retouch-foundation.md`) at the image
-  view's top-right corner, while Person or Background is chosen or a Select People mask is selected. Row one: All
+  view's top-right corner, while the People tile has it open or a Select People mask is selected. Row one: All
   and a round chip per person (their name from People on hover, else "Person 2"). Row two, under the chips and
   left-aligned with them: a dropdown naming the parts picked ("Entire Person", "Hair + Lips", "3 Parts"). Its menu
   groups the parts: Person (Entire Person, Entire Face (facial skin, eyebrows, eye whites, irises, lips and teeth
@@ -34,8 +34,8 @@ List: Select People masks: Masking ▸ Person / Background / Custom and a picker
   "Hair already has a mask" when the result would be exactly the parts and face of another mask. A face chip
   changes whose the selected mask is, unless a mask of those parts and that face exists, then that one is selected
   (the same empty-mask rule); with no mask selected the chip makes an Entire Person mask. A selected mask whose face
-  is not in the photo shows no chip; a plain click then makes the new mask for everyone. Masking ▸ Person and
-  Background always add a mask. `selectPeople.pick` checks its input: `how` must be a string (part, add or face),
+  is not in the photo shows no chip; a plain click then makes the new mask for everyone. The People tile
+  always adds a mask. `selectPeople.pick` checks its input: `how` must be a string (part, add or face),
   `add` needs `parts` (the whole new list), `face: null` with `add` keeps the mask's face (`"all"` is everyone's),
   an unknown part or a face past the people is an error.
 - **An ordinary mask**: the parts become a `MaskShape::People` part with a stored selection, like Subject's: one grid
@@ -62,8 +62,8 @@ List: Select People masks: Masking ▸ Person / Background / Custom and a picker
   selects nothing on that photo.
 - **People are found** once per photo off the main thread: the photo is rendered as the parse sees it and its
   faces found (a row "Finding people"), then the people parse runs with its own row or comes from its cache
-  (`fork/people-parsing.md`). The search starts when the Masking panel opens on the photo (with Person or Background
-  chosen or a Select People mask selected) or on a click, never from a frame. A mask asked for before then is made
+  (`fork/people-parsing.md`). The search starts when the Masking panel opens on the photo (opened by the People tile or
+  with a Select People mask selected) or on a click, never from a frame. A mask asked for before then is made
   when they are found, also after showing another photo meanwhile (one per photo). A command (`selectPeople.add` /
   `set`, Paste) during a search waits for it and uses its result; only the search started last files its result. The newest eight photos'
   people stay in memory. Nothing runs while a slider moves: a mask's grids are drawn once, when its parts or face
@@ -107,8 +107,8 @@ Mac only, like every fork feature.
 - `crates/engine/src/lib.rs`: `pub mod select_people`, field `Session::select_people`. Paste, Sync, Auto Sync and
   presets draw Select People parts from each photo's people through `fork/adaptive-masks.md` (`crate::adaptive`). `crates/engine/src/cmd.rs`:
   `mod select_people`, its specs.
-- `crates/ui-egui/src/panels.rs` (`pub mod select_people`), `crates/ui-egui/src/panels/masking.rs` (the mode row
-  under Create New Mask, the tiles only under Custom, the Edge slider for a Select People part),
+- `crates/ui-egui/src/panels.rs` (`pub mod select_people`), `crates/ui-egui/src/panels/masking.rs` (the People
+  tile and the line under the tiles, the Edge slider for a Select People part),
   `crates/ui-egui/src/panels/detail.rs` (the picker drawn after the Portrait one).
 - `apps/lightcraft-cli/src/main.rs`: `snapshot` sets up the people-parsing models as the app does.
 - `docs/parity-checklist.md`: the LR-MASK-PEOPLE row, changed in place.
@@ -144,15 +144,15 @@ the chips): each part makes a mask of its own place, several parts one mask, one
 background holding the others), no people, 50 people (at most four finer grids), a face past the edge, damaged
 planes, a turned photo, faces found again by name or place, the commands (add, change, generated names, undo, what
 is refused), preview and export drawing the same mask, the mask after closing and reopening the library, and in the
-UI: Person, Background and Custom, the picker making and changing masks, ⌘-click, folding, hiding with the tool
+UI: the People tile, the picker making and changing masks, ⌘-click, folding, hiding with the tool
 overlay, and a photo without people. A fake runner stands in for the parser: no test needs a model.
 Pictures: `lightcraft-cli snapshot --script <script>.jsonl -o out.png PHOTO` with `ui.clickWidget` on
-`button:maskMode-person`, `selectPeople:parts` (the dropdown), `selectPeople:part:<id>` (opens the menu when it is
+`maskNew:people`, `selectPeople:parts` (the dropdown), `selectPeople:part:<id>` (opens the menu when it is
 closed; `"cmd": true` adds) and `selectPeople:face:<n>`.
 
 ## What's New entry
 
 ### Select People Masks
-- Masking ▸ Create New Mask now starts with Person, Background and Custom. Person and Background make a mask of people or of everything around them; Custom has the usual tools.
+- Masking ▸ Create New Mask ▸ People makes a mask of the people in the photo.
 - A picker on the photo chooses whose (everyone or one face) and which parts: Entire Person, Entire Face, Facial and Body Skin, Hair, Eyebrows, Eyes, Iris, Lips, Teeth, Clothes and its kinds, Background. Each part you pick gets a mask of its own with its own edits (Hair with Exposure, Lips with Saturation); picking a part that has a mask selects it. ⌘-click adds more parts to the same mask.
 - These are ordinary masks: every mask slider, Refine Edges and Recolour work on them, and exports match the preview.

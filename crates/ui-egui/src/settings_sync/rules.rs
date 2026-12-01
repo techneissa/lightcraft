@@ -75,6 +75,7 @@ pub const SYNCED: &[&str] = &[
     "maskOverlayColor",
     "maskOverlayOpacity",
     "maskPins",
+    "maskTilesCompact",
     "toolOverlay",
     "maskOverlayAll",
     "maskListDetached",

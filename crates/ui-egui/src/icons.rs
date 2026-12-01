@@ -92,8 +92,10 @@ pub enum Icon {
     ObjectSelect,
     /// Describe mask: lines of text with a caret.
     Describe,
-    /// Background mask: the Subject figure's frame filled, the figure left out.
+    /// Background mask: Subject's frame with everything around the figure solid, the figure cut out.
     Background,
+    /// People mask (a person and their parts): a figure in separate parts, head, torso and legs.
+    PeopleParts,
     Picker,
     Rotate,
     /// A curved line with an arrow at both ends: drag to rotate, either way (the crop tool's pointer).
@@ -209,6 +211,51 @@ fn star_pts(cx: f32, cy: f32, r: f32) -> Vec<(f32, f32)> {
             (cx + rr * a.cos(), cy + rr * a.sin())
         })
         .collect()
+}
+
+/// [`Icon::Background`]'s solid area: the frame's inside but for a head and shoulders, which stay hollow (whatever
+/// is behind the icon shows through, in every theme). One mesh, so no seams; the hole's edge is stroked to smooth it.
+fn background_surround(pen: &Pen<'_>, color: Color32) {
+    const LEFT: f32 = 3.0;
+    const RIGHT: f32 = 17.0;
+    // (head: centre y and radius; shoulders: a half disc standing on the frame's bottom)
+    const HEAD: (f32, f32) = (7.5, 3.2);
+    const BODY: (f32, f32) = (17.0, 5.8);
+    let half = |y: f32, (cy, r): (f32, f32)| (r * r - (y - cy) * (y - cy)).max(0.0).sqrt();
+    let width = |y: f32| {
+        if (y - HEAD.0).abs() < HEAD.1 {
+            half(y, HEAD)
+        } else if y > BODY.0 - BODY.1 {
+            half(y, BODY)
+        } else {
+            0.0
+        }
+    };
+    const STEPS: u32 = 56;
+    let mut mesh = egui::Mesh::default();
+    for i in 0..STEPS {
+        let at = |j: u32| LEFT + (RIGHT - LEFT) * j as f32 / STEPS as f32;
+        let (top, bottom) = (at(i), at(i + 1));
+        let (a, b) = (width(top), width(bottom));
+        for (x0, x1, x2, x3) in [(LEFT, 10.0 - a, 10.0 - b, LEFT), (10.0 + a, RIGHT, RIGHT, 10.0 + b)] {
+            let n = mesh.vertices.len() as u32;
+            for (x, y) in [(x0, top), (x1, top), (x2, bottom), (x3, bottom)] {
+                mesh.colored_vertex(pen.pt(x, y), color);
+            }
+            mesh.add_triangle(n, n + 1, n + 2);
+            mesh.add_triangle(n, n + 2, n + 3);
+        }
+    }
+    pen.p.add(Shape::mesh(mesh));
+    let edge = Stroke::new(0.5 * pen.k, color);
+    pen.p.circle_stroke(pen.pt(10.0, HEAD.0), (HEAD.1 + 0.2) * pen.k, edge);
+    let shoulders: Vec<Pos2> = (0..=24)
+        .map(|i| {
+            let a = (180.0 + 180.0 * i as f32 / 24.0).to_radians();
+            pen.pt(10.0 + (BODY.1 + 0.2) * a.cos(), BODY.0 + (BODY.1 + 0.2) * a.sin())
+        })
+        .collect();
+    pen.p.add(Shape::line(shoulders, edge));
 }
 
 /// Paint `icon` centred in `rect` (square area used) with `color`.
@@ -667,10 +714,13 @@ fn paint_with(p: &Painter, rect: Rect, icon: Icon, color: Color32, turn: Option<
             pen.line(&[(12.5, 12.5), (12.5, 17.5)]);
         }
         Background => {
-            pen.p.rect_filled(Rect::from_min_max(pen.pt(2.5, 2.5), pen.pt(17.5, 17.5)), 2.0 * k, color.gamma_multiply(0.35));
-            pen.circle(10.0, 7.0, 3.0);
-            pen.arc(10.0, 18.0, 6.5, 200.0, 340.0);
+            background_surround(&pen, color);
             pen.rect(2.5, 2.5, 17.5, 17.5, 2.0);
+        }
+        PeopleParts => {
+            pen.circle(10.0, 4.8, 2.6);
+            pen.rect(5.0, 9.2, 15.0, 12.8, 1.5);
+            pen.rect(7.0, 14.8, 13.0, 17.8, 1.0);
         }
         Play => pen.fill(&[(6.0, 4.0), (6.0, 16.0), (16.0, 10.0)], color),
         Pause => {
