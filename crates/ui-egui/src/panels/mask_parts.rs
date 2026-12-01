@@ -480,7 +480,12 @@ pub fn part_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
             ui.painter().rect_stroke(r, 4.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
             row_keys(app, ui.ctx(), m, i, foldable);
         }
-        sign_badge(ui.painter(), &t, Rect::from_min_size(r.min + vec2(ARROW_W + 2.0, (r.height() - BADGE) / 2.0), vec2(BADGE, BADGE)), part_mode(m, i));
+        sign_badge(
+            ui.painter(),
+            &t,
+            Rect::from_min_size(r.min + vec2(ARROW_W + 2.0, (r.height() - BADGE) / 2.0), vec2(BADGE, BADGE)),
+            part_mode(m, i),
+        );
         paint(ui.painter(), Rect::from_min_size(r.min + vec2(ICON_LEFT, (r.height() - 16.0) / 2.0), vec2(16.0, 16.0)), icon, t.text_label);
         ui.painter().galley(pos2(r.left() + NAME_LEFT, r.center().y - g.size().y / 2.0), g, t.text);
         // (an AI part says which model made it)
