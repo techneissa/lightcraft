@@ -181,19 +181,18 @@ fn edit_styled(
     if memo.text != *text {
         memo.refused = None;
     }
-    let shown = ui
-        .scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-            let field = TextField::singleline(widget, text).width(rect.width()).select_on_focus(true).begin_edit(first);
-            match font {
-                Some(font) => {
-                    // a field the height of its line, in the label's font: the row does not grow
-                    ui.spacing_mut().interact_size.y = 0.0;
-                    field.font(font).margin(egui::Margin::symmetric(LABEL_PAD as i8, 1)).show(ui)
-                }
-                None => field.show(ui),
-            }
-        })
-        .inner;
+    // a child that leaves the list's layout alone: the row already took its room, and a field shorter
+    // than the row would otherwise pull the rows below it up (fork, mask rename)
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let field = TextField::singleline(widget, text).width(rect.width()).select_on_focus(true).begin_edit(first);
+    let shown = match font {
+        Some(font) => {
+            // a field the height of its line, in the label's font: the row does not grow
+            child.spacing_mut().interact_size.y = 0.0;
+            field.font(font).margin(egui::Margin::symmetric(LABEL_PAD as i8, 1)).show(&mut child)
+        }
+        None => field.show(&mut child),
+    };
     memo.frames = memo.frames.saturating_add(1);
     memo.text = text.clone();
     // the field lost the focus without ending the edit (the row scrolled out of sight and back)

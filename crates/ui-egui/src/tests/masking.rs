@@ -964,6 +964,26 @@ fn renaming_a_submask_keeps_the_rest_of_its_row() {
     assert_eq!(ids.iter().map(|id| at(&h, id)).collect::<Vec<_>>(), before, "and after it");
 }
 
+/// Renaming a mask row leaves the rows below it where they were (the field, shorter than the row, used to
+/// pull them up a few points).
+#[test]
+fn renaming_a_mask_keeps_the_rows_below_in_place() {
+    let mut h = detail("panel.masking");
+    exec(&mut h, "mask.add", json!({"kind": "radial"}));
+    exec(&mut h, "mask.add", json!({"kind": "linear"}));
+    h.settle(SETTLE);
+    let ids: Vec<String> = develop(&h).masks.iter().map(|m| format!("mask:{}", m.id)).collect();
+    let first = develop(&h).masks[0].clone();
+    let at = |h: &Headless, id: &str| h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| *r);
+    let before: Vec<_> = ids.iter().map(|id| at(&h, id)).collect();
+    assert!(before.iter().all(Option::is_some), "both rows are listed: {before:?}");
+
+    h.app.ui.renaming_mask = Some((first.id, first.name.clone()));
+    h.settle(Duration::from_secs(5));
+    assert!(h.app.widgets.iter().any(|(w, _)| w.starts_with("field:maskRename:")), "the name is a field");
+    assert_eq!(ids.iter().map(|id| at(&h, id)).collect::<Vec<_>>(), before, "every row keeps its place and size");
+}
+
 #[test]
 fn command_drag_straightens_in_crop() {
     let mut h = detail("panel.crop");
