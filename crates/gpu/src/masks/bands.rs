@@ -23,9 +23,9 @@ use crate::ctx::{Buf, FailKind, fail};
 use crate::decontam;
 use crate::render::{Cx, Host, box_chunk, profiling};
 
-/// Planes of a mask's evaluation over its cut (the band and twice its reach), besides the band's buffer: the part, the
-/// guide's rows, the cross guided filter's two-channel buffers and the Gaussians' ping-pong pairs. For sizing bands.
-const SCRATCH_PLANES: usize = 17;
+/// Planes of a mask's evaluation over its cut (the band and twice its reach), besides the band's buffer: the part,
+/// the colour guided filter's 3-channel buffers and the Gaussians' ping-pong pairs. For sizing bands.
+const SCRATCH_PLANES: usize = 24;
 
 /// The masks of a render that keeps nothing, evaluated band by band.
 pub(crate) struct Bands<'a> {
@@ -191,7 +191,7 @@ fn band_rows(share: usize, limit: usize, (w, h, planes): (usize, usize, usize), 
     wide.dedup();
     let rows_for = |reach: usize| {
         let room = (share / row).saturating_sub(SCRATCH_PLANES * 2 * reach) / (planes + SCRATCH_PLANES);
-        let cap = (limit / (row * planes.max(1))).min((limit / (2 * row)).saturating_sub(2 * reach));
+        let cap = (limit / (row * planes.max(1))).min((limit / (3 * row)).saturating_sub(2 * reach));
         room.min(cap) / 16 * 16
     };
     wide.into_iter()

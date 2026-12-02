@@ -324,13 +324,18 @@ pub fn evaluate_alpha_guided(
         map_rows(&mut alpha, |v| *v = 1.0);
     }
     if m.refine > 0.0 {
-        // Refine Edges: the mask's edges follow the photo's (window up to ~4 % of the long edge,
-        // the width of a soft brush edge or gradient)
-        let k = (m.refine / 100.0).clamp(0.0, 1.0) as f32;
-        let sigma = (0.04 * frame.output_long(w, h) as f32 * k).max(1.0);
-        let refined = guided_cross(log_l, &alpha, sigma, 0.02);
-        let t = k.sqrt();
-        zip_rows(&mut alpha, &refined, |a, r| *a += (r - *a) * t);
+        // Refine Edges: 3-channel colour guided filter over a resolution-scaled window, snapping to
+        // real luminance and colour edges while smoothly feathering uniform regions without leaving
+        // a residual hard-step cliff from the unrefined mask.
+        let sigma = refine_sigma(frame, w, h, m.refine);
+        let refined =
+            if img.width == w && img.height == h { guided_color(img, &alpha, sigma, REFINE_EPS) } else { guided_cross(log_l, &alpha, sigma, 0.02) };
+        let t = refine_mix(m.refine);
+        if t >= 1.0 {
+            alpha = refined;
+        } else {
+            zip_rows(&mut alpha, &refined, |a, r| *a += (r - *a) * t);
+        }
     }
     MaskAlpha::from_plane(alpha)
 }
@@ -1038,6 +1043,107 @@ fn guided_coeffs(guide: &Plane, p: &Plane, sigma: f32, eps: f32, with_edge: bool
         }
     }
     Guided { a: gaussian(&a, sigma), b: gaussian(&b, sigma), mean: mp, edge: with_edge.then(|| gaussian(&edge, sigma)) }
+}
+
+/// Regularization for Refine Edges' 3-channel colour guided filter (squared perceptual guide units,
+/// [`refine_guide`]): suppresses sensor/shadow noise while snapping cleanly to real luminance and
+/// colour boundaries.
+pub const REFINE_EPS: f32 = 0.004;
+
+/// Refine Edges' guided-filter window sigma (px) at `refine` (0..100) on a `w × h` frame: rises
+/// smoothly up to 4 % of the output long edge (`k^1.3`, at least 0.85 px) so low-to-mid values
+/// stay localized to the edge while high values still reach across wide soft transitions. Scales
+/// with output resolution so previews and exports match.
+pub fn refine_sigma(frame: &Frame, w: usize, h: usize, refine: f64) -> f32 {
+    let k = (refine / 100.0).clamp(0.0, 1.0) as f32;
+    (0.04 * frame.output_long(w, h) as f32 * k.powf(1.3)).max(0.85)
+}
+
+/// Blend factor for Refine Edges: ramps smoothly 0..1 over the bottom 5 % of the slider (where
+/// [`refine_sigma`] meets its pixel floor) and stays 1.0 from 5 % upward, so none of the unrefined
+/// hard step leaks back into the refined transition.
+pub fn refine_mix(refine: f64) -> f32 {
+    let k = (refine / 100.0).clamp(0.0, 1.0) as f32;
+    smooth(0.0, 0.05, k)
+}
+
+/// Perceptual 3-channel guide colour for Refine Edges from scene-linear Rec.2020 `c`: bounded in
+/// `[0, 1)`, mid grey (0.18) near 0.5, sensitive to both luminance and colour edges without the
+/// shadow-noise blowup or optical-mix distortion of log luminance.
+#[inline]
+pub fn refine_guide(c: [f32; 3]) -> [f32; 3] {
+    c.map(|v| {
+        let v = if v.is_finite() { v.max(0.0) } else { 0.0 };
+        (v / (v + 0.5)).sqrt()
+    })
+}
+
+/// 3-channel colour guided filter (He, Sun & Tang) of `p` steered by the perceptual guide of
+/// scene-linear `img` ([`refine_guide`]), clamped to 0..1: `p`'s edges snap to both luminance and
+/// colour edges in `img` and smoothly feather across uniform areas.
+pub fn guided_color(img: &Rgb32f, p: &Plane, sigma: f32, eps: f32) -> Plane {
+    use lightcraft_raster::blur::gaussian;
+    let (w, h) = (p.width, p.height);
+    if img.width != w || img.height != h || w == 0 || h == 0 || !sigma.is_finite() {
+        return p.clone();
+    }
+    let guide = Rgb32f { width: w, height: h, data: img.data.iter().map(|&c| refine_guide(c)).collect() };
+    let mi = gaussian(&guide, sigma);
+    let mp = gaussian(p, sigma);
+    let ip = Rgb32f { width: w, height: h, data: guide.data.iter().zip(&p.data).map(|(g, &v)| [g[0] * v, g[1] * v, g[2] * v]).collect() };
+    let mip = gaussian(&ip, sigma);
+    drop(ip);
+    let ii_d = Rgb32f { width: w, height: h, data: guide.data.iter().map(|g| [g[0] * g[0], g[1] * g[1], g[2] * g[2]]).collect() };
+    let mii_d = gaussian(&ii_d, sigma);
+    drop(ii_d);
+    let ii_o = Rgb32f { width: w, height: h, data: guide.data.iter().map(|g| [g[0] * g[1], g[0] * g[2], g[1] * g[2]]).collect() };
+    let mii_o = gaussian(&ii_o, sigma);
+    drop(ii_o);
+
+    let mut a = Rgb32f::new(w, h);
+    let mut b = Plane::new(w, h);
+    for i in 0..p.data.len() {
+        let m = mi.data[i];
+        let m_p = mp.data[i];
+        let cov = [mip.data[i][0] - m[0] * m_p, mip.data[i][1] - m[1] * m_p, mip.data[i][2] - m[2] * m_p];
+        let d = mii_d.data[i];
+        let o = mii_o.data[i];
+        let s00 = (d[0] - m[0] * m[0]).max(0.0) + eps;
+        let s11 = (d[1] - m[1] * m[1]).max(0.0) + eps;
+        let s22 = (d[2] - m[2] * m[2]).max(0.0) + eps;
+        let s01 = o[0] - m[0] * m[1];
+        let s02 = o[1] - m[0] * m[2];
+        let s12 = o[2] - m[1] * m[2];
+        let c00 = s11 * s22 - s12 * s12;
+        let c01 = s12 * s02 - s01 * s22;
+        let c02 = s01 * s12 - s11 * s02;
+        let c11 = s00 * s22 - s02 * s02;
+        let c12 = s01 * s02 - s00 * s12;
+        let c22 = s00 * s11 - s01 * s01;
+        let det = s00 * c00 + s01 * c01 + s02 * c02;
+        let k = if det.is_finite() && det > 1e-12 {
+            [
+                (c00 * cov[0] + c01 * cov[1] + c02 * cov[2]) / det,
+                (c01 * cov[0] + c11 * cov[1] + c12 * cov[2]) / det,
+                (c02 * cov[0] + c12 * cov[1] + c22 * cov[2]) / det,
+            ]
+        } else {
+            [0.0; 3]
+        };
+        a.data[i] = k;
+        b.data[i] = m_p - (k[0] * m[0] + k[1] * m[1] + k[2] * m[2]);
+    }
+    drop((mi, mp, mip, mii_d, mii_o));
+    let ma = gaussian(&a, sigma);
+    let mb = gaussian(&b, sigma);
+    let mut q = Plane::new(w, h);
+    for i in 0..q.data.len() {
+        let g = guide.data[i];
+        let k = ma.data[i];
+        let v = k[0] * g[0] + k[1] * g[1] + k[2] * g[2] + mb.data[i];
+        q.data[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { p.data[i] };
+    }
+    q
 }
 
 /// Guided filter of `p` steered by `guide` (He et al.), clamped to 0..1: `p`'s edges snap to the

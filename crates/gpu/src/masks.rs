@@ -497,6 +497,45 @@ fn guided_cross(cx: &mut Cx<'_>, guide: &Buf, p: &Buf, (w, h): (usize, usize), c
     q
 }
 
+/// 3-channel colour guided filter (`masks::guided_color`) of `p` steered by the perceptual guide of
+/// linear RGB `lin`, with `p` moved towards it by `mix` (Refine Edges): `lin` is the whole frame's
+/// linear RGB, `p` is the rows `cut` of the `w × h` frame. Its rows farther than
+/// [`bands::guided_reach`] from a cut's edge inside the frame are the whole frame's, bit for bit.
+fn guided_color(cx: &mut Cx<'_>, lin: &Buf, p: &Buf, (w, h): (usize, usize), cut: Cut, (sigma, eps, mix): (f32, f32, f32)) -> Buf {
+    let n = w * cut.rows;
+    let whole = ((w, h), cut.y0);
+    let lin_cut;
+    let src_lin = if cut == Cut::whole(h) {
+        lin
+    } else {
+        lin_cut = cx.slice(lin, 3 * cut.y0 * w, 3 * n);
+        &lin_cut
+    };
+    let (gi, ip) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(3 * n));
+    cx.run("cguided_pre", &[n as u32, 0], &[Some(src_lin), Some(p), None, None, None, Some(&gi), Some(&ip)], groups1(n));
+    let mi = gaussian_at(cx, &gi, (w, cut.rows), 3, sigma, whole);
+    let mip = gaussian_at(cx, &ip, (w, cut.rows), 3, sigma, whole);
+    drop(ip);
+    let mp = gaussian_at(cx, p, (w, cut.rows), 1, sigma, whole);
+    let (ii_d, ii_o) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(3 * n));
+    cx.run("cguided_pre", &[n as u32, 1], &[Some(&gi), None, None, None, None, Some(&ii_d), Some(&ii_o)], groups1(n));
+    let mii_d = gaussian_at(cx, &ii_d, (w, cut.rows), 3, sigma, whole);
+    drop(ii_d);
+    let mii_o = gaussian_at(cx, &ii_o, (w, cut.rows), 3, sigma, whole);
+    drop(ii_o);
+    let (a, b) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(n));
+    cx.run("cguided_ab", &[n as u32, eps.to_bits()], &[Some(&mi), Some(&mp), Some(&mip), Some(&mii_d), Some(&mii_o), Some(&a), Some(&b)], groups1(n));
+    drop((mi, mp, mip, mii_d, mii_o));
+    let ma = gaussian_at(cx, &a, (w, cut.rows), 3, sigma, whole);
+    drop(a);
+    let mb = gaussian_at(cx, &b, (w, cut.rows), 1, sigma, whole);
+    drop(b);
+    let q = cx.gpu.buffer(n);
+    let unused = cx.gpu.buffer(1);
+    cx.run("cguided_apply", &[n as u32, mix.to_bits()], &[Some(&gi), Some(p), Some(&ma), Some(&mb), None, Some(&q), Some(&unused)], groups1(n));
+    q
+}
+
 /// How far the `shape` kernel's grid positions may be from the CPU's (long-edge units): a few `f32` roundings of
 /// values up to about 2.
 const GRID_F32: f64 = 5e-7;
@@ -548,8 +587,7 @@ fn with_earlier(used: Vec<Kept>, old: Vec<Kept>, geo: u64) -> Vec<Kept> {
 
 /// Refine Edges' sigma (px) at setting `refine` (0..100) on a `w × h` frame.
 pub(crate) fn refine_sigma(frame: &Frame, (w, h): (usize, usize), refine: f64) -> f32 {
-    let k = (refine / 100.0).clamp(0.0, 1.0) as f32;
-    (0.04 * frame.output_long(w, h) as f32 * k).max(1.0)
+    lightcraft_pipeline::masks::refine_sigma(frame, w, h, refine)
 }
 
 /// `log_l`'s rows `cut` of a `w × h` frame: the plane itself for the whole frame, else cut into `slot` once.
@@ -747,12 +785,12 @@ fn evaluate(
     if m.refine > 0.0 {
         // (the guided filter spreads the alpha)
         reach = Reach::Whole;
-        // Refine Edges (`masks::evaluate_one`): the combined alpha follows the photo's edges,
-        // before the mask's invert and amount
-        let k = (m.refine / 100.0).clamp(0.0, 1.0) as f32;
+        // Refine Edges (`masks::evaluate_one`): 3-channel colour guided filter over the combined
+        // alpha, before the mask's invert and amount
         let plane = cx.slice(dst, at * n, n);
-        let g = guide_rows(cx, &prep.log_l, (w, h), cut, &mut guide_cut);
-        let refined = guided_cross(cx, g, &plane, (w, h), cut, refine_sigma(frame, (w, h), m.refine), 0.02, k.sqrt());
+        let sigma = refine_sigma(frame, (w, h), m.refine);
+        let mix = lightcraft_pipeline::masks::refine_mix(m.refine);
+        let refined = guided_color(cx, lin, &plane, (w, h), cut, (sigma, lightcraft_pipeline::masks::REFINE_EPS, mix));
         cx.copy_into(&refined, dst, at * n);
     }
     reach
