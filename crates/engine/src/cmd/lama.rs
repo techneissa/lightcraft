@@ -70,7 +70,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Download LaMa",
             [],
             None,
-            "{confirm: true} — downloads the LaMa model (big-lama.pt, 206 MB, from huggingface.co) into the folder shared with PhotoCraft, on a thread with a row in the activity stack (✕ stops it; asking again resumes). Without `confirm: true` it is refused: ask the user first (the app shows a dialog) → {started: true, bytes}",
+            "{confirm: true} — downloads the LaMa model (big-lama.pt, 206 MB, from huggingface.co) into the folder shared with PhotoCraft, on a thread with a row in the activity stack (× stops it; asking again resumes). Without `confirm: true` it is refused: ask the user first (the app shows a dialog) → {started: true, bytes}",
             always,
             |s, p| {
                 if p.get("confirm").and_then(Value::as_bool) != Some(true) {

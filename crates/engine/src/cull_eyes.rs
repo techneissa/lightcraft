@@ -85,7 +85,7 @@ impl Tools {
             return Some("eyes are not read in the web version".into());
         }
         if self.detector.is_none() {
-            return Some("no face detector: download it in Settings ▸ Faces".into());
+            return Some("no face detector: download it in Settings → Faces".into());
         }
         let mesh = lightcraft_parsing::models::FACE_MESH;
         if !self.models.as_deref().is_some_and(|m| mesh.installed_in(m)) {

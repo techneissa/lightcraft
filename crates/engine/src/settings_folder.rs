@@ -190,7 +190,7 @@ fn io_message(path: &Path, e: &std::io::Error, writing: bool) -> String {
 pub fn check_folder(folder: &str) -> Result<PathBuf, String> {
     let folder = folder.trim();
     if folder.is_empty() {
-        return Err("No sync folder is chosen. Choose one in Settings ▸ Sync first.".into());
+        return Err("No sync folder is chosen. Choose one in Settings → Sync first.".into());
     }
     let path = PathBuf::from(folder);
     match std::fs::metadata(&path) {

@@ -15,6 +15,8 @@ const EOS: u32 = 1;
 const UNK: u32 = 2;
 /// The longest piece looked up, in characters (T5's vocabulary has none longer than 16).
 const MAX_PIECE: usize = 32;
+/// SentencePiece's mark for the start of a word (`▁`): a token, never shown.
+const WORD_START: char = '\u{2581}';
 
 pub struct T5Tokenizer {
     pieces: HashMap<String, (u32, f64)>,
@@ -58,7 +60,7 @@ impl T5Tokenizer {
     pub fn encode(&self, text: &str, len: usize) -> Vec<u32> {
         let mut ids = Vec::new();
         for word in text.split_whitespace() {
-            self.word(&format!("\u{2581}{word}"), &mut ids);
+            self.word(&format!("{WORD_START}{word}"), &mut ids);
         }
         ids.truncate(len.saturating_sub(1));
         ids.push(EOS);

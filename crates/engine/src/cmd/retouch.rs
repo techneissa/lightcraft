@@ -214,7 +214,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Find Portrait Faces",
             [],
             None,
-            "{id?, again?: bool} → as retouch.faces — find the photo's faces now (YuNet from Settings ▸ Faces, or the installed people parser); `again` searches anew. Renders of a retouched photo find them by themselves, in the background",
+            "{id?, again?: bool} → as retouch.faces — find the photo's faces now (YuNet from Settings → Faces, or the installed people parser); `again` searches anew. Renders of a retouched photo find them by themselves, in the background",
             has_active,
             |s, p| {
                 let c = "retouch.detect";

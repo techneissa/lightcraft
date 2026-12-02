@@ -250,7 +250,7 @@ fn pump(app: &mut LightcraftApp, ctx: &egui::Context, now: f64) {
             tr_format!("Matched {done} photo(s); {n} could not be matched: {e}", done = done, n = failed.len(), e = e)
         }
     } else {
-        tr_format!("Matched {done} photo(s). Edit ▸ Undo takes it back.", done = done)
+        tr_format!("Matched {done} photo(s). Edit → Undo takes it back.", done = done)
     };
     let s = state(app);
     s.running = false;

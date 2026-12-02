@@ -36,7 +36,7 @@ fn method_param(s: &Session, p: &Value, c: &str) -> Result<Method> {
 /// The faces to repair: face `i`, or every face with a glasses (Others) mask.
 fn targets(input: &Input, face: Option<usize>, c: &str) -> Result<Vec<(usize, Face)>> {
     if !input.on_photo {
-        return Err(bad(c, "Repair Glare needs the people parts (the glasses mask): download a people parts set in Settings ▸ People"));
+        return Err(bad(c, "Repair Glare needs the people parts (the glasses mask): download a people parts set in Settings → People"));
     }
     let with_glasses = |f: &Face| f.mask(Part::Others).is_some() && f.landmark(0).is_some() && f.landmark(1).is_some();
     let list: Vec<(usize, Face)> = match face {
@@ -156,7 +156,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Repair Glare",
             [],
             None,
-            "{face?: index, method?: \"flux\"|\"lama\", lenses?: \"auto\"|\"whole\"|\"glints\", id?} — repaint the glasses of one face (an index of retouch.faces) or of every face with glasses, on a worker with a row in the activity stack (✕ stops it). `flux` (FLUX.1 Fill, minutes a face) repaints whole lenses where glare hides the eyes; `lama` (seconds) fills the glints only. `lenses` (flux): `auto` repaints a whole lens where glare covers enough of it to hide the eye, `whole` every lens, `glints` the glints only. Default: flux when its files are in place. Glasses Glare's Amount shows the result (turned up to 100 once a repair is kept, when it was 0) → {started: true, faces, method}",
+            "{face?: index, method?: \"flux\"|\"lama\", lenses?: \"auto\"|\"whole\"|\"glints\", id?} — repaint the glasses of one face (an index of retouch.faces) or of every face with glasses, on a worker with a row in the activity stack (× stops it). `flux` (FLUX.1 Fill, minutes a face) repaints whole lenses where glare hides the eyes; `lama` (seconds) fills the glints only. `lenses` (flux): `auto` repaints a whole lens where glare covers enough of it to hide the eye, `whole` every lens, `glints` the glints only. Default: flux when its files are in place. Glasses Glare's Amount shows the result (turned up to 100 once a repair is kept, when it was 0) → {started: true, faces, method}",
             has_active,
             |s, p| {
                 let c = "retouch.glareRepair";

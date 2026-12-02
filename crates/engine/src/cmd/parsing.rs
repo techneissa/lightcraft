@@ -356,7 +356,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             "Download People Parts Models",
             [],
             None,
-            "{set?: \"segformer\"|\"bisenet\"|\"sapiens2\" (default: the chosen set), confirm: true, choose?: bool} — downloads the set's missing models from huggingface.co into the folder shared with the other ArtCraft apps, on a thread with a row in the activity stack (✕ stops it; asking again resumes; sizes and SHA-256 are checked; one download at a time). With `choose`, the set parses from the moment the download has finished; a download that stops or fails changes nothing. Without `confirm: true` it is refused: ask the user first → {started: true, bytes}",
+            "{set?: \"segformer\"|\"bisenet\"|\"sapiens2\" (default: the chosen set), confirm: true, choose?: bool} — downloads the set's missing models from huggingface.co into the folder shared with the other ArtCraft apps, on a thread with a row in the activity stack (× stops it; asking again resumes; sizes and SHA-256 are checked; one download at a time). With `choose`, the set parses from the moment the download has finished; a download that stops or fails changes nothing. Without `confirm: true` it is refused: ask the user first → {started: true, bytes}",
             always,
             |s, p| {
                 const C: &str = "parsing.download";

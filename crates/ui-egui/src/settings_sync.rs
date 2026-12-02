@@ -48,7 +48,7 @@ pub const MAX_BYTES: usize = 32_000_000;
 
 /// The refusal of everything an agent tries to change about this Mac's sync choices.
 pub fn user_only(what: &str) -> String {
-    format!("{what}: the sync folder and Keep in Sync are the user's choice, made in Settings ▸ Sync, never an agent's")
+    format!("{what}: the sync folder and Keep in Sync are the user's choice, made in Settings → Sync, never an agent's")
 }
 
 /// The commands of Settings sync.

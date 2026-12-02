@@ -537,7 +537,7 @@ fn lama_fill(
 ) -> Result<(), String> {
     use lightcraft_pipeline::learned_fill::{FillRun, LearnedFill};
     if !lama.installed() {
-        return Err("LaMa is not installed (Remove panel ▸ Fill ▸ LaMa)".into());
+        return Err("LaMa is not installed (Remove panel → Fill → LaMa)".into());
     }
     let n = lens::SIDE;
     let run = FillRun::with_stop(stop.clone());

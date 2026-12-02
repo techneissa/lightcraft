@@ -32,7 +32,7 @@ pub(crate) fn skips_confirm(app: &LightcraftApp, ids: &[PhotoId]) -> bool {
 
 /// Tell the user what happened, in the toast the app uses for undoable moves.
 pub(crate) fn say_moved(app: &mut LightcraftApp, n: usize) {
-    let text = crate::i18n::tr_format!("Moved {n} photo{} to Recently Deleted. Edit ▸ Undo brings them back.", if n == 1 { "" } else { "s" }, n = n);
+    let text = crate::i18n::tr_format!("Moved {n} photo{} to Recently Deleted. Edit → Undo brings them back.", if n == 1 { "" } else { "s" }, n = n);
     let until = app.tick_now() + 6.0;
     app.ui.toast = Some((text, until, None));
 }

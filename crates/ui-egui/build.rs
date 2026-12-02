@@ -121,7 +121,10 @@ mod credits {
     }
 
     fn read<T>(path: &std::path::Path, fallback: &str, parse: impl Fn(&str) -> Result<T, String>) -> Option<T> {
-        println!("cargo:rerun-if-changed={}", path.display());
+        // relative to this crate, not absolute: worktrees that share one build folder share this script's
+        // output, and an absolute path would tie it to whichever checkout built it first
+        let shown = path.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap_or(path);
+        println!("cargo:rerun-if-changed={}", shown.display());
         let r = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|t| parse(&t));
         if let Err(e) = &r {
             println!("cargo:warning={}: {e}; {fallback}", path.display());
