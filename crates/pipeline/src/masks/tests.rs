@@ -1034,3 +1034,111 @@ fn an_auto_mask_stroke_on_a_flat_area_is_feathered_as_one_dab_is() {
     }
     assert!(old.get(200, 60) > 0.85 && new.get(200, 60) < 0.6, "V9 {} vs V10 {}", old.get(200, 60), new.get(200, 60));
 }
+
+/// Refine Edges on a hard step over a uniform area produces a smooth, monotonic transition whose
+/// width grows with the slider and scales with image size, with no residual hard-step cliff or
+/// halo overshoot.
+#[test]
+fn refine_edges_softens_a_hard_step_monotonically_without_a_cliff_and_scales_with_size() {
+    let measure = |w: usize, h: usize, refine: f64| {
+        let img = Rgb32f::from_fn(w, h, |_, _| [0.18; 3]);
+        let log_l = img.map(crate::local::log_lum);
+        let f = frame(w, h);
+        let m = Mask {
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Linear { start: Point::new(0.499, 0.5), end: Point::new(0.501, 0.5) },
+            }],
+            refine,
+            ..Default::default()
+        };
+        let a = evaluate_one(&m, &f, w, h, &img, &log_l, 0.0, None);
+        let row: Vec<f32> = (0..w).map(|x| a.get(x, h / 2)).collect();
+        let band = row.iter().filter(|&&v| (0.05..0.95).contains(&v)).count();
+        let max_step = row.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0.0f32, f32::max);
+        let overshoot = row.windows(2).map(|p| (p[1] - p[0]).max(0.0)).fold(0.0f32, f32::max);
+        (band, max_step, overshoot)
+    };
+
+    let (b25, s25, o25) = measure(512, 64, 25.0);
+    let (b50, s50, o50) = measure(512, 64, 50.0);
+    let (b80, s80, o80) = measure(512, 64, 80.0);
+    assert!(b25 > 4 && b25 < b50 && b50 < b80, "transition band must widen with refine: {b25} < {b50} < {b80}");
+    assert!(s50 < s25 && s80 < s50, "steepest step must soften as refine rises: {s25} > {s50} > {s80}");
+    // Before the fix, blending back (1 - sqrt(0.5)) left a >= 0.29 single-pixel cliff at refine 50.
+    assert!(s50 < 0.10, "no residual hard-step cliff at refine 50: max 1px step = {s50}");
+    assert!(o25 < 1e-4 && o50 < 1e-4 && o80 < 1e-4, "must stay monotonic with no halo overshoot: {o25}, {o50}, {o80}");
+
+    // Resolution scaling: transition width as a fraction of width matches across preview and export sizes.
+    let (b_small, _, _) = measure(256, 64, 50.0);
+    let frac_small = b_small as f32 / 256.0;
+    let frac_large = b50 as f32 / 512.0;
+    assert!(
+        (frac_small - frac_large).abs() < frac_large * 0.2,
+        "transition width scales with image size: {b_small}/256 ({frac_small:.3}) vs {b50}/512 ({frac_large:.3})"
+    );
+}
+
+/// Refine Edges follows isoluminant colour edges (same luminance, different hue) that a
+/// luminance-only guide misses completely.
+#[test]
+fn refine_edges_follows_isoluminant_colour_edges() {
+    let (w, h) = (256usize, 64usize);
+    // Rec.2020 luminance: 0.2627*0.45 + 0.6780*0.08 + 0.0593*0.08 = 0.1772 on both sides.
+    let left = [0.45f32, 0.08, 0.08];
+    let right = [0.08f32, 0.22336, 0.08];
+    let img = Rgb32f::from_fn(w, h, |x, _| if x < w / 2 { left } else { right });
+    let log_l = img.map(crate::local::log_lum);
+    let f = frame(w, h);
+    let soft = Mask {
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Linear { start: Point::new(0.25, 0.5), end: Point::new(0.75, 0.5) },
+        }],
+        ..Default::default()
+    };
+    let refined = Mask { refine: 80.0, ..soft.clone() };
+    let jump = |m: &Mask| {
+        let a = evaluate_one(m, &f, w, h, &img, &log_l, 0.0, None);
+        a.get(w / 2 - 2, h / 2) - a.get(w / 2 + 2, h / 2)
+    };
+    let (plain, snapped) = (jump(&soft), jump(&refined));
+    assert!(snapped > plain * 2.0 && snapped > 0.1, "Refine Edges must snap to a pure colour edge: {plain} -> {snapped}");
+}
+
+/// Across an optical foreground/background transition (such as semi-transparent hair or foliage),
+/// Refine Edges preserves a smooth monotonic alpha ramp without a residual hard step.
+#[test]
+fn refine_edges_preserves_smooth_optical_transition() {
+    let (w, h) = (256usize, 64usize);
+    let (fg, bg) = (0.04f32, 0.60f32);
+    let img = Rgb32f::from_fn(w, h, |x, _| {
+        let t = ((x as f32 - 122.0) / 12.0).clamp(0.0, 1.0);
+        let v = fg * (1.0 - t) + bg * t;
+        [v; 3]
+    });
+    let log_l = img.map(crate::local::log_lum);
+    let f = frame(w, h);
+    let m = Mask {
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Linear { start: Point::new(0.499, 0.5), end: Point::new(0.501, 0.5) },
+        }],
+        refine: 60.0,
+        ..Default::default()
+    };
+    let a = evaluate_one(&m, &f, w, h, &img, &log_l, 0.0, None);
+    let row: Vec<f32> = (0..w).map(|x| a.get(x, h / 2)).collect();
+    let band = row.iter().filter(|&&v| (0.1..0.9).contains(&v)).count();
+    let max_step = row.windows(2).map(|p| (p[0] - p[1]).abs()).fold(0.0f32, f32::max);
+    let overshoot = row.windows(2).map(|p| (p[1] - p[0]).max(0.0)).fold(0.0f32, f32::max);
+    assert!(band >= 6, "optical ramp keeps intermediate alpha values across the edge: {band} px");
+    assert!(max_step < 0.20, "no hard step cliff inside the optical transition: max_step = {max_step}");
+    assert!(overshoot < 1e-4, "monotonic across the optical transition: overshoot = {overshoot}");
+}

@@ -116,6 +116,19 @@ const MODULES: &[Module] = &[
         bindings: &[("src", false, "f32"), ("dst", true, "f32"), ("coverage", false, "u32"), ("field", false, "f32")],
         entries: &["orient", "sample_affine", "sample_warp"],
     },
+    Module {
+        src: include_str!("wgsl/cguided.wgsl"),
+        bindings: &[
+            ("g", false, "f32"),
+            ("p", false, "f32"),
+            ("u", false, "f32"),
+            ("v", false, "f32"),
+            ("w", false, "f32"),
+            ("dst0", true, "f32"),
+            ("dst1", true, "f32"),
+        ],
+        entries: &["cguided_pre", "cguided_ab", "cguided_apply"],
+    },
 ];
 
 struct Kernel {
