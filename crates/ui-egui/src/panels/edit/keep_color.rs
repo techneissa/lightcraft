@@ -460,7 +460,7 @@ mod tests {
         // each colour has its own eyedropper: the second one arms the tool that sets the second colour
         h.app.run("keepColor.addColor", json!({"color": "#2030cc"})).unwrap();
         h.step();
-        assert_eq!(h.request("ui.clickWidget", json!({"id": "button:keepColorPicker:1"}), T)["ok"], true);
+        assert_eq!(h.request("ui.clickWidget", json!({"id": "icon:keepColorPicker:1"}), T)["ok"], true);
         assert_eq!(super::pick_target(&h.app.ui.tool), Some(Some(1)));
         h.app.ui.tool.clear();
         assert_eq!(h.request("ui.clickWidget", json!({"id": "flyout:keepColorMore"}), T)["ok"], true);
