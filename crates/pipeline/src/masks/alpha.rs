@@ -171,13 +171,15 @@ pub(super) fn map_rows(p: &mut Plane, f: impl Fn(&mut f32) + Sync + Send) {
 
 /// What a render's masks are evaluated against besides their own definitions: [`alpha_key`] keys
 /// each alpha by the parts of it the mask reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AlphaKeys {
     /// The output frame and size (`Plan::geo`): every mask depends on it.
     pub geo: u64,
     /// The image the masks see, before exposure (`Plan::lin_key`): range masks, the Sky / Subject /
     /// Background heuristics, Auto Mask brushes and Refine Edges read it.
     pub image: u64,
+    /// The photo's depth field (`Plan::depth`): Depth Range masks read it (`0` when no depth is available).
+    pub depth: u64,
 }
 
 /// The alphas of the last render's visible masks, keyed by [`alpha_key`], and the brush parts
@@ -341,10 +343,15 @@ pub fn reads(m: &Mask) -> (bool, bool) {
     (image, exposure)
 }
 
+/// Whether mask `m` has any Depth Range component that reads the photo's depth field.
+pub fn reads_depth(m: &Mask) -> bool {
+    m.components.iter().any(|c| matches!(c.shape, MaskShape::DepthRange { .. }))
+}
+
 /// The key of mask `m`'s alpha in a render with `keys` and global exposure `ev`: everything the
 /// alpha is built from: its components, Refine Edges, Invert, the frame its coordinates are on
-/// ([`Mask::on_photo`]), the render's frame, and the image and exposure for the masks that read
-/// them ([`reads`]). Not its effects or Amount (they scale terms, not the alpha), not its
+/// ([`Mask::on_photo`]), the render's frame, and the image, exposure and depth for the masks that read
+/// them ([`reads`], [`reads_depth`]). Not its effects or Amount (they scale terms, not the alpha), not its
 /// components' names, its name or id.
 pub fn alpha_key(m: &Mask, keys: AlphaKeys, ev: f32) -> u64 {
     use std::hash::Hasher;
@@ -354,6 +361,9 @@ pub fn alpha_key(m: &Mask, keys: AlphaKeys, ev: f32) -> u64 {
     h.write_u64(if image { keys.image } else { 0 });
     h.write_u64(u64::from(image));
     h.write_u64(if exposure { u64::from(ev.to_bits()) | 1 << 32 } else { 0 });
+    if reads_depth(m) {
+        h.write_u64(keys.depth);
+    }
     h.write_u64(m.refine.to_bits());
     h.write_u64(u64::from(m.invert) | u64::from(m.on_photo) << 1);
     h.write_u64(m.components.len() as u64);

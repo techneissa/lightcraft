@@ -398,13 +398,61 @@ pub(super) fn color_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &eg
     }
 }
 
+/// Depth Range eyedropper: a click centres the selected mask's depth range on the clicked point's depth,
+/// and dragging a box samples the box's depth span (normalized frame coordinates: crop, rotation and zoom aware).
+pub(super) fn depth_range_pick(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap, from_pin: impl Fn(Pos2) -> bool) {
+    let sample = |app: &mut LightcraftApp, p: serde_json::Value| {
+        if let Err(e) = app.run("mask.sampleDepth", p) {
+            app.toast(ui.ctx(), e);
+        }
+    };
+    if resp.clicked()
+        && let Some(q) = resp.interact_pointer_pos()
+    {
+        let n = map.norm(q);
+        sample(app, json!({"x": n.x, "y": n.y}));
+        return;
+    }
+    let key = egui::Id::unique("depthRangeBox");
+    if resp.drag_started() {
+        let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos()).filter(|q| !from_pin(*q));
+        ui.data_mut(|d| match from {
+            Some(a) => {
+                d.insert_temp(key, (a, a));
+            }
+            None => {
+                d.remove_temp::<(Pos2, Pos2)>(key);
+            }
+        });
+    }
+    if resp.dragged()
+        && let Some(q) = resp.interact_pointer_pos()
+        && let Some((a, _)) = ui.data(|d| d.get_temp::<(Pos2, Pos2)>(key))
+    {
+        ui.data_mut(|d| d.insert_temp(key, (a, q)));
+    }
+    let Some((a, b)) = ui.data(|d| d.get_temp::<(Pos2, Pos2)>(key)) else { return };
+    if resp.drag_stopped() {
+        ui.data_mut(|d| d.remove_temp::<(Pos2, Pos2)>(key));
+        let (na, nb) = (map.norm(a), map.norm(b));
+        sample(app, json!({"x": na.x, "y": na.y, "x2": nb.x, "y2": nb.y}));
+        return;
+    }
+    if resp.dragged() {
+        let r = Rect::from_two_pos(a, b);
+        let p = ui.painter_at(resp.rect);
+        p.rect_stroke(r, 0.0, Stroke::new(2.0, Color32::from_black_alpha(160)), StrokeKind::Middle);
+        p.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Middle);
+    }
+}
+
 /// The Masking tool on the photo: outlines and handles of the selected mask, a pin per mask
 /// component (click selects its mask, drag moves the component), and brush painting. The mask
 /// itself shows as a rendered overlay ([`view_overlay`]).
 pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d_before: &DevelopSettings) {
     // a grip's drag moves its mask before anything is drawn, so the outline and handles are where the pointer is on this
     // frame, not where it was on the last one (#482)
-    let gripping = !matches!(app.ui.tool.as_str(), "colorRange" | "object" | "brush");
+    let gripping = !matches!(app.ui.tool.as_str(), "colorRange" | "depthRange" | "object" | "brush");
     let moved = gripping
         .then(|| {
             let grips = mask_grips(app, resp, map, d_before);
@@ -483,7 +531,7 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
     // never runs while it is open), so the eyedropper is handled here too.
     // Brush and Colour Range: a click or drag that starts on another mask's pin selects that mask
     // (no dab, no colour sample)
-    let over_pin = matches!(app.ui.tool.as_str(), "colorRange" | "brush") && {
+    let over_pin = matches!(app.ui.tool.as_str(), "colorRange" | "depthRange" | "brush") && {
         match pin_select(app, ui, resp, &grips) {
             PinSelect::Taken => return,
             PinSelect::Over => true,
@@ -495,6 +543,13 @@ pub(super) fn mask_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &eg
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
         color_range_pick(app, ui, resp, map, |q| other_pin_at(&grips, active, q).is_some());
+        return;
+    }
+    if app.ui.tool == "depthRange" {
+        if resp.hovered() && !over_pin {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
+        depth_range_pick(app, ui, resp, map, |q| other_pin_at(&grips, active, q).is_some());
         return;
     }
     if app.ui.tool == "object" {

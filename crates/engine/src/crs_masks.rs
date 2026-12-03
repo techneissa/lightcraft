@@ -238,8 +238,9 @@ fn component(m: &XmpValue, container: &str, aspect: f64) -> Result<Value, String
                 }
                 Some("3") => {
                     let q: Vec<f64> = text(r, "crs:DepthRange").unwrap_or("0 0 1 1").split_whitespace().filter_map(|v| v.parse().ok()).collect();
-                    let [a, b, c, _] = q[..] else { return Err("depth range".into()) };
-                    json!({"kind": "depthRange", "lo": b, "hi": c, "feather": (b - a).max(0.0)})
+                    let [a, b, c, d] = q[..] else { return Err("depth range".into()) };
+                    let (lf, hf) = ((b - a).max(0.0), (d - c).max(0.0));
+                    json!({"kind": "depthRange", "lo": b, "hi": c, "feather": 0.5 * (lf + hf), "lo_feather": lf, "hi_feather": hf})
                 }
                 _ => return Err("colour range".into()),
             }

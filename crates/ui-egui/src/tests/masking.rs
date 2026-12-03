@@ -124,7 +124,7 @@ fn icon_only_mask_buttons_keep_their_ids_and_create_their_masks() {
     assert!(!h.app.widgets.iter().any(|(id, _)| id.starts_with("maskNewLabel:")));
     let panel = h.app.widgets.iter().find(|(id, _)| id == "panel:right_panel").unwrap().1;
     let tiles: Vec<egui::Rect> = h.app.widgets.iter().filter(|(id, _)| id.starts_with("maskNew:")).map(|(_, r)| *r).collect();
-    assert_eq!(tiles.len(), 11);
+    assert_eq!(tiles.len(), 12);
     let left = tiles.iter().map(|r| r.left()).fold(f32::INFINITY, f32::min);
     let right = tiles.iter().map(|r| r.right()).fold(0.0, f32::max);
     let content_left = panel.left() + 7.0;
@@ -133,7 +133,7 @@ fn icon_only_mask_buttons_keep_their_ids_and_create_their_masks() {
     assert!((right - content_right).abs() < 2.0, "compact tiles end at {right}, panel content at {content_right}");
     assert!(tiles.iter().all(|r| (r.top() - tiles[0].top()).abs() < 1.0), "compact tiles should stay on one row: {tiles:?}");
     assert!(tiles.iter().all(|r| (r.width() - r.height()).abs() < 1.0), "compact tiles should be square: {tiles:?}");
-    for name in ["Subject", "Background", "People", "Object", "Sky", "Describe", "Brush", "Linear", "Radial", "Luminance", "Color"] {
+    for name in ["Subject", "Background", "People", "Object", "Sky", "Describe", "Brush", "Linear", "Radial", "Luminance", "Color", "Depth"] {
         assert!(h.view.a11y.iter().any(|n| n.role == "Button" && n.label == name), "a11y button missing: {name}");
     }
     // (the AI kinds wait on a model: their buttons only have to be there)
@@ -3187,4 +3187,54 @@ fn a_dragged_mask_grip_is_drawn_at_the_pointer_on_every_frame() {
         assert_eq!(develop(&h), before, "{kind}: one undo reverses the entire drag");
         exec(&mut h, "edit.redo", json!({}));
     }
+}
+
+/// Depth Range panel shows the depth bar with 4 accessible slider handles, keyboard arrow movement,
+/// Pick eyedropper toggle, and Show Depth Map overlay switch.
+#[test]
+fn depth_range_panel_handles_keyboard_eyedropper_and_depth_map() {
+    let mut h = detail("panel.masking");
+    h.view.ctx.enable_accesskit();
+    let id = h.app.session.active().expect("active photo");
+    let (w, ht) = (64usize, 32usize);
+    let lz: Vec<f32> = (0..w * ht).map(|i| (i % w) as f32 / (w - 1) as f32).collect();
+    let field = lightcraft_relight::Field::from_parts(w, ht, lz, vec![0.0; w * ht]).expect("field");
+    h.app.session.relight_test_field(id, field);
+
+    exec(&mut h, "mask.add", json!({"kind": "depthRange", "lo": 0.25, "hi": 0.65, "loFeather": 0.1, "hiFeather": 0.15}));
+    h.settle(SETTLE);
+    h.step();
+
+    for wid in
+        ["depthRange:0", "depthRangeLo:0", "depthRangeHi:0", "depthRangeLoFeather:0", "depthRangeHiFeather:0", "button:depthPick0", "check:depthMap0"]
+    {
+        assert!(h.app.widgets.iter().any(|(id, _)| id == wid), "missing widget {wid}");
+    }
+    for name in ["Near Limit", "Far Limit", "Near Feather", "Far Feather"] {
+        assert!(h.view.a11y.iter().any(|n| n.role == "Slider" && n.label == name), "a11y slider missing: {name}");
+    }
+
+    // Click Near Limit handle to focus it, then press ArrowRight to increase lo.
+    let (before_lo, _, _, _) = develop(&h).masks[0].components[0].shape.depth_range_params().unwrap();
+    click(&mut h, "depthRangeLo:0");
+    h.step();
+    h.request("ui.key", json!({"key": "Right"}), T);
+    h.step();
+    let (after_lo, _, _, _) = develop(&h).masks[0].components[0].shape.depth_range_params().unwrap();
+    assert!(after_lo > before_lo, "ArrowRight moves Near Limit right: {before_lo} -> {after_lo}");
+
+    // Pick arms the depthRange eyedropper tool.
+    click(&mut h, "button:depthPick0");
+    h.step();
+    assert_eq!(h.app.ui.tool, "depthRange");
+
+    // Show Depth Map activates Overlay::DepthMap (scroll panel so the checkbox is inside the viewport).
+    h.request("ui.scroll", json!({"dy": -200.0}), T);
+    h.settle(SETTLE);
+    click(&mut h, "check:depthMap0");
+    h.step();
+    assert!(h.app.ui.mask_depth_map);
+    let d = develop(&h);
+    let ov = crate::panels::detail::view_overlay(&h.app, &d, h.view.ctx.cumulative_frame_nr());
+    assert!(matches!(ov, lightcraft_pipeline::Overlay::DepthMap { .. }), "expected DepthMap overlay, got {ov:?}");
 }

@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use lightcraft_develop::Mask;
 use lightcraft_raster::Plane;
 
-use super::{AlphaKeys, alpha_key};
+use super::alpha_key;
 use crate::Plan;
 
 /// Which masks' planes are wanted.
@@ -52,7 +52,7 @@ pub fn wanted(masks: &[Mask], want: MaskWant) -> impl Iterator<Item = &Mask> {
 pub fn planes_signature(plan: &Plan<'_>, source: usize, want: MaskWant) -> u64 {
     use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
     let mut h = BuildHasherDefault::<DefaultHasher>::default().build_hasher();
-    let keys = AlphaKeys { geo: plan.geo, image: plan.lin_key };
+    let keys = plan.alpha_keys();
     let ev = plan.settings.light.exposure as f32;
     (want, source, plan.w, plan.h).hash(&mut h);
     plan.keep.map(|k| (k.x, k.y, k.w, k.h)).hash(&mut h);

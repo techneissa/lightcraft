@@ -139,9 +139,11 @@ pub(super) fn shape(h: &mut Words, shape: &MaskShape) {
             h.word(5);
             [lo, hi, lo_feather, hi_feather].iter().for_each(|v| h.f(**v));
         }
-        MaskShape::DepthRange { lo, hi, feather } => {
+        MaskShape::DepthRange { .. } => {
             h.word(6);
-            [lo, hi, feather].iter().for_each(|v| h.f(**v));
+            if let Some((lo, hi, lf, hf)) = shape.depth_range_params() {
+                [lo, hi, lf, hf].iter().for_each(|v| h.f(*v));
+            }
         }
         MaskShape::Subject { seg, detail, edge } => {
             h.word(7);

@@ -182,6 +182,9 @@ pub struct UiState {
     /// The overlay (on, mode) to go back to when Show Luminance Map is turned off.
     #[serde(skip)]
     pub luminance_map_restore: Option<(bool, String)>,
+    /// Masking: show the active Depth Range mask's greyscale depth map with the selected range tinted (`view.maskDepthMap`).
+    #[serde(skip)]
+    pub mask_depth_map: bool,
     /// Mirroring of the triangle / spiral crop guides (0..4).
     pub crop_overlay_orient: u8,
     pub crop_overlay: CropOverlay,
@@ -697,6 +700,7 @@ impl Default for UiState {
             unsaved_seen: false,
             frame_rate: std::env::var("LIGHTCRAFT_FPS").is_ok_and(|v| matches!(v.trim(), "1" | "on" | "true" | "yes")),
             luminance_map_restore: None,
+            mask_depth_map: false,
             view: ViewMode::Detail,
             left_panel: false,
             left_width: LEFT_WIDTH.default,

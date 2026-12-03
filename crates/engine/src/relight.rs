@@ -617,6 +617,18 @@ impl ExportRelight {
     }
 }
 
+/// Whether photo settings `s` need the photo's depth field (Relight is on, or any mask has a Depth Range component).
+pub fn needs_depth(s: &DevelopSettings) -> bool {
+    lightcraft_pipeline::relight::scene_of(s).is_some()
+        || s.masks.iter().any(|m| m.components.iter().any(|c| matches!(c.shape, lightcraft_develop::MaskShape::DepthRange { .. })))
+}
+
+/// Whether an export of settings `s` needs the photo's depth field (Relight is on, or a visible mask renders a Depth Range).
+pub fn export_needs_depth(s: &DevelopSettings) -> bool {
+    lightcraft_pipeline::relight::scene_of(s).is_some()
+        || s.masks.iter().any(|m| m.renders() && m.components.iter().any(|c| matches!(c.shape, lightcraft_develop::MaskShape::DepthRange { .. })))
+}
+
 impl Session {
     /// The key photo `p`'s field is kept under: its content and rotation, and whether the model can be used (a photo
     /// tried without it is tried again once it is installed).
@@ -650,11 +662,11 @@ impl Session {
         Ok(Maker { key: self.relight_key(p), guide: Box::new(guide), file, orientation: p.develop.orientation })
     }
 
-    /// What a render of `p` with settings `s` needs from Relight: the salt for its cache keys (0 while the light is
-    /// off: every other render keeps its key) and the field for its `SourceInfo`. Starts making the field when the
-    /// light is on and it is not there.
+    /// What a render of `p` with settings `s` needs from Relight / Depth Range: the salt for its cache keys (0 while
+    /// neither needs depth: every other render keeps its key) and the field for its `SourceInfo`. Starts making the
+    /// field when needed and it is not there.
     pub(crate) fn relight_for(&mut self, p: &Photo, s: &DevelopSettings) -> (u64, Option<Input>) {
-        if self.relight.is(Flag::Building) || lightcraft_pipeline::relight::scene_of(s).is_none() {
+        if self.relight.is(Flag::Building) || !needs_depth(s) {
             return (0, None);
         }
         let key = self.relight_key(p);
@@ -671,7 +683,7 @@ impl Session {
 
     /// [`Self::relight_for`]'s salt alone, starting nothing (the keys of the loupe's kept views).
     pub(crate) fn relight_salt(&self, p: &Photo, s: &DevelopSettings) -> u64 {
-        if lightcraft_pipeline::relight::scene_of(s).is_none() {
+        if !needs_depth(s) {
             return 0;
         }
         let key = self.relight_key(p);
@@ -705,11 +717,11 @@ impl Session {
         }
     }
 
-    /// Find photo `id`'s depth again after it was cancelled or failed (the section's Find Depth). Nothing while its
-    /// light is off (no model run, no kept field pushed out).
+    /// Find photo `id`'s depth again after it was cancelled or failed (the section's Find Depth). Nothing while
+    /// neither Relight nor a Depth Range mask uses it (no model run, no kept field pushed out).
     pub fn relight_retry(&mut self, id: PhotoId) {
         let Some(p) = self.catalog.photo(id).cloned() else { return };
-        if lightcraft_pipeline::relight::scene_of(&p.develop).is_none() {
+        if !needs_depth(&p.develop) {
             return;
         }
         let key = self.relight_key(&p);
@@ -723,13 +735,25 @@ impl Session {
         }
     }
 
-    /// Make photo `id`'s field now, on this thread, when Relight is on and it is not there (synchronous renders: the
-    /// CLI, MCP, tests). `Err` says why it can't be made.
+    /// Make photo `id`'s field now, on this thread, when Relight or a visible Depth Range mask needs it and it is not
+    /// there (synchronous renders: the CLI, MCP, tests). `Err` says why it can't be made.
     pub(crate) fn relight_now(&mut self, id: PhotoId) -> Result<(), String> {
         match self.relight_export(id) {
             Some(r) => r.fill(&mut []),
             None => Ok(()),
         }
+    }
+
+    /// Make (or wait for) photo `id`'s depth field now on this thread regardless of current settings (used by
+    /// synchronous Depth Range commands in CLI / MCP). `Err` says why it can't be made.
+    pub(crate) fn relight_find_now(&mut self, id: PhotoId) -> Result<Arc<Made>, String> {
+        let p = self.catalog.photo(id).cloned().ok_or("no such photo")?;
+        let key = self.relight_key(&p);
+        if let Some(m) = self.relight.get(&key) {
+            return Ok(m);
+        }
+        let maker = self.relight_maker(&p).ok();
+        self.relight.make_here(&key, maker)
     }
 
     /// Where photo `id`'s depth stands for the light presets, which place their lights by the subject's own depth: kept
@@ -755,18 +779,19 @@ impl Session {
     }
 
     /// Tests: photo `id` has `field` as its depth.
-    #[cfg(test)]
-    pub(crate) fn relight_test_field(&mut self, id: PhotoId, field: Field) {
+    pub fn relight_test_field(&mut self, id: PhotoId, field: Field) {
         let Some(p) = self.catalog.photo(id).cloned() else { return };
         let key = self.relight_key(&p);
         self.relight.put(&key, Ok(made(&key, field, Source::Model)));
     }
 
     /// For an export set up now and run later: photo `id`'s field, waited for or made in the export's worker
-    /// ([`ExportRelight::fill`]). `None` when the photo's light is off.
+    /// ([`ExportRelight::fill`]). `None` when neither Relight nor a visible Depth Range mask is active.
     pub(crate) fn relight_export(&mut self, id: PhotoId) -> Option<ExportRelight> {
         let p = self.catalog.photo(id)?.clone();
-        lightcraft_pipeline::relight::scene_of(&p.develop)?;
+        if !export_needs_depth(&p.develop) {
+            return None;
+        }
         let key = self.relight_key(&p);
         let made = self.relight.get(&key);
         let maker = if made.is_some() { None } else { self.relight_maker(&p).ok() };
@@ -1066,5 +1091,35 @@ mod tests {
             assert!(file_depth(&junk.to_string_lossy(), lightcraft_geom::Orientation::Normal).is_none());
             let _ = std::fs::remove_file(&junk);
         }
+    }
+
+    #[test]
+    fn depth_range_mask_samples_point_and_box_and_refuses_missing_depth() {
+        let mut s = Session::with_demo();
+        s.relight.root = None;
+        let id = s.catalog.photos().next().unwrap().id;
+        s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
+        // Without a model or photo depth, synchronous mask.add fails instead of silently adding an empty mask.
+        assert!(s.execute("mask.add", &json!({"kind": "depthRange"})).is_err());
+        assert!(s.develop_of(id).unwrap().masks.is_empty());
+
+        // With a synthetic left-to-right depth field, adding and sampling both point and box work.
+        let (w, h) = (64usize, 32usize);
+        let lz: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 / (w - 1) as f32).collect();
+        let field = Field::from_parts(w, h, lz, vec![0.0; w * h]).unwrap();
+        s.relight_test_field(id, field);
+
+        s.execute("mask.add", &json!({"kind": "depthRange", "lo": 0.0, "hi": 0.4, "loFeather": 0.05, "hiFeather": 0.1})).unwrap();
+        // Clicking near the far right centres the range around a higher depth.
+        let r = s.execute("mask.sampleDepth", &json!({"x": 0.8, "y": 0.5})).unwrap();
+        let (lo, hi) = (r["lo"].as_f64().unwrap(), r["hi"].as_f64().unwrap());
+        assert!(lo > 0.5 && hi > lo && hi <= 1.0, "point sample centred on far side: lo={lo} hi={hi}");
+        // Dragging a box across the near half spans a lower range.
+        let rb = s.execute("mask.sampleDepth", &json!({"x": 0.1, "y": 0.2, "x2": 0.4, "y2": 0.8})).unwrap();
+        let (blo, bhi) = (rb["lo"].as_f64().unwrap(), rb["hi"].as_f64().unwrap());
+        assert!(blo < 0.2 && bhi > 0.3 && bhi < 0.55, "box sample spans near half: lo={blo} hi={bhi}");
+        // Out-of-photo points and malformed boxes are rejected.
+        assert!(s.execute("mask.sampleDepth", &json!({"x": 1.5, "y": 0.5})).is_err());
+        assert!(s.execute("mask.sampleDepth", &json!({"x": 0.2, "y": 0.5, "x2": 0.6})).is_err());
     }
 }

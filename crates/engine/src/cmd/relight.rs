@@ -58,8 +58,8 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "relight.findDepth";
     let id = photo_id(p, c)?.or_else(|| s.active()).ok_or_else(|| bad(c, "no photo"))?;
     let photo = s.catalog.photo(id).ok_or_else(|| bad(c, format!("no photo {}", id.0)))?;
-    if lightcraft_pipeline::relight::scene_of(&photo.develop).is_none() {
-        return Err(bad(c, "Relight is off for this photo: raise Amount or Darken Surroundings first"));
+    if !crate::relight::needs_depth(&photo.develop) {
+        return Err(bad(c, "depth is not used on this photo: turn on Relight or add a Depth Range mask first"));
     }
     s.relight_retry(id);
     Ok(s.relight_status(id))

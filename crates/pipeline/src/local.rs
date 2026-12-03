@@ -212,6 +212,7 @@ pub(crate) fn prepare(
     q: Quality,
     planes: &mut Planes,
     mattes: Option<&Arc<masks::Mattes>>,
+    depth: Option<&lightcraft_relight::Field>,
     alphas: (&mut masks::AlphaCache, masks::AlphaKeys),
 ) -> Prepared {
     let log_l = planes.log_l.get_or_insert_with(|| Arc::new(timed("log_l", || img.map(log_lum)))).clone();
@@ -271,7 +272,8 @@ pub(crate) fn prepare(
     };
     let ev = s.light.exposure as f32;
     let (cache, keys) = alphas;
-    let masks = timed("masks", || masks::evaluate_cached(&s.masks, frame, img.width, img.height, &img, &log_l, ev, mattes, keys, cache));
+    let masks =
+        timed("masks", || masks::evaluate_cached_with_depth(&s.masks, frame, img.width, img.height, &img, &log_l, ev, mattes, depth, keys, cache));
     let (recolor, split) = (Vec::new(), Vec::new());
     Prepared { img, log_l, base, clarity_blur, texture_blur, sharpen_blur, dark, chroma_blur, air, masks, px_per_long, recolor, split }
 }

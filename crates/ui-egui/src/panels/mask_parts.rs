@@ -188,7 +188,7 @@ pub fn delete_selected(app: &mut LightcraftApp) -> bool {
 }
 
 /// The kinds of part, each a button: id, label, icon. The Create New Mask tiles (`masking.rs`) have these kinds too, and People.
-const KINDS: [(&str, &str, Icon); 10] = [
+const KINDS: [(&str, &str, Icon); 11] = [
     ("object", "Object", Icon::ObjectSelect),
     ("prompt", "Describe…", Icon::Describe),
     ("subject", "Subject", Icon::Subject),
@@ -199,6 +199,7 @@ const KINDS: [(&str, &str, Icon); 10] = [
     ("radial", "Radial Gradient", Icon::Radial),
     ("luminanceRange", "Luminance Range", Icon::Sliders),
     ("colorRange", "Color Range", Icon::Picker),
+    ("depthRange", "Depth Range", Icon::Stack),
 ];
 
 /// Under the selected mask: Add · Subtract · Intersect for the next part, and a button for each kind of part.
@@ -248,7 +249,7 @@ pub(super) fn add_part(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str,
 /// A submask just added from a menu starts its tool as picking its row would (a gradient its handles, a colour range
 /// the picker): the Brush and Object start theirs when they are added.
 pub(super) fn start_tool(app: &mut LightcraftApp, mask: u32, kind: &str) {
-    if !matches!(kind, "linear" | "radial" | "colorRange" | "luminanceRange") {
+    if !matches!(kind, "linear" | "radial" | "colorRange" | "luminanceRange" | "depthRange") {
         return;
     }
     let last = app
@@ -366,6 +367,7 @@ fn has_settings(app: &LightcraftApp, shape: &MaskShape) -> bool {
         }
         MaskShape::Brush { .. }
         | MaskShape::LuminanceRange { .. }
+        | MaskShape::DepthRange { .. }
         | MaskShape::ColorRange { .. }
         | MaskShape::Object { .. }
         | MaskShape::Prompt { .. }

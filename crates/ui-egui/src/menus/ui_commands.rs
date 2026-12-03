@@ -140,6 +140,7 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.maskOverlayMode", "Cycle Mask Overlay Mode", None, "View>Mask Overlay"),
     ("view.maskOverlayColor", "Cycle Mask Overlay Color", None, "View>Mask Overlay"),
     ("view.maskPins", "Mask Pins", None, "View>Mask Overlay"),
+    ("view.maskDepthMap", "Show Depth Map", None, ""),
     // {mode?: auto | always | selected | never}: when spot and mask pins show (steps to the next
     // mode when omitted; Shift+H, like Classic's H for pins, since H opens Remove). View ▸ Tool
     // Overlay and the Remove panel list the modes.

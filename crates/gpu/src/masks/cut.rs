@@ -362,7 +362,7 @@ pub(crate) fn masks_for_cut(
         cut,
         whole_cut,
         keep,
-        keys: AlphaKeys { geo: plan.geo, image: plan.lin_key },
+        keys: plan.alpha_keys(),
         ev: s.light.exposure as f32,
         planes: planes.as_deref(),
         old: &old,
@@ -414,7 +414,7 @@ pub(crate) fn want_planes(
     }
 
     let ev = plan.settings.light.exposure as f32;
-    let keys = AlphaKeys { geo: plan.geo, image: plan.lin_key };
+    let keys = plan.alpha_keys();
 
     // Snapshot matching kept alphas from `store` without mutating or evicting anything.
     let kept: Vec<Kept> = match store {

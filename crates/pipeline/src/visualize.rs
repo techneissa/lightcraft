@@ -52,6 +52,9 @@ pub enum Overlay {
     /// sliders): the photo dimmed and drained of colour outside the mask, in full colour inside, with an amber glow
     /// on the fade between.
     MaskRange(u16),
+    /// The photo's depth map in greys (near white, far black) with mask `id`'s selected range tinted in `color` at
+    /// `opacity` (0..100).
+    DepthMap { id: u16, color: [u8; 3], opacity: u8 },
     /// The evaluated alpha of every visible mask that has components, drawn as one `view` in
     /// `color` at `opacity` (0..100; the colour views only) — every mask's region at once.
     AllMasks { view: MaskView, color: [u8; 3], opacity: u8 },
@@ -172,6 +175,7 @@ impl Overlay {
             Overlay::Spots(t) => (2, t as f64),
             Overlay::Mask { id, view, color, opacity } => (3, pack_mask(id, view, color, opacity) as f64),
             Overlay::MaskRange(id) => (15, id as f64),
+            Overlay::DepthMap { id, color, opacity } => (17, pack_mask(id, MaskView::Color, color, opacity) as f64),
             Overlay::AllMasks { view, color, opacity } => (5, pack_mask(0, view, color, opacity) as f64),
             Overlay::HdrRange => (4, 0.0),
             Overlay::ClipShadows => (6, 0.0),
@@ -192,6 +196,12 @@ impl Overlay {
             14 => Overlay::ColorSwapBefore(v as u8),
             15 if v.is_finite() && v >= 0.0 => Overlay::MaskRange(v.min(u16::MAX as f64) as u16),
             16 => Overlay::KeepColorRange,
+            17 if v.is_finite() && v >= 0.0 => {
+                let Overlay::Mask { id, color, opacity, .. } = unpack_mask(v as u64) else {
+                    return Overlay::None;
+                };
+                Overlay::DepthMap { id, color, opacity }
+            }
             2 => Overlay::Spots(v.clamp(0.0, 100.0) as u8),
             3 if v.is_finite() && v >= 0.0 => unpack_mask(v as u64),
             4 => Overlay::HdrRange,
@@ -228,6 +238,7 @@ impl Overlay {
             Overlay::Spots(t) => 0x2000 + t as u64,
             Overlay::Mask { id, view, color, opacity } => 3 << 60 | pack_mask(id, view, color, opacity),
             Overlay::MaskRange(id) => 0x1300_0000 + id as u64,
+            Overlay::DepthMap { id, color, opacity } => 7 << 60 | pack_mask(id, MaskView::Color, color, opacity),
             Overlay::AllMasks { view, color, opacity } => 5 << 60 | pack_mask(0, view, color, opacity),
             Overlay::HdrRange => 0x4000,
             Overlay::ClipShadows => 0x5000,
@@ -279,6 +290,7 @@ impl Overlay {
                 | Overlay::KeepColorRange
                 | Overlay::Mask { .. }
                 | Overlay::MaskRange(_)
+                | Overlay::DepthMap { .. }
                 | Overlay::ClipShadows
                 | Overlay::ClipHighlights
                 | Overlay::ClipWarnings
@@ -287,10 +299,12 @@ impl Overlay {
         )
     }
 
-    /// The mask an [`Overlay::Mask`] or [`Overlay::MaskRange`] shows (if it exists in `s` and has components).
+    /// The mask an [`Overlay::Mask`], [`Overlay::MaskRange`] or [`Overlay::DepthMap`] shows (if it exists in `s` and has components).
     pub fn mask(self, s: &DevelopSettings) -> Option<&lightcraft_develop::Mask> {
         match self {
-            Overlay::Mask { id, .. } | Overlay::MaskRange(id) => s.masks.iter().find(|m| m.id == id as u32 && !m.components.is_empty()),
+            Overlay::Mask { id, .. } | Overlay::MaskRange(id) | Overlay::DepthMap { id, .. } => {
+                s.masks.iter().find(|m| m.id == id as u32 && !m.components.is_empty())
+            }
             _ => None,
         }
     }
@@ -381,6 +395,11 @@ pub fn apply(img: &mut Rgba8, o: Overlay, plan: &Plan<'_>, plane: Option<&Plane>
         Overlay::MaskRange(_) => {
             if let Some(a) = plane.filter(|a| (a.width, a.height) == (img.width, img.height)) {
                 mask_range_view(img, a);
+            }
+        }
+        Overlay::DepthMap { color, opacity, .. } => {
+            if let Some(depth) = &plan.depth {
+                depth_map_view(img, &depth.field, &plan.frame, plane.filter(|a| (a.width, a.height) == (img.width, img.height)), color, opacity);
             }
         }
         Overlay::ClipShadows => clipping(img, false),
@@ -504,6 +523,32 @@ fn mask_range_view(img: &mut Rgba8, a: &Plane) {
             let out = crate::color_match::range_view(d, a.data[y * w + x], accent);
             let s: [f32; 3] = std::array::from_fn(|r| to_srgb[r][0] * out[0] + to_srgb[r][1] * out[1] + to_srgb[r][2] * out[2]);
             *px = [encode_srgb8(s[0]), encode_srgb8(s[1]), encode_srgb8(s[2]), 255];
+        }
+    });
+}
+
+/// Draw the photo's depth map in greys (near white, far black) with optional mask alpha `alpha`
+/// tinted in `color` at `opacity` (0..100).
+pub fn depth_map_view(
+    img: &mut Rgba8,
+    field: &lightcraft_relight::Field,
+    frame: &crate::geometry::Frame,
+    alpha: Option<&Plane>,
+    color: [u8; 3],
+    opacity: u8,
+) {
+    let op = opacity.min(100) as f32 / 100.0;
+    let col = color.map(|c| c as f32);
+    let (w, h) = (img.width, img.height);
+    let map = frame.for_mask(true).out_to_mask(w, h);
+    for_rows(&mut img.data, w, |y, row| {
+        for (x, px) in row.iter_mut().enumerate() {
+            let n = map.apply(lightcraft_geom::Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            let d = field.norm_depth_at(n.x as f32, n.y as f32);
+            let grey = (1.0 - d) * 255.0;
+            let a = alpha.map_or(0.0, |p| p.data[y * w + x].clamp(0.0, 1.0));
+            let out: [u8; 3] = std::array::from_fn(|c| (grey + (col[c] - grey) * a * op).round().clamp(0.0, 255.0) as u8);
+            *px = [out[0], out[1], out[2], 255];
         }
     });
 }

@@ -1473,7 +1473,17 @@ pub fn render(
         Err(m) => {
             let img = host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(&lin, w, h))).clone();
             let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
-            lightcraft_pipeline::masks::evaluate_one(m, &plan.frame, w, h, &img, &l, s.light.exposure as f32, plan.mattes.as_deref())
+            lightcraft_pipeline::masks::evaluate_one_with_depth(
+                m,
+                &plan.frame,
+                w,
+                h,
+                &img,
+                &l,
+                s.light.exposure as f32,
+                plan.mattes.as_deref(),
+                plan.depth.as_ref().map(|d| d.field.as_ref()),
+            )
         }
     });
     // a sharpening view: the detail planes this render sharpened with

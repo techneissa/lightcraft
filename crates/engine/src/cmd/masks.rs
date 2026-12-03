@@ -17,11 +17,85 @@ const PICKED_COLORS: usize = 5;
 /// How many colours one box dragged with the eyedropper may add.
 const BOX_COLORS: usize = 4;
 
-/// Caps a colour-range shape's sample list at [`MAX_COLOR_RANGE_SAMPLES`] (render cost is pixels x samples).
-fn cap_color_range_samples(shape: &mut MaskShape) {
+/// Caps a colour-range shape's sample list at [`MAX_COLOR_RANGE_SAMPLES`] (render cost is pixels x samples),
+/// and sanitizes a depth-range shape's bounds and feathers to `0..=1` with `lo <= hi`.
+fn sanitize_shape(shape: &mut MaskShape) {
     if let MaskShape::ColorRange { samples, .. } = shape {
         samples.truncate(MAX_COLOR_RANGE_SAMPLES);
+    } else if let Some((lo, hi, lf, hf)) = shape.depth_range_params() {
+        *shape = MaskShape::depth_range(lo, hi, lf, hf);
     }
+}
+
+/// Sample the photo's normalized depth (`0` near .. `1` far) at a single normalized image point `at`,
+/// using the median of a tiny 3×3 neighbourhood around the mapped point (`None` if outside `[0, 1]²`).
+fn sample_depth_point(field: &lightcraft_relight::Field, at: Point, map_pt: &impl Fn(Point) -> Point) -> Option<f64> {
+    if !(at.x.is_finite() && at.y.is_finite() && (0.0..=1.0).contains(&at.x) && (0.0..=1.0).contains(&at.y)) {
+        return None;
+    }
+    let q = map_pt(at);
+    if !(q.x.is_finite() && q.y.is_finite() && (0.0..=1.0).contains(&q.x) && (0.0..=1.0).contains(&q.y)) {
+        return None;
+    }
+    let (dx, dy) = (1.0 / field.width.max(1) as f64, 1.0 / field.height.max(1) as f64);
+    let mut vals = Vec::with_capacity(9);
+    for oy in -1..=1 {
+        for ox in -1..=1 {
+            let u = (q.x + f64::from(ox) * dx).clamp(0.0, 1.0) as f32;
+            let v = (q.y + f64::from(oy) * dy).clamp(0.0, 1.0) as f32;
+            let d = field.norm_depth_at(u, v);
+            if d.is_finite() {
+                vals.push(d);
+            }
+        }
+    }
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(f32::total_cmp);
+    Some(f64::from(vals[vals.len() / 2]))
+}
+
+/// Sample the photo's normalized depth span `(lo, hi)` over a normalized image rectangle `(a, b)`,
+/// using the 5th and 95th percentiles across a 24×24 grid inside the clipped rectangle (`None` if outside).
+fn sample_depth_box(field: &lightcraft_relight::Field, a: Point, b: Point, map_pt: &impl Fn(Point) -> Point) -> Option<(f64, f64)> {
+    if !(a.x.is_finite() && a.y.is_finite() && b.x.is_finite() && b.y.is_finite()) {
+        return None;
+    }
+    let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+    let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
+    if x1 < 0.0 || x0 > 1.0 || y1 < 0.0 || y0 > 1.0 {
+        return None;
+    }
+    let (x0, x1) = (x0.clamp(0.0, 1.0), x1.clamp(0.0, 1.0));
+    let (y0, y1) = (y0.clamp(0.0, 1.0), y1.clamp(0.0, 1.0));
+    const N: usize = 24;
+    let mut vals = Vec::with_capacity(N * N);
+    for iy in 0..N {
+        let ty = if N > 1 { iy as f64 / (N - 1) as f64 } else { 0.5 };
+        let y = y0 + (y1 - y0) * ty;
+        for ix in 0..N {
+            let tx = if N > 1 { ix as f64 / (N - 1) as f64 } else { 0.5 };
+            let x = x0 + (x1 - x0) * tx;
+            let q = map_pt(Point::new(x, y));
+            if q.x.is_finite() && q.y.is_finite() && (0.0..=1.0).contains(&q.x) && (0.0..=1.0).contains(&q.y) {
+                let d = field.norm_depth_at(q.x as f32, q.y as f32);
+                if d.is_finite() {
+                    vals.push(d);
+                }
+            }
+        }
+    }
+    if vals.is_empty() {
+        return None;
+    }
+    vals.sort_by(f32::total_cmp);
+    let (lo_i, hi_i) = if vals.len() >= 10 {
+        (((vals.len() - 1) as f64 * 0.05).round() as usize, ((vals.len() - 1) as f64 * 0.95).round() as usize)
+    } else {
+        (0, vals.len() - 1)
+    };
+    Some((f64::from(vals[lo_i]), f64::from(vals[hi_i])))
 }
 
 fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
@@ -47,6 +121,14 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
             lo_feather: f64_or(p, "loFeather", 0.1),
             hi_feather: f64_or(p, "hiFeather", 0.1),
         },
+        "depthRange" => {
+            let lo = f64_or(p, "lo", 0.0);
+            let hi = f64_or(p, "hi", 0.5);
+            let feather = f64_or(p, "feather", 0.1);
+            let lf = p.get("loFeather").or_else(|| p.get("lo_feather")).and_then(Value::as_f64).unwrap_or(feather);
+            let hf = p.get("hiFeather").or_else(|| p.get("hi_feather")).and_then(Value::as_f64).unwrap_or(feather);
+            MaskShape::depth_range(lo, hi, lf, hf)
+        }
         "colorRange" => {
             let samples: Vec<[f64; 3]> = p
                 .get("samples")
@@ -86,7 +168,9 @@ fn shape_from(kind: &str, p: &Value, c: &str) -> Result<MaskShape> {
         other => {
             return Err(bad(
                 c,
-                format!("unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt)"),
+                format!(
+                    "unknown mask kind `{other}` (brush|linear|radial|sky|subject|background|luminanceRange|depthRange|colorRange|object|prompt)"
+                ),
             ));
         }
     })
@@ -145,6 +229,8 @@ enum Later {
     /// Background mode: the Subject, Sky or Background selection is computed first; the mask (or
     /// part) is added when found, as for Describe, so no rough mask shows while SAM 3 runs.
     Concept(super::concepts::Concept),
+    /// Background mode: Depth Range started finding the photo's depth; report its status in the result.
+    Depth,
 }
 
 /// Compute the segmentation of a new AI shape (Object with clicks, Prompt) — or, in background
@@ -202,6 +288,15 @@ fn resolve_ai(s: &mut Session, shape: &mut MaskShape, c: &str) -> Result<Later> 
             let found = s.segment_concept(id, &c).map_err(ai_err)?;
             super::concepts::store(shape, found, &c)?;
         }
+        MaskShape::DepthRange { .. } => {
+            if background {
+                s.relight_prepare(id);
+                return Ok(Later::Depth);
+            }
+            if s.relight_made(id).is_none() {
+                s.relight_find_now(id).map_err(ai_err)?;
+            }
+        }
         _ => {}
     }
     Ok(Later::Nothing)
@@ -216,6 +311,11 @@ fn queue_later(s: &mut Session, later: Later, mask: u32, comp: usize, mut out: V
             let id = s.active().ok_or_else(|| ai_err("no active photo"))?;
             segment(s, |s| s.segment_clicks_later(id, mask, comp, hint, exclude, boxes))?;
             out["pending"] = json!(true);
+        }
+        Later::Depth => {
+            if let Some(id) = s.active() {
+                out["depth"] = s.relight_status(id);
+            }
         }
     }
     Ok(out)
@@ -343,7 +443,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Create New Mask",
             [],
             None,
-            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi…; object: points/exclude [[x,y],…], boxes [{x0,y0,x1,y1,exclude?},…] (the object inside each box; exclude: taken away); prompt: text, region? [x0,y0,x1,y1] normalized, looked in only; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; in the app a prompt returns {pending} and the mask appears when found",
+            "{kind: brush|linear|radial|sky|subject|background|luminanceRange|depthRange|colorRange|object|prompt, ...shape params (start/end, center/rx/ry/angle/feather, lo/hi/loFeather/hiFeather…; object: points/exclude [[x,y],…], boxes [{x0,y0,x1,y1,exclude?},…] (the object inside each box; exclude: taken away); prompt: text, region? [x0,y0,x1,y1] normalized, looked in only; object/prompt: seg? a stored segmentation, no model needed), name?} — AI kinds need the SAM 3 model; depthRange needs photo depth or the depth model; in the app a prompt returns {pending} and the mask appears when found",
             has_active,
             |s, p| {
                 let kind = str_param(p, "kind").unwrap_or("radial").to_string();
@@ -520,7 +620,7 @@ pub fn specs() -> Vec<CommandSpec> {
         cmd!("mask.update", "Update Mask Shape", [], None, "{id?, component?: index (0), shape: MaskShape JSON}", has_active, |s, p| {
             let mut shape: MaskShape =
                 serde_json::from_value(p.get("shape").cloned().unwrap_or_default()).map_err(|e| bad("mask.update", e.to_string()))?;
-            cap_color_range_samples(&mut shape);
+            sanitize_shape(&mut shape);
             let comp = optional_index(p, "component", "mask.update")?.unwrap_or(0);
             let mid = mask_id(p, s.active_mask, "mask.update")?;
             // a Subject, Sky or Background without its selection asks SAM 3 here too (as `mask.add` does), so a
@@ -588,6 +688,98 @@ pub fn specs() -> Vec<CommandSpec> {
                     Ok(())
                 })?;
                 Ok(json!({"samples": out}))
+            }
+        ),
+        cmd!(
+            "mask.sampleDepth",
+            "Sample Mask Depth",
+            [],
+            None,
+            "{x, y: normalized image point, x2?, y2?: opposite corner of a box to sample its depth span, id?, component?} — the depth range of the selected mask (its first depth-range component) samples the photo's depth there (a click centres the range on that depth; a box sets the range to the box's depth span) → {lo, hi, loFeather, hiFeather, sampled}",
+            has_active,
+            |s, p| {
+                let c = "mask.sampleDepth";
+                let mid = mask_id(p, s.active_mask, c)?;
+                let comp = optional_index(p, "component", c)?;
+                let (x, y) = (super::f64_req(p, "x", c)?, super::f64_req(p, "y", c)?);
+                let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+                let corner = match (p.get("x2").and_then(Value::as_f64), p.get("y2").and_then(Value::as_f64)) {
+                    (Some(x2), Some(y2)) => Some(Point::new(x2, y2)),
+                    (None, None) => None,
+                    _ => return Err(bad(c, "a box needs both x2 and y2")),
+                };
+                let made = match s.relight_made(id) {
+                    Some(m) => m,
+                    None if s.segmenter.background => {
+                        s.relight_prepare(id);
+                        let st = s.relight_status(id);
+                        let msg = if st["finding"].as_bool() == Some(true) {
+                            "still finding this photo's depth — try again once it is ready".to_string()
+                        } else if let Some(e) = st["error"].as_str() {
+                            format!("depth is not available: {e}")
+                        } else {
+                            "depth is not available for this photo yet".to_string()
+                        };
+                        return Err(ai_err(msg));
+                    }
+                    None => s.relight_find_now(id).map_err(ai_err)?,
+                };
+                let d = s.develop_of(id).unwrap_or_default();
+                let frame = s.mask_frame(id, &d);
+                let map_pt = |pt: Point| match &frame {
+                    Some(f) => f.for_mask(true).norm_to_mask(pt),
+                    None => pt,
+                };
+                let field = &made.input.field;
+                let at = Point::new(x, y);
+                let sampled_box = match corner {
+                    Some(b) => {
+                        let (slo, shi) = sample_depth_box(field, at, b, &map_pt).ok_or_else(|| bad(c, "the box is outside the photo"))?;
+                        (Some((slo, shi)), None)
+                    }
+                    None => {
+                        let val = sample_depth_point(field, at, &map_pt).ok_or_else(|| bad(c, "the point is outside the photo"))?;
+                        (None, Some(val))
+                    }
+                };
+                let mut result = (0.0, 1.0, 0.0, 0.0);
+                masks_edit(s, c, "Depth Range", |masks, _| {
+                    let i = find(masks, mid, c)?;
+                    let k = comp
+                        .or_else(|| masks[i].components.iter().position(|x| matches!(x.shape, MaskShape::DepthRange { .. })))
+                        .ok_or_else(|| bad(c, "the mask has no depth range"))?;
+                    let Some((cur_lo, cur_hi, lf, hf)) = masks[i].components.get(k).and_then(|x| x.shape.depth_range_params()) else {
+                        return Err(bad(c, "not a depth range component"));
+                    };
+                    let (mut nlo, mut nhi) = match sampled_box {
+                        (Some((slo, shi)), None) => (slo.clamp(0.0, 1.0), shi.clamp(0.0, 1.0)),
+                        (None, Some(center)) => {
+                            let half = ((cur_hi - cur_lo) * 0.5).clamp(0.04, 0.20);
+                            ((center - half).clamp(0.0, 1.0), (center + half).clamp(0.0, 1.0))
+                        }
+                        _ => (cur_lo, cur_hi),
+                    };
+                    if nhi - nlo < 0.02 {
+                        let mid = 0.5 * (nlo + nhi);
+                        nlo = (mid - 0.01).clamp(0.0, 0.98);
+                        nhi = (nlo + 0.02).min(1.0);
+                    }
+                    masks[i].components[k].shape = MaskShape::depth_range(nlo, nhi, lf, hf);
+                    result = (nlo, nhi, lf, hf);
+                    Ok(())
+                })?;
+                let sampled_json = match sampled_box {
+                    (Some((slo, shi)), None) => json!([slo, shi]),
+                    (None, Some(val)) => json!(val),
+                    _ => Value::Null,
+                };
+                Ok(json!({
+                    "lo": result.0,
+                    "hi": result.1,
+                    "loFeather": result.2,
+                    "hiFeather": result.3,
+                    "sampled": sampled_json,
+                }))
             }
         ),
         cmd!(
@@ -1518,7 +1710,7 @@ mod tests_color_range {
         if let MaskShape::ColorRange { samples, .. } = &mut shape {
             samples.resize(1000, samples[0]);
         }
-        cap_color_range_samples(&mut shape);
+        sanitize_shape(&mut shape);
         let MaskShape::ColorRange { samples, .. } = shape else { panic!() };
         assert_eq!(samples.len(), MAX_COLOR_RANGE_SAMPLES);
     }

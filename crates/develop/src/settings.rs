@@ -1293,10 +1293,18 @@ pub enum MaskShape {
         lo_feather: f64,
         hi_feather: f64,
     },
+    /// Depth range (0 = near, 1 = far): full selection in `[lo, hi]`, fading out over `lo_feather`
+    /// towards near and `hi_feather` towards far. Old edits stored a single symmetric `feather`;
+    /// `lo_feather` / `hi_feather` fall back to `feather` when absent.
     DepthRange {
         lo: f64,
         hi: f64,
+        #[serde(default)]
         feather: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lo_feather: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        hi_feather: Option<f64>,
     },
     /// AI / automatic selections, evaluated by a segmenter.
     Subject {
@@ -1450,6 +1458,29 @@ impl MaskShape {
             MaskShape::Prompt { region: Some(r), .. } => prompt_region(*r),
             _ => None,
         }
+    }
+
+    /// Create a Depth Range mask shape with sanitized near/far bounds and independent near/far feathers (0..=1).
+    pub fn depth_range(lo: f64, hi: f64, lo_feather: f64, hi_feather: f64) -> Self {
+        let clamp01 = |v: f64, fallback: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { fallback };
+        let lo = clamp01(lo, 0.0);
+        let hi = clamp01(hi, 1.0).max(lo);
+        let lf = clamp01(lo_feather, 0.0);
+        let hf = clamp01(hi_feather, 0.0);
+        MaskShape::DepthRange { lo, hi, feather: 0.5 * (lf + hf), lo_feather: Some(lf), hi_feather: Some(hf) }
+    }
+
+    /// Resolved `(lo, hi, lo_feather, hi_feather)` for a [`MaskShape::DepthRange`], sanitized to `0..=1`
+    /// with `lo <= hi`. Old edits that stored only `feather` use it for both ends.
+    pub fn depth_range_params(&self) -> Option<(f64, f64, f64, f64)> {
+        let MaskShape::DepthRange { lo, hi, feather, lo_feather, hi_feather } = self else { return None };
+        let clamp01 = |v: f64, fallback: f64| if v.is_finite() { v.clamp(0.0, 1.0) } else { fallback };
+        let lo = clamp01(*lo, 0.0);
+        let hi = clamp01(*hi, 1.0).max(lo);
+        let f = clamp01(*feather, 0.0);
+        let lf = lo_feather.map_or(f, |v| clamp01(v, f));
+        let hf = hi_feather.map_or(f, |v| clamp01(v, f));
+        Some((lo, hi, lf, hf))
     }
 
     /// The segmentation mask data for shapes that carry one (Object, Describe/Prompt, Subject, Sky, Background).
@@ -2062,5 +2093,26 @@ impl Default for Reflection {
             area: Vec::new(),
             glare: Default::default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod depth_range_tests {
+    use super::*;
+
+    #[test]
+    fn depth_range_loads_legacy_symmetric_feather_and_round_trips_independent_feathers() {
+        let old = r#"{"kind":"depthRange","lo":0.2,"hi":0.6,"feather":0.15}"#;
+        let shape: MaskShape = serde_json::from_str(old).expect("legacy depthRange JSON loads");
+        let (lo, hi, lf, hf) = shape.depth_range_params().expect("depth range params");
+        assert!((lo - 0.2).abs() < 1e-9 && (hi - 0.6).abs() < 1e-9);
+        assert!((lf - 0.15).abs() < 1e-9 && (hf - 0.15).abs() < 1e-9);
+
+        let asymmetric = MaskShape::depth_range(0.25, 0.7, 0.05, 0.2);
+        let json = serde_json::to_string(&asymmetric).expect("serialize");
+        let back: MaskShape = serde_json::from_str(&json).expect("deserialize");
+        let (lo2, hi2, lf2, hf2) = back.depth_range_params().expect("round-trip params");
+        assert!(lo2 < hi2 && lf2 < hf2);
+        assert!((lf2 - 0.05).abs() < 1e-9 && (hf2 - 0.2).abs() < 1e-9);
     }
 }
