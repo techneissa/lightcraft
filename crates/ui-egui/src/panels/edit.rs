@@ -21,6 +21,7 @@ use crate::widgets::{BAND_COLORS, SliderOut, divider, flyout_row, hex, register,
 mod area_rows;
 mod color_swap;
 mod curve;
+mod favorites;
 mod grading;
 mod hdr_flow;
 mod histogram;
@@ -78,7 +79,11 @@ fn camera_line(app: &LightcraftApp, ui: &mut egui::Ui, id: PhotoId, t: &Tokens) 
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     fix_label_column(ui);
+    // every slider here can be right-clicked into the Favorites section (`crate::favorites`)
+    crate::favorites::enter(ui.ctx(), app, crate::favorites::Tab::Edit);
     show_sections(app, ui, id);
+    crate::favorites::leave(ui.ctx());
+    crate::favorites::apply_pending(app, ui.ctx());
     crate::widgets::label_column::release(ui);
 }
 
@@ -217,6 +222,7 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         });
     }
     divider(ui);
+    favorites::section(app, ui, &d, raw);
 
     let light = |app: &mut LightcraftApp, ui: &mut egui::Ui| {
         section(app, ui, &d, "light", "Light", |app, ui, d| {

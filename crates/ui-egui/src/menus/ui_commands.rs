@@ -388,6 +388,10 @@ pub const UI_COMMANDS: &[UiCommand] = &[
     ("view.editSectionShow", "Show or Hide Edit Section", None, ""),
     ("view.editSectionMove", "Move Edit Section", None, ""),
     ("view.editSectionsReset", "Reset Edit Sections", None, ""),
+    // the favourite sliders of the Edit and Masks tabs (a slider's right-click menu): {tab: edit | masks,
+    // control, favorite?} adds, removes or (without `favorite`) toggles one; get lists both
+    ("favorites.set", "Add or Remove Favorite Slider", None, ""),
+    ("favorites.get", "Favorite Sliders", None, ""),
     // the tool strip's icons: {order?}; {tool, direction: up | down | before}
     ("view.toolStrip", "Arrange Tool Strip", None, ""),
     ("view.toolStripMove", "Move Tool Strip Icon", None, ""),

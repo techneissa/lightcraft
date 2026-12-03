@@ -207,6 +207,13 @@ pub struct UiState {
     pub sidebar: crate::sidebar::SidebarLayout,
     /// The Edit panel's sections: their order and which are hidden (`panels/edit_sections.rs`).
     pub edit_sections: crate::panels::edit_sections::EditSectionLayout,
+    /// The Edit tab's favourite sliders (control ids, in the order they were added), shown together in its Favorites
+    /// section. An app preference, not part of any photo's edit (`favorites.rs`).
+    #[serde(deserialize_with = "lenient_ids")]
+    pub edit_favorites: Vec<String>,
+    /// The Masks tab's favourite sliders (local adjustment keys), kept apart from the Edit tab's list.
+    #[serde(deserialize_with = "lenient_ids")]
+    pub mask_favorites: Vec<String>,
     /// The tool strip's icons, top to bottom (`panels/tool_strip_order.rs`).
     pub tool_strip: crate::panels::tool_strip_order::ToolStripOrder,
     /// What settings files said before [`UiState::sidebar`]: the ids of the folded sections. Read
@@ -751,6 +758,8 @@ impl Default for UiState {
             map_filter_bar: true,
             sidebar: Default::default(),
             edit_sections: Default::default(),
+            edit_favorites: Vec::new(),
+            mask_favorites: Vec::new(),
             tool_strip: Default::default(),
             collapsed_sidebar: Vec::new(),
             name_edit: None,

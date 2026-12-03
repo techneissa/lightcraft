@@ -686,6 +686,8 @@ pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, 
         ui.data_mut(|m| m.remove::<f64>(g.scrub_id()));
     }
     update_typing_gesture(ui, &g, &value_resp, &mut typing);
+    // right-click: add to or remove from the tab's Favorites (only where a tab opened a scope: `favorites`)
+    crate::favorites::row_menu(ui, spec.id, id, [&resp, &label_resp, &value_resp], label_rect.union(track_rect).union(value_rect), enabled);
     let mut out = SliderOut::default();
     // the thumb: a click there doesn't move the value, and resting on it says how to reset (the rest
     // of the track, which is clicked and dragged, gets no tooltip)

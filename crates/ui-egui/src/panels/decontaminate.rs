@@ -8,10 +8,13 @@ use super::edit::apply_slider_out;
 use crate::LightcraftApp;
 use crate::widgets::slider;
 
+/// The slider's key (`mask.decontaminate`).
+pub(super) const ID: &str = "decontaminate";
+
 /// The slider of mask `m`: it resets to the amount the mask started with (100 for Background, 0 for most kinds).
-fn spec_for(m: &Mask) -> ControlSpec {
+pub(super) fn spec_for(m: &Mask) -> ControlSpec {
     ControlSpec {
-        id: "decontaminate",
+        id: ID,
         label: "Decontaminate",
         section: Section::Light,
         min: 0.0,

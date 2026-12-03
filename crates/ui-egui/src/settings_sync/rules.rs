@@ -91,6 +91,8 @@ pub const SYNCED: &[&str] = &[
     "mapFilterBar",
     "sidebar",
     "editSections",
+    "editFavorites",
+    "maskFavorites",
     "toolStrip",
     "copyGroups",
     "brushSize",
