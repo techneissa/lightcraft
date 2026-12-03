@@ -34,6 +34,7 @@ mod edited_thumb;
 pub mod editor_handoff;
 pub mod export_reveal;
 pub mod export_task;
+pub mod favorites;
 mod find_similar;
 // fork: Assisted Culling on worker threads, with its eyes (`fork/ai-culling.md`)
 mod assisted_culling;

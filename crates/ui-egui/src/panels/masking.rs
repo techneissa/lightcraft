@@ -38,6 +38,40 @@ pub const LOCAL: &[ControlSpec] = &[
     spec("lens_blur", "Lens Blur", 0.0, 100.0, 1.0, 0, Track::Plain),
 ];
 
+/// How strongly the whole mask's adjustments apply.
+pub(super) const AMOUNT: ControlSpec = ControlSpec {
+    id: "amount",
+    label: "Amount",
+    section: Section::Light,
+    min: 0.0,
+    max: 200.0,
+    default: 100.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Plain,
+};
+
+/// How far the mask's edge is refined (`mask.refine`).
+pub(super) const REFINE: ControlSpec = ControlSpec {
+    id: "refine",
+    label: "Refine Edges",
+    section: Section::Light,
+    min: 0.0,
+    max: 100.0,
+    default: 0.0,
+    step: 1.0,
+    decimals: 0,
+    track: Track::Plain,
+};
+
+/// The key a slider is kept under in the Masks tab's favourites, when it is one of the whole mask's adjustment
+/// sliders (Adjust the Whole Mask, and the Lens Blur block): a local adjustment's key, `amount`, `refine` or
+/// `decontaminate`. The panel opens the favourites scope around just those, because the sliders of a mask's parts
+/// have ids of their own that are not these (a Color Range's `refine`).
+pub(crate) fn favorite_key(spec_id: &str) -> Option<&'static str> {
+    LOCAL.iter().chain(LENS_BLUR).map(|s| s.id).chain([AMOUNT.id, REFINE.id, super::decontaminate::ID]).find(|id| *id == spec_id)
+}
+
 pub fn local_get(a: &LocalAdjustments, key: &str) -> f64 {
     serde_json::to_value(a).ok().and_then(|v| v.get(key).and_then(|x| x.as_f64())).unwrap_or(0.0)
 }
@@ -231,6 +265,12 @@ pub(super) fn new_mask(app: &mut LightcraftApp, ctx: &egui::Context, photo: Phot
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    show_with_favorites(app, ui, id);
+    crate::favorites::leave(ui.ctx());
+    crate::favorites::apply_pending(app, ui.ctx());
+}
+
+fn show_with_favorites(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // one label column, as wide as the common mask labels, whichever the mask shows (issues #21, #29); the labels of
     // the other mask sliders' longer labels (Refine Edges, Smoothness) shrink and wrap inside it
     crate::widgets::label_column::fix(ui, "masking", || LOCAL.iter().map(|s| s.label).collect());
@@ -344,6 +384,9 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         object_settings(app, ui);
     }
     divider(ui);
+    // the Favorites of the Masks tab, and the sliders that can be right-clicked into them: the whole mask's
+    crate::favorites::enter(ui.ctx(), app, crate::favorites::Tab::Masks);
+    super::mask_favorites::section(app, ui, &m);
     // (fork, issue #501: what follows changes the whole mask; a part's own settings are under its row)
     egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 8, bottom: 4 }).show(ui, |ui| {
         let r = ui.label(egui::RichText::new(crate::i18n::tr("Adjust the Whole Mask")).font(t.semibold(13.0)));
@@ -357,32 +400,10 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         apply_slider_out(app, s, out, |app, v| app.run("mask.adjust", json!({"values": {s.id: v}})));
     }
     super::mask_recolor::row(app, ui, &m);
-    let amt = ControlSpec {
-        id: "amount",
-        label: "Amount",
-        section: Section::Light,
-        min: 0.0,
-        max: 200.0,
-        default: 100.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
-    };
-    let out = slider(ui, &amt, m.adjust.amount, true, None);
-    apply_slider_out(app, &amt, out, |app, v| app.run("mask.adjust", json!({"values": {"amount": v}})));
-    let refine = ControlSpec {
-        id: "refine",
-        label: "Refine Edges",
-        section: Section::Light,
-        min: 0.0,
-        max: 100.0,
-        default: 0.0,
-        step: 1.0,
-        decimals: 0,
-        track: Track::Plain,
-    };
-    let out = slider(ui, &refine, m.refine, true, None);
-    apply_slider_out(app, &refine, out, |app, v| app.run("mask.refine", json!({"value": v})));
+    let out = slider(ui, &AMOUNT, m.adjust.amount, true, None);
+    apply_slider_out(app, &AMOUNT, out, |app, v| app.run("mask.adjust", json!({"values": {"amount": v}})));
+    let out = slider(ui, &REFINE, m.refine, true, None);
+    apply_slider_out(app, &REFINE, out, |app, v| app.run("mask.refine", json!({"value": v})));
     super::decontaminate::slider_row(app, ui, &m);
     divider(ui);
     lens_blur_block(app, ui, &m);
@@ -435,7 +456,7 @@ fn lens_blur_block(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &lightcraft_de
 }
 
 /// The sliders of a mask's Lens Blur block (key = `LocalAdjustments` field name).
-const LENS_BLUR: &[ControlSpec] = &[
+pub(super) const LENS_BLUR: &[ControlSpec] = &[
     spec("lens_blur", "Amount", 0.0, 100.0, 1.0, 0, Track::Plain),
     spec("lens_blur_boost", "Boost", 0.0, 100.0, 1.0, 0, Track::Plain),
     spec("lens_blur_transition", "Transition", 0.0, 100.0, 1.0, 0, Track::Plain),

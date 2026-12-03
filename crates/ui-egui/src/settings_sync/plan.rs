@@ -131,7 +131,7 @@ fn area_of(key: &str, in_settings: bool) -> &'static str {
     } else {
         match key {
             "language" => "appearance",
-            "sidebar" | "editSections" | "toolStrip" | "foldedSections" => "arrangements",
+            "sidebar" | "editSections" | "editFavorites" | "maskFavorites" | "toolStrip" | "foldedSections" => "arrangements",
             k if ["brush", "remove", "mask", "crop", "clip"].iter().any(|p| k.starts_with(p))
                 || matches!(
                     k,
@@ -165,7 +165,7 @@ fn strings(value: &Value) -> Option<String> {
 /// quietly take a default instead.
 fn strict_top(key: &str, value: &Value) -> Option<String> {
     match key {
-        "foldedSections" => strings(value),
+        "foldedSections" | "editFavorites" | "maskFavorites" => strings(value),
         // (`ui.json` takes Crosses for a look it doesn't know; a file with one is refused)
         "relightLook" => strictly::<crate::state::RelightLook>(value),
         "copyGroups" => strictly::<Option<Vec<lightcraft_develop::SettingsGroup>>>(value),
