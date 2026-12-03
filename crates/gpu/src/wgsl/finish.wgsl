@@ -794,11 +794,13 @@ fn tone_delta(i: u32, base: f32, l1: f32, lt: Local) -> f32 {
             delta += ss * 1.7 * ws * sqrt(ws) + hh * 1.7 * wh;
         }
     }
-    if (lt.v[6] != 0.0) {
-        delta += lt.v[6] * 0.8 * sstep(0.5, 3.0, l1);
-    }
-    if (lt.v[7] != 0.0) {
-        delta += lt.v[7] * 0.8 * (1.0 - sstep(-6.0, -1.5, l1));
+    if (pu(F_TONE_V3) == 0u) {
+        if (lt.v[6] != 0.0) {
+            delta += lt.v[6] * 0.8 * sstep(0.5, 3.0, l1);
+        }
+        if (lt.v[7] != 0.0) {
+            delta += lt.v[7] * 0.8 * (1.0 - sstep(-6.0, -1.5, l1));
+        }
     }
     if (lt.v[3] != 0.0) {
         delta += lt.v[3] * 0.14 * clamp(l1, -6.0, 4.0);
@@ -845,6 +847,60 @@ fn tone_delta(i: u32, base: f32, l1: f32, lt: Local) -> f32 {
         delta -= clamp(l_noise, -1.0, 1.0) * 0.9 * det * (1.0 - sstep(0.1, 0.5, abs(det)));
     }
     return delta;
+}
+
+// Process V3+ mask local Whites and Blacks on display-linear Rec.2020 (`finish::local_whites_blacks`).
+fn local_whites_blacks(d0: vec3<f32>, whites: f32, blacks: f32, peak_in: f32) -> vec3<f32> {
+    var d = d0;
+    let w = clamp(whites, -2.0, 2.0);
+    let b = clamp(blacks, -2.0, 2.0);
+    let peak = max(peak_in, 1.0);
+    if (w != 0.0) {
+        let y = lum2020(d);
+        if (y > 0.125) {
+            let w_ev = select(0.70 * w, 0.75 * w, w >= 0.0);
+            var o = y * exp2(w_ev * sstep(-3.0, 0.0, log2(y)));
+            if (w > 0.0) {
+                if (peak > 1.0) {
+                    let knee = max(0.95, y);
+                    if (o > knee && knee < peak) {
+                        let r = peak - knee;
+                        o = knee + r * (1.0 - exp(-(o - knee) / r));
+                    }
+                } else {
+                    let knee = max(0.96, y);
+                    if (o > knee && knee < 1.0) {
+                        let h = 1.0 - knee;
+                        let s = min(o - knee, 2.0 * h);
+                        o = knee + s - s * s / (4.0 * h);
+                    }
+                }
+            }
+            o = clamp(o, 0.0, peak);
+            d = d * (o / y);
+            let mx = max(d.x, max(d.y, d.z));
+            if (mx > peak) {
+                let t = clamp((mx - peak) / max(mx - o, 1e-6), 0.0, 1.0);
+                d = d + (o - d) * t;
+            }
+        }
+    }
+    if (b < -1e-6) {
+        let y = lum2020(d);
+        if (y > 1e-9 && y < 1.0) {
+            let k = (-b) * 0.75 * 0.035;
+            let e = max(0.004 * min(-b, 1.0), 1e-7);
+            let s0 = ((-k) + sqrt(k * k + e * e)) * 0.5;
+            let s1 = ((1.0 - k) + sqrt((1.0 - k) * (1.0 - k) + e * e)) * 0.5;
+            let sy = ((y - k) + sqrt((y - k) * (y - k) + e * e)) * 0.5;
+            let o = clamp((sy - s0) / max(s1 - s0, 1e-6), 0.0, 1.0);
+            d = d * (o / y);
+        }
+    } else if (b > 0.0) {
+        let k = min(b * 0.03, 0.5);
+        d = d + k * (vec3<f32>(1.0) - clamp(d, vec3<f32>(0.0), vec3<f32>(1.0)));
+    }
+    return d;
 }
 
 // A scene colour after the local tone stage to display linear, before the colour edits: calibration, the tone map,
@@ -1029,11 +1085,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             delta += ss * 1.7 * ws * sqrt(ws) + hh * 1.7 * wh;
         }
     }
-    if (lt[6] != 0.0) {
-        delta += lt[6] * 0.8 * sstep(0.5, 3.0, l1);
-    }
-    if (lt[7] != 0.0) {
-        delta += lt[7] * 0.8 * (1.0 - sstep(-6.0, -1.5, l1));
+    if (pu(F_TONE_V3) == 0u) {
+        if (lt[6] != 0.0) {
+            delta += lt[6] * 0.8 * sstep(0.5, 3.0, l1);
+        }
+        if (lt[7] != 0.0) {
+            delta += lt[7] * 0.8 * (1.0 - sstep(-6.0, -1.5, l1));
+        }
     }
     if (lt[3] != 0.0) {
         delta += lt[3] * 0.14 * clamp(l1, -6.0, 4.0);
@@ -1108,6 +1166,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // --- process V4: calibrated Contrast, Blacks
     if (pu(F_LIGHT_OPS) != 0u) {
         d = light_ops(d);
+    }
+
+    // --- process V3+: mask local Whites, Blacks (display linear, matching global SliderModel::Unified)
+    if (pu(F_TONE_V3) != 0u && (lt[6] != 0.0 || lt[7] != 0.0)) {
+        d = local_whites_blacks(d, lt[6], lt[7], peak);
     }
 
     // --- colour

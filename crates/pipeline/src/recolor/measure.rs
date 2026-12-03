@@ -286,6 +286,9 @@ fn colour_at(
     }
     let srgb = crate::finish::srgb_lut();
     d = crate::finish::apply_light(d, fp.light.as_ref(), None, true, srgb);
+    if fp.tone_v3 && (local.values[6] != 0.0 || local.values[7] != 0.0) {
+        d = crate::finish::local_whites_blacks(d, local.values[6], local.values[7], fp.peak);
+    }
     d = fp.ops.apply(d, l_sat, l_hue);
     if let Some((dir, amt)) = local.tint {
         let lab = oklab_from_2020(d);

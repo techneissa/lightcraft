@@ -194,3 +194,100 @@ fn v3_hdr_peak_is_bounded_and_monotone() {
         }
     }
 }
+
+/// Mask local Whites and Blacks move the white and black points strongly on both display-referred
+/// and camera-look raw sources, stay monotonic and neutral, spare midtones, and have no seam at 0.
+#[test]
+fn mask_whites_and_blacks_move_the_ends_and_spare_midtones() {
+    use lightcraft_develop::{LocalAdjustments, Mask, MaskComponent, MaskOp, MaskShape};
+    use lightcraft_geom::Point;
+    use lightcraft_raster::Rgb32f;
+
+    let ramp = Rgb32f::from_fn(256, 8, |x, _| {
+        if x == 0 {
+            [0.0; 3]
+        } else {
+            // Smooth log ramp from deep shadows (~0.002) through midtones to bright highlights (~1.5).
+            let t = x as f32 / 255.0;
+            let v = 0.002 * (750.0f32).powf(t);
+            [v; 3]
+        }
+    });
+    let full_mask = |whites: f64, blacks: f64, amount: f64| Mask {
+        id: 1,
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 5.0, ry: 5.0, angle: 0.0, feather: 0.0, invert: false },
+        }],
+        adjust: LocalAdjustments { whites, blacks, amount, ..Default::default() },
+        ..Default::default()
+    };
+    let req = crate::RenderRequest::fit(256, 8);
+    let infos = [("display", SourceInfo::default()), ("camera", SourceInfo { raw: true, camera_tone: Some(camera()), ..SourceInfo::default() })];
+
+    for (label, info) in infos {
+        let base = crate::render(&ramp, &info, &DevelopSettings::default(), &req).image;
+        let row = |img: &lightcraft_raster::Rgba8| -> Vec<[u8; 4]> { (0..256).map(|x| img.get(x, 4)).collect() };
+        let luma = |p: [u8; 4]| f32::from(p[1]);
+        let base_row = row(&base);
+
+        // Neutral mask is byte-identical to unmasked.
+        let mut s0 = DevelopSettings::default();
+        s0.masks.push(full_mask(0.0, 0.0, 100.0));
+        assert_eq!(crate::render(&ramp, &info, &s0, &req).image.data, base.data, "{label}: neutral mask changed pixels");
+
+        let shot = |whites: f64, blacks: f64, amount: f64| {
+            let mut s = DevelopSettings::default();
+            s.masks.push(full_mask(whites, blacks, amount));
+            row(&crate::render(&ramp, &info, &s, &req).image)
+        };
+        let mean_diff = |r: &[[u8; 4]], range: std::ops::Range<usize>| {
+            let n = range.len() as f32;
+            range.map(|x| luma(r[x]) - luma(base_row[x])).sum::<f32>() / n
+        };
+        let check_sane = |name: &str, r: &[[u8; 4]]| {
+            // Bayer 8x8 dither repeats every 8 px, so samples 8 apart stay strictly non-decreasing.
+            assert!((0..248).all(|x| luma(r[x + 8]) >= luma(r[x])), "{label} {name}: ramp folded");
+            assert!(r.iter().all(|p| p[0].abs_diff(p[1]) <= 1 && p[1].abs_diff(p[2]) <= 1), "{label} {name}: hue shift on grey");
+        };
+
+        // Pick tone bands by baseline luma so the test checks relations on the actual rendered tones.
+        let dark_end: Vec<usize> = (1..256).filter(|&x| (15.0..=60.0).contains(&luma(base_row[x]))).collect();
+        let mid_band: Vec<usize> = (1..256).filter(|&x| (105.0..=140.0).contains(&luma(base_row[x]))).collect();
+        let bright_end: Vec<usize> = (1..256).filter(|&x| (185.0..=235.0).contains(&luma(base_row[x]))).collect();
+        let band_diff = |r: &[[u8; 4]], idx: &[usize]| idx.iter().map(|&x| luma(r[x]) - luma(base_row[x])).sum::<f32>() / idx.len() as f32;
+
+        let wh_hi = shot(100.0, 0.0, 100.0);
+        let wh_lo = shot(-100.0, 0.0, 100.0);
+        check_sane("whites +100", &wh_hi);
+        check_sane("whites -100", &wh_lo);
+        assert!(band_diff(&wh_hi, &bright_end) > 20.0, "{label}: whites +100 bright diff {}", band_diff(&wh_hi, &bright_end));
+        assert!(band_diff(&wh_lo, &bright_end) < -25.0, "{label}: whites -100 bright diff {}", band_diff(&wh_lo, &bright_end));
+        assert!(band_diff(&wh_hi, &bright_end) > band_diff(&wh_hi, &mid_band).abs() * 2.0, "{label}: whites +100 spares midtones");
+        assert!(band_diff(&wh_lo, &bright_end).abs() > band_diff(&wh_lo, &mid_band).abs() * 2.0, "{label}: whites -100 spares midtones");
+        assert!(band_diff(&wh_hi, &dark_end).abs() < 1.0 && band_diff(&wh_lo, &dark_end).abs() < 1.0, "{label}: whites leaves darks alone");
+
+        let bl_lo = shot(0.0, -100.0, 100.0);
+        let bl_hi = shot(0.0, 100.0, 100.0);
+        check_sane("blacks -100", &bl_lo);
+        check_sane("blacks +100", &bl_hi);
+        assert!(band_diff(&bl_lo, &dark_end) < -18.0, "{label}: blacks -100 dark diff {}", band_diff(&bl_lo, &dark_end));
+        assert!(band_diff(&bl_hi, &dark_end) > 18.0, "{label}: blacks +100 dark diff {}", band_diff(&bl_hi, &dark_end));
+        assert!(luma(bl_hi[0]) > 35.0, "{label}: blacks +100 lifts pure black ({})", luma(bl_hi[0]));
+        assert!(band_diff(&bl_lo, &dark_end).abs() > band_diff(&bl_lo, &mid_band).abs() * 2.0, "{label}: blacks -100 spares midtones");
+        assert!(band_diff(&bl_hi, &dark_end) > band_diff(&bl_hi, &mid_band).abs() * 2.0, "{label}: blacks +100 spares midtones");
+        assert!(band_diff(&bl_lo, &bright_end).abs() < 4.0 && band_diff(&bl_hi, &bright_end).abs() < 4.0, "{label}: blacks spares brights");
+
+        // No seam near zero: a 1 % mask changes every tone by at most 2 levels.
+        for (w, b) in [(100.0, 0.0), (-100.0, 0.0), (0.0, 100.0), (0.0, -100.0)] {
+            let tiny = shot(w, b, 1.0);
+            let worst = (0..256).map(|x| (luma(tiny[x]) - luma(base_row[x])).abs()).fold(0.0f32, f32::max);
+            assert!(worst <= 2.0, "{label} tiny ({w}, {b}): discontinuity of {worst} levels");
+        }
+        // Positive Whites never darkens any tone, negative never brightens (within 1-level dither).
+        assert!(mean_diff(&wh_hi, 0..256) > 0.0 && (0..256).all(|x| luma(wh_hi[x]) + 1.0 >= luma(base_row[x])));
+        assert!(mean_diff(&wh_lo, 0..256) < 0.0 && (0..256).all(|x| luma(wh_lo[x]) <= luma(base_row[x]) + 1.0));
+    }
+}
