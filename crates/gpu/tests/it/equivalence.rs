@@ -2065,3 +2065,42 @@ fn device_histogram_is_exact() {
     assert_eq!((r.image.width, r.image.height), (500, 400));
     assert_eq!(r.histogram, lightcraft_raster::Histogram::of_srgb8(&r.image), "window");
 }
+
+#[test]
+fn mask_color_grading_gpu_matches_cpu() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(0, 320, 240);
+    let raw = SourceInfo { raw: true, ..Default::default() };
+    let mut s = DevelopSettings::default();
+    let adjust = lightcraft_develop::LocalAdjustments {
+        grading: lightcraft_develop::ColorGrading {
+            shadows: Wheel { hue: 220.0, sat: 65.0, lum: -25.0 },
+            midtones: Wheel { hue: 140.0, sat: 30.0, lum: 10.0 },
+            highlights: Wheel { hue: 35.0, sat: 70.0, lum: 20.0 },
+            global: Wheel::default(),
+            blending: 60.0,
+            balance: -20.0,
+        },
+        amount: 120.0,
+        ..Default::default()
+    };
+    s.masks.push(Mask {
+        id: 1,
+        name: "Graded".into(),
+        components: vec![MaskComponent {
+            name: None,
+            op: MaskOp::Add,
+            invert: false,
+            shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.35, ry: 0.3, angle: 0.0, feather: 50.0, invert: false },
+        }],
+        adjust,
+        ..Default::default()
+    });
+    let req = RenderRequest::fit(320, 240);
+    let cpu = render(&src, &raw, &s, &req).image;
+    let gpu = lightcraft_gpu::try_render(&src, &raw, &s, &req, None).expect("GPU render without CPU fallback").image;
+    let (mean, max, _) = diff(&cpu, &gpu);
+    assert!(mean < MEAN_LSB && max <= MAX_LSB, "mask grading CPU vs GPU: mean {mean:.3}, max {max}");
+}

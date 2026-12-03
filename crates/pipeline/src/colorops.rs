@@ -48,6 +48,36 @@ pub fn calibration_matrix(c: &Calibration) -> Option<[[f32; 3]; 3]> {
     craft_develop::colorops::calibration_matrix(&crate::bridge::to_craft_calibration(c))
 }
 
+/// Resolve a [`lightcraft_develop::ColorGrading`] into its four wheels, blending and balance, reusing
+/// `craft_develop::colorops::ColorOps::new`. `None` when all four wheels are neutral.
+pub fn grading_params(g: &lightcraft_develop::ColorGrading) -> Option<([WheelK; 4], f32, f32)> {
+    if g.is_neutral() {
+        return None;
+    }
+    let s = DevelopSettings { grading: *g, ..Default::default() };
+    craft_develop::colorops::ColorOps::new(&crate::bridge::to_craft_settings(&s)).grading
+}
+
+/// Apply one set of resolved grading parameters to display-linear Rec.2020 `rgb`, scaled by `alpha` (0..1),
+/// reusing `craft_develop::colorops::ColorOps::apply`.
+#[inline]
+pub fn apply_grading(rgb: [f32; 3], wheels: [WheelK; 4], blending: f32, balance: f32, alpha: f32) -> [f32; 3] {
+    let scaled = wheels.map(|w| WheelK { a: w.a * alpha, b: w.b * alpha, lum: w.lum * alpha });
+    let ops = craft_develop::colorops::ColorOps {
+        vibrance: 0.0,
+        saturation: 0.0,
+        hue: [0.0; 8],
+        sat: [0.0; 8],
+        lum: [0.0; 8],
+        mixer: false,
+        points: Vec::new(),
+        bw: None,
+        grading: Some((scaled, blending, balance)),
+        skin: 0.0,
+    };
+    ops.apply(rgb, 0.0, 0.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

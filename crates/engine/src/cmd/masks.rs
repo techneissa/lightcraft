@@ -840,7 +840,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Set Mask Adjustments",
             [],
             None,
-            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, recolor, recolor_r, recolor_g, recolor_b, recolor_range, recolor_from_r, recolor_from_g, recolor_from_b, amount}} (recolor 0..100 with its colour as sRGB 0..1 channels, Range −100..100, Colour to Replace as sRGB 0..1 (black = automatic); `mask.recolor` takes hex colours)",
+            "{id?, values: {exposure, contrast, highlights, shadows, whites, blacks, temp, tint, texture, clarity, dehaze, hue, saturation, sharpness, noise, moire, defringe, lens_blur, lens_blur_off, lens_blur_outside, lens_blur_boost, lens_blur_transition, color_hue, color_sat, recolor, recolor_r, recolor_g, recolor_b, recolor_range, recolor_from_r, recolor_from_g, recolor_from_b, grading: {shadows?, midtones?, highlights?, global?: {hue?, sat?, lum?}, blending?, balance?}, grading_off, amount}} (recolor 0..100 with its colour as sRGB 0..1 channels, Range −100..100, Colour to Replace as sRGB 0..1 (black = automatic); `mask.recolor` takes hex colours)",
             has_active,
             |s, p| {
                 let vals = p.get("values").cloned().ok_or_else(|| bad("mask.adjust", "missing values"))?;
@@ -1473,6 +1473,13 @@ pub(crate) fn clamp_local(mut a: LocalAdjustments) -> LocalAdjustments {
         c(v, 0.0, 1.0);
     }
     c(&mut a.recolor_range, -100.0, 100.0);
+    for w in [&mut a.grading.shadows, &mut a.grading.midtones, &mut a.grading.highlights, &mut a.grading.global] {
+        c(&mut w.hue, 0.0, 360.0);
+        c(&mut w.sat, 0.0, 100.0);
+        c(&mut w.lum, -100.0, 100.0);
+    }
+    a.grading.blending = if a.grading.blending.is_finite() { a.grading.blending.clamp(0.0, 100.0) } else { 50.0 };
+    c(&mut a.grading.balance, -100.0, 100.0);
     a
 }
 
@@ -1579,5 +1586,26 @@ mod tests {
         for size in [0.0, 1e-9] {
             assert_eq!(thin_spot_points(&doubled, size, (3.0, 2.0)), pts, "size {size}");
         }
+    }
+
+    #[test]
+    fn mask_adjust_sets_and_clamps_local_color_grading() {
+        let mut s = crate::Session::with_demo();
+        let id = s.active().unwrap();
+        s.execute("mask.add", &json!({"kind": "radial"})).unwrap();
+        s.execute("mask.adjust", &json!({"values": {"grading": {"shadows": {"hue": 220, "sat": 150, "lum": -140}, "blending": 75, "balance": 200}}}))
+            .unwrap();
+        let g = s.develop_of(id).unwrap().masks[0].adjust.grading;
+        assert_eq!((g.shadows.hue, g.shadows.sat, g.shadows.lum), (220.0, 100.0, -100.0));
+        assert_eq!((g.blending, g.balance), (75.0, 100.0));
+        // Partial update preserves previously set wheels and fields.
+        s.execute("mask.adjust", &json!({"values": {"grading": {"highlights": {"hue": 40, "sat": 55}}}})).unwrap();
+        let g = s.develop_of(id).unwrap().masks[0].adjust.grading;
+        assert_eq!((g.shadows.hue, g.shadows.sat, g.blending), (220.0, 100.0, 75.0));
+        assert_eq!((g.highlights.hue, g.highlights.sat), (40.0, 55.0));
+        // Switching off keeps values.
+        s.execute("mask.adjust", &json!({"values": {"grading_off": true}})).unwrap();
+        let a = s.develop_of(id).unwrap().masks[0].adjust;
+        assert!(a.grading_off && a.grading.highlights.sat == 55.0);
     }
 }

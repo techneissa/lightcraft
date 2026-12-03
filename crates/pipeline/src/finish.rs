@@ -154,11 +154,17 @@ fn crystal_row(fp: &FinishParams, y: usize, w: usize) -> Vec<f32> {
     out
 }
 
-/// Number of per-mask terms in [`mask_terms`].
-pub const MASK_TERMS: usize = 24 + crate::recolor::TERMS;
-
 /// Where a mask's Recolor terms ([`crate::recolor::terms`]) start in its term block.
 pub const MASK_RECOLOR: usize = 24;
+
+/// Where a mask's colour grading terms start in its term block: on (0/1), 4 × (a, b, lum), blending, balance.
+pub const MASK_GRADING: usize = MASK_RECOLOR + crate::recolor::TERMS;
+
+/// Number of per-mask colour grading terms.
+pub const MASK_GRADING_TERMS: usize = 15;
+
+/// Number of per-mask terms in [`mask_terms`].
+pub const MASK_TERMS: usize = MASK_GRADING + MASK_GRADING_TERMS;
 
 /// Number of alpha-weighted terms at the start of [`mask_terms`].
 pub const MASK_SUMS: usize = 20;
@@ -168,7 +174,7 @@ pub const MASK_SUMS: usize = 20;
 /// saturation, hue, sharpness, noise, moiré, defringe, the light added on top (red, green, blue; fork, issue #317), then the
 /// colour overlay: on (0/1), cos and
 /// sin of its OkLCh hue, and its strength, then the Recolor ([`MASK_RECOLOR`]; off here: its terms need the area's
-/// reference, [`effect_terms_with`]).
+/// reference, [`effect_terms_with`]), then colour grading ([`MASK_GRADING`]).
 pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
     let (on, cos, sin, amt) = if j.color_sat > 0.0 {
         let hue = crate::colorops::oklch_hue_of_srgb_hue(j.color_hue);
@@ -176,7 +182,8 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
     } else {
         (0.0, 0.0, 0.0, 0.0)
     };
-    [
+    let mut t = [0.0; MASK_TERMS];
+    t[..24].copy_from_slice(&[
         j.exposure as f32,
         (j.temp / 100.0) as f32,
         (j.tint / 100.0) as f32,
@@ -201,17 +208,21 @@ pub fn mask_terms(j: &LocalAdjustments) -> [f32; MASK_TERMS] {
         cos,
         sin,
         amt,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    ]
+    ]);
+    if !j.grading_off
+        && let Some((wheels, blending, balance)) = crate::colorops::grading_params(&j.grading)
+    {
+        t[MASK_GRADING] = 1.0;
+        for (k, w) in wheels.iter().enumerate() {
+            let base = MASK_GRADING + 1 + 3 * k;
+            t[base] = w.a;
+            t[base + 1] = w.b;
+            t[base + 2] = w.lum;
+        }
+        t[MASK_GRADING + 13] = blending;
+        t[MASK_GRADING + 14] = balance;
+    }
+    t
 }
 
 /// Everything the per-pixel stage computes once per render: the CPU loop below and the GPU kernel
@@ -618,7 +629,8 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                     let lab = lightcraft_color::perceptual::oklab_from_2020(d);
                     d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
                 }
-                recolor_pixel(p, &terms, &active, x, y, d, over)
+                let d = recolor_pixel(p, &terms, &active, x, y, d, over);
+                grade_pixel(p, &terms, &active, x, y, d, over)
             };
             let pre = to_display(c);
             let mut d = colour(pre, &local, None);
@@ -794,13 +806,16 @@ pub fn effect_terms(j: &LocalAdjustments, amount: f32) -> [f32; MASK_TERMS] {
     let mut t = mask_terms(j);
     t.iter_mut().take(MASK_SUMS).for_each(|v| *v *= amount);
     t[MASK_SUMS + 3] *= amount;
+    if t[MASK_GRADING] > 0.0 {
+        t[MASK_GRADING + 1..MASK_GRADING + 13].iter_mut().for_each(|v| *v *= amount);
+    }
     t
 }
 
 /// [`effect_terms`] with the mask's Recolor, from its area's reference `r` ([`crate::Plan::recolor`]).
 pub fn effect_terms_with(j: &LocalAdjustments, amount: f32, r: Option<&crate::recolor::Reference>) -> [f32; MASK_TERMS] {
     let mut t = effect_terms(j, amount);
-    if let Some(tail) = t.get_mut(MASK_RECOLOR..) {
+    if let Some(tail) = t.get_mut(MASK_RECOLOR..MASK_GRADING) {
         tail.copy_from_slice(&crate::recolor::terms(j, amount, r));
     }
     t
@@ -866,7 +881,7 @@ fn recolor_pixel(
     let mut lab = None;
     for &k in active {
         let (Some(mask), Some(Some(t))) = (p.masks.get(k), terms.get(k)) else { continue };
-        let Some(rc) = t.get(MASK_RECOLOR..) else { continue };
+        let Some(rc) = t.get(MASK_RECOLOR..MASK_GRADING) else { continue };
         let alpha = match over {
             Some((o, v)) if o == k => v,
             _ => mask.alpha.at(x, y),
@@ -877,6 +892,38 @@ fn recolor_pixel(
         }
     }
     lab.map_or(d, lightcraft_color::perceptual::oklab_to_2020)
+}
+
+/// The masks' local colour grading at pixel `(x, y)` on display-linear `d`, in mask order (unchanged, exactly,
+/// where none is on), reusing `craft_develop::colorops` through [`crate::colorops::apply_grading`].
+fn grade_pixel(
+    p: &Prepared,
+    terms: &[Option<[f32; MASK_TERMS]>],
+    active: &[usize],
+    x: usize,
+    y: usize,
+    mut d: [f32; 3],
+    over: Option<(usize, f32)>,
+) -> [f32; 3] {
+    use crate::colorops::WheelK;
+    for &k in active {
+        let (Some(mask), Some(Some(t))) = (p.masks.get(k), terms.get(k)) else { continue };
+        let Some(gr) = t.get(MASK_GRADING..MASK_TERMS) else { continue };
+        if gr.first().copied().unwrap_or(0.0) <= 0.0 {
+            continue;
+        }
+        let alpha = match over {
+            Some((o, v)) if o == k => v,
+            _ => mask.alpha.at(x, y),
+        };
+        if alpha <= 0.0 {
+            continue;
+        }
+        let wheel = |i: usize| WheelK { a: gr[1 + 3 * i], b: gr[2 + 3 * i], lum: gr[3 + 3 * i] };
+        let wheels = [wheel(0), wheel(1), wheel(2), wheel(3)];
+        d = crate::colorops::apply_grading(d, wheels, gr[13], gr[14], alpha);
+    }
+    d
 }
 
 /// The local temperature and tint (`l_temp`, `l_tint`: the masks' terms) on scene-linear `color`, luminance kept. The GPU kernel

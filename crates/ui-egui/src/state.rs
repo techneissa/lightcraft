@@ -367,6 +367,8 @@ pub struct UiState {
     pub mixer_group: String,
     /// Selected colour grading tab: "3way" | "shadows" | "midtones" | "highlights".
     pub grading_mode: String,
+    /// Selected mask colour grading tab: "3way" | "shadows" | "midtones" | "highlights".
+    pub mask_grading_mode: String,
     /// Colour grading wheels (shadows, midtones, highlights) hidden for viewing by their eye, and
     /// the photo that applies to: not an edit, and forgotten on moving to another photo or quitting.
     #[serde(skip)]
@@ -805,6 +807,7 @@ impl Default for UiState {
             mixer_adjust: "hsl".into(),
             mixer_group: "hue".into(),
             grading_mode: "3way".into(),
+            mask_grading_mode: "3way".into(),
             grading_hidden: None,
             tool: String::new(),
             selected_guide: None,

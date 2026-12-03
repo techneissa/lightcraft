@@ -165,11 +165,11 @@ pub(crate) fn scene_terms(t: &[f32]) -> bool {
     [0, 1, 2, 10, 14, 15, 16].iter().any(|&k| t.get(k).is_some_and(|v| *v != 0.0))
 }
 
-/// Colour terms of a mask's term block: saturation, hue, the colour overlay, Recolor.
+/// Colour terms of a mask's term block: saturation, hue, the colour overlay, Recolor, colour grading.
 pub(crate) fn colour_terms(t: &[f32]) -> bool {
     let at = |k: usize| t.get(k).copied().unwrap_or(0.0);
     let overlay = at(crate::finish::MASK_SUMS) > 0.0 && at(crate::finish::MASK_SUMS + 3) > 0.0;
-    at(11) != 0.0 || at(12) != 0.0 || overlay || at(crate::finish::MASK_RECOLOR) > 0.0
+    at(11) != 0.0 || at(12) != 0.0 || overlay || at(crate::finish::MASK_RECOLOR) > 0.0 || at(crate::finish::MASK_GRADING) > 0.0
 }
 
 thread_local! {

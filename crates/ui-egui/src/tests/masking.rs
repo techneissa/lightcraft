@@ -3093,6 +3093,59 @@ fn a_masks_lens_blur_block_picks_the_side_and_switches_off() {
     h.settle(SETTLE);
 }
 
+/// A mask's Color Grading lives in its own collapsible block in the Masking panel (not in the
+/// global Color Grading tool): 3-Way / single-wheel tabs, wheels, sliders, eye switch and fold.
+#[test]
+fn a_masks_color_grading_block_lives_in_masking_and_edits_mask_grading() {
+    let mut h = detail("panel.masking");
+    assert_eq!(h.request("ui.resize", json!({"width": 1200, "height": 3400}), T)["ok"], true);
+    exec(&mut h, "mask.add", json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.3, "ry": 0.3}));
+    h.settle(SETTLE);
+    let adjust = |h: &Headless| develop(h).masks[0].adjust;
+    assert!(h.app.widgets.iter().any(|(id, _)| id == "section:maskGrading"));
+    for key in ["shadows", "midtones", "highlights"] {
+        assert!(h.app.widgets.iter().any(|(id, _)| id == &format!("maskWheel:{key}")), "wheel {key}");
+    }
+    // Switching to Shadows tab shows its hue/sat/lum sliders and hides midtones luminance.
+    click(&mut h, "icon:maskGrading-shadows");
+    assert_eq!(h.app.ui.mask_grading_mode, "shadows");
+    for s in [
+        "slider:mask.grading.shadows.hue",
+        "slider:mask.grading.shadows.sat",
+        "slider:mask.grading.shadows.lum",
+        "slider:mask.grading.blending",
+        "slider:mask.grading.balance",
+    ] {
+        assert!(h.app.widgets.iter().any(|(id, _)| id == s), "missing {s}");
+    }
+    assert!(!h.app.widgets.iter().any(|(id, _)| id == "slider:mask.grading.midtones.lum"));
+    // Clicking a slider changes the mask's grading through the engine command.
+    let r = h.request("ui.clickWidget", json!({"id": "slider:mask.grading.shadows.sat", "fx": 0.7}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(adjust(&h).grading.shadows.sat > 30.0, "{:?}", adjust(&h).grading);
+    // Eye toggle switches mask grading off while keeping its values.
+    h.request("ui.hoverWidget", json!({"id": "section:maskGrading"}), T);
+    h.settle(SETTLE);
+    click(&mut h, "sectionEye:maskGrading");
+    let off = adjust(&h);
+    assert!(off.grading_off && off.grading.shadows.sat > 30.0, "{off:?}");
+    click(&mut h, "sectionEye:maskGrading");
+    assert!(!adjust(&h).grading_off);
+    // Header folds the block.
+    click(&mut h, "section:maskGrading");
+    assert!(h.app.ui.section_folded("maskGrading"));
+    // Global Color Grading in the Edit tab does not contain any mask grading widgets.
+    assert_eq!(h.request("ui.set", json!({"view": "detail", "right": "edit"}), T)["ok"], true);
+    if !h.app.ui.section_open("color") {
+        h.app.ui.toggle_section("color");
+    }
+    if !h.app.ui.flyout_open("grading") {
+        h.app.ui.toggle_flyout("grading");
+    }
+    h.settle(SETTLE);
+    assert!(!h.app.widgets.iter().any(|(id, _)| id.starts_with("section:maskGrading") || id.starts_with("maskWheel:")));
+}
+
 // Issue #482: dragging a mask's pin or handle, the grip drawn on every frame is at the pointer, not where it was the frame
 // before, and the whole drag is one undo step
 #[test]

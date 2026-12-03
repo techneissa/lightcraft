@@ -128,3 +128,43 @@ fn local_defringe_desaturates_purple_edges_only() {
     let flat = |img: &Rgba8| sat(at(img, 70));
     assert!((flat(&on) - flat(&plain)).abs() <= 2.0, "flat purple kept: {} vs {}", flat(&on), flat(&plain));
 }
+
+#[test]
+fn local_color_grading_affects_mask_interior_only_and_default_is_unchanged() {
+    use lightcraft_develop::{ColorGrading, Wheel};
+    // Top half dark neutral, bottom half bright neutral, spanning inside (left) and outside (right) the mask.
+    let src = Rgb32f::from_fn(W, H, |_, y| if y < H / 2 { [0.02; 3] } else { [0.65; 3] });
+    let plain = shot(&src, &DevelopSettings::default());
+    // Old JSON without `grading` or `grading_off` deserializes to neutral default and renders identically.
+    let old_json = r#"{"exposure":0.0,"amount":100.0}"#;
+    let parsed: LocalAdjustments = serde_json::from_str(old_json).unwrap();
+    assert_eq!(parsed, LocalAdjustments::default());
+    let serialized = serde_json::to_string(&parsed).unwrap();
+    assert!(!serialized.contains("grading"), "neutral default omits grading: {serialized}");
+    assert_eq!(shot(&src, &left_mask(parsed)).data, plain.data);
+
+    // Cool blue shadows + warm amber highlights inside the left mask.
+    let grading = ColorGrading {
+        shadows: Wheel { hue: 220.0, sat: 70.0, lum: -20.0 },
+        midtones: Wheel { hue: 120.0, sat: 25.0, lum: 0.0 },
+        highlights: Wheel { hue: 35.0, sat: 70.0, lum: 15.0 },
+        global: Wheel::default(),
+        blending: 50.0,
+        balance: 0.0,
+    };
+    let graded = shot(&src, &left_mask(LocalAdjustments { grading, ..Default::default() }));
+    let dark_in = graded.get(W / 4, H / 4);
+    let dark_out = graded.get(3 * W / 4, H / 4);
+    let bright_in = graded.get(W / 4, 3 * H / 4);
+    let bright_out = graded.get(3 * W / 4, 3 * H / 4);
+    // Inside the mask: darks shift blue, brights shift warm.
+    assert!(dark_in[2] > dark_in[0] + 10, "masked shadows turned blue: {dark_in:?}");
+    assert!(bright_in[0] > bright_in[2] + 10, "masked highlights turned warm: {bright_in:?}");
+    // Outside the mask: pixels are completely untouched.
+    assert_eq!(dark_out, plain.get(3 * W / 4, H / 4), "outside shadows unchanged");
+    assert_eq!(bright_out, plain.get(3 * W / 4, 3 * H / 4), "outside highlights unchanged");
+
+    // Switching the mask's Color Grading off or setting Amount to 0 leaves the image identical to ungraded.
+    assert_eq!(shot(&src, &left_mask(LocalAdjustments { grading, grading_off: true, ..Default::default() })).data, plain.data);
+    assert_eq!(shot(&src, &left_mask(LocalAdjustments { grading, amount: 0.0, ..Default::default() })).data, plain.data);
+}

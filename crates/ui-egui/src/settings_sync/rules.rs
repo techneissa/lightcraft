@@ -43,6 +43,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("mixerAdjust", "the tab in use"),
     ("mixerGroup", "the tab in use"),
     ("gradingMode", "the tab in use"),
+    ("maskGradingMode", "the tab in use"),
     ("tool", "the tool in use"),
     ("maskOp", "the next mask part's mode"),
     ("pointColor", "the sample in use"),
