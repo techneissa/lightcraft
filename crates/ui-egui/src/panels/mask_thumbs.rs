@@ -33,6 +33,8 @@ struct Framing {
     crop: lightcraft_develop::Crop,
     geometry: lightcraft_develop::Geometry,
     orientation: lightcraft_geom::Orientation,
+    /// The photo's depth field key (0 when absent): Depth Range thumbnails rebuild once depth arrives.
+    depth: u64,
 }
 
 struct Thumb {
@@ -90,8 +92,8 @@ fn shape_of(m: &Mask) -> Mask {
 }
 
 /// Whether a picture can be made of `m` from what is already there: not while a selection is awaited, nor for an AI
-/// part that holds no result.
-fn drawable(m: &Mask) -> bool {
+/// part that holds no result (or a Depth Range whose photo has no depth field yet).
+fn drawable(m: &Mask, has_depth: bool) -> bool {
     let no_result = |shape: &MaskShape| match shape {
         MaskShape::Object { seg, detail, .. }
         | MaskShape::Prompt { seg, detail, .. }
@@ -99,6 +101,7 @@ fn drawable(m: &Mask) -> bool {
         | MaskShape::Sky { seg, detail, .. }
         | MaskShape::Background { seg, detail, .. }
         | MaskShape::People { seg, detail, .. } => seg.is_none() && detail.is_empty(),
+        MaskShape::DepthRange { .. } => !has_depth,
         MaskShape::Landscape { .. } => true,
         _ => false,
     };
@@ -127,6 +130,8 @@ fn coverage_settings(d: &DevelopSettings, masks: Vec<Mask>) -> DevelopSettings {
 /// in progress) and only from a decoded source the loupe has left in memory.
 pub(crate) fn update(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoId, d: &Arc<DevelopSettings>) {
     let library = app.session.library_generation();
+    let depth = app.session.relight_made(photo).map_or(0, |m| m.input.key);
+    let framing = Framing { library, photo, crop: d.crop, geometry: d.geometry.clone(), orientation: d.orientation, depth };
     let thumbs = &mut app.mask_list.thumbs;
     if thumbs.pending.is_some() {
         if app.tasks.is_running(TASK) {
@@ -135,10 +140,9 @@ pub(crate) fn update(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoI
         // the worker died: not tried again for these shapes
         thumbs.finish(ctx, Vec::new());
     }
-    if thumbs.current.as_ref().is_some_and(|(p, s)| *p == photo && Arc::ptr_eq(s, d)) {
+    if thumbs.framing.as_ref() == Some(&framing) && thumbs.current.as_ref().is_some_and(|(p, s)| *p == photo && Arc::ptr_eq(s, d)) {
         return;
     }
-    let framing = Framing { library, photo, crop: d.crop, geometry: d.geometry.clone(), orientation: d.orientation };
     if thumbs.framing.as_ref() != Some(&framing) {
         // (the same photo framed anew keeps its pictures on screen until the new ones come)
         if thumbs.framing.as_ref().is_some_and(|f| (f.library, f.photo) == (library, photo)) {
@@ -155,7 +159,7 @@ pub(crate) fn update(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoI
         if thumbs.made.iter().any(|t| t.id == m.id && t.shape.as_ref() == Some(&shape)) {
             continue;
         }
-        if drawable(&shape) {
+        if drawable(&shape, depth != 0) {
             due.push(shape);
         } else {
             thumbs.put(shape, None);
@@ -172,7 +176,11 @@ pub(crate) fn update(app: &mut LightcraftApp, ctx: &egui::Context, photo: PhotoI
     let Some((source, header)) = held(app, photo) else { return };
     let settings = coverage_settings(d, due.clone());
     let work = move || {
-        let info = source.info_or(header);
+        let relight = header.relight.clone();
+        let mut info = source.info_or(header);
+        if info.relight.is_none() {
+            info.relight = relight;
+        }
         planes(&proxy(&source.image), &info, &settings)
     };
     app.mask_list.thumbs.pending = Some(due);

@@ -138,7 +138,7 @@ fn a_new_stroke_rasterizes_only_that_stroke() {
     let (w, h) = (160, 100);
     let (img, l) = scene(w, h);
     let f = frame(w, h);
-    let keys = AlphaKeys { geo: 1, image: 2 };
+    let keys = AlphaKeys { geo: 1, image: 2, depth: 0 };
     let mut cache = AlphaCache::default();
     let all = strokes(31, false);
     let eval = |cache: &mut AlphaCache, n: usize| {
@@ -169,7 +169,7 @@ fn the_brush_planes_held_are_bounded() {
     let (w, h) = (64, 40);
     let (img, l) = scene(w, h);
     let f = frame(w, h);
-    let keys = AlphaKeys { geo: 1, image: 2 };
+    let keys = AlphaKeys { geo: 1, image: 2, depth: 0 };
     let mut cache = AlphaCache::default();
     for k in 0..20 {
         let m = [brush_mask(1, strokes(3 + k, false))];
@@ -185,7 +185,7 @@ fn a_stored_sky_is_not_evaluated_again_by_a_global_exposure_tick() {
     let (w, h) = (96, 64);
     let (img, l) = scene(w, h);
     let f = frame(w, h);
-    let keys = AlphaKeys { geo: 1, image: 2 };
+    let keys = AlphaKeys { geo: 1, image: 2, depth: 0 };
     let sky = |seg| Mask {
         id: 1,
         components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::Sky { seg, detail: Vec::new(), edge: 0.0 } }],
@@ -210,7 +210,7 @@ fn effects_and_amount_do_not_change_a_masks_alpha() {
     let (w, h) = (96, 64);
     let (img, l) = scene(w, h);
     let f = frame(w, h);
-    let keys = AlphaKeys { geo: 1, image: 2 };
+    let keys = AlphaKeys { geo: 1, image: 2, depth: 0 };
     let mut cache = AlphaCache::default();
     let mut m = brush_mask(1, strokes(4, false));
     let first = evaluate_cached(std::slice::from_ref(&m), &f, w, h, &img, &l, 0.0, None, keys, &mut cache).remove(0);
@@ -423,7 +423,7 @@ fn mask_planes_are_the_asked_masks_alphas_and_reuse_the_render() {
 #[test]
 fn a_change_to_any_one_number_of_a_mask_is_a_new_key() {
     use lightcraft_geom::Point;
-    let keys = AlphaKeys { geo: 7, image: 9 };
+    let keys = AlphaKeys { geo: 7, image: 9, depth: 0 };
     let strokes: Vec<BrushStroke> = (0..300)
         .map(|i| BrushStroke {
             points: (0..40).map(|k| Point::new(0.1 + 0.002 * k as f64 + 0.0001 * i as f64, 0.5)).collect(),
@@ -485,7 +485,8 @@ fn a_change_to_any_one_number_of_a_mask_is_a_new_key() {
             MaskShape::LuminanceRange { lo: 0.1, hi: 0.9, lo_feather: 0.1, hi_feather: 0.1 },
             MaskShape::LuminanceRange { lo: 0.1, hi: 0.9, lo_feather: 0.1, hi_feather: 0.2 },
         ),
-        ("depth range", MaskShape::DepthRange { lo: 0.1, hi: 0.9, feather: 0.1 }, MaskShape::DepthRange { lo: 0.1, hi: 0.8, feather: 0.1 }),
+        ("depth range", MaskShape::depth_range(0.1, 0.9, 0.1, 0.1), MaskShape::depth_range(0.1, 0.8, 0.1, 0.1)),
+        ("depth range feather", MaskShape::depth_range(0.15, 0.9, 0.1, 0.1), MaskShape::depth_range(0.15, 0.9, 0.1, 0.2)),
         (
             "subject",
             MaskShape::Subject { seg: Some(seg.clone()), detail: Vec::new(), edge: 0.0 },

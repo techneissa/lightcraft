@@ -671,6 +671,8 @@ pub struct Plan<'a> {
     pub spots_after_wb: bool,
     /// Fork (issue #288, `fork/relight.md`): Relight's light over the photo ([`relight::lit`]); `None` while it is off.
     pub relight: Option<relight::Lit>,
+    /// The photo's depth field (`SourceInfo::relight`), for Depth Range masks and the Depth Map overlay.
+    pub depth: Option<relight::Input>,
     /// The keys of the linear stage a full-quality render of this plan has ([`Self::lin_key`] and the rest are a draft's
     /// own: they differ while a LaMa spot is drawn). A draft may take a full render's image (issue #372).
     pub full_keys: LinKeys,
@@ -702,6 +704,11 @@ impl Plan<'_> {
     /// Render with the linear stage `k` names (a draft taking a full render's image, or one made for drafts).
     pub fn use_keys(&mut self, k: LinKeys) {
         (self.lin_key, self.edge_lin_key, self.pre_nr_key, self.pre_retouch_key) = (k.lin, k.edge_lin, k.pre_nr, k.pre_retouch);
+    }
+
+    /// Keys for mask alpha caching ([`masks::AlphaKeys`]).
+    pub fn alpha_keys(&self) -> masks::AlphaKeys {
+        masks::AlphaKeys { geo: self.geo, image: self.lin_key, depth: self.depth.as_ref().map_or(0, |d| d.key) }
     }
 }
 
@@ -976,6 +983,7 @@ pub fn plan_kept<'a>(
         spots_at,
         spots_after_wb,
         relight,
+        depth: info.relight.clone(),
     };
     plan.retouch_analysis = retouch_step::analysis(src, info, &plan);
     plan
@@ -1055,6 +1063,7 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
                 retouch_analysis: None,
                 spots_at: spots_scale::At::default(),
                 relight: None,
+                depth: None,
                 ..*p
             };
             local_tone::apply(&mut img, info, &tile);
@@ -1350,11 +1359,22 @@ fn render_impl(
         Some(p) if req.quality == Quality::Draft && p.pre_nr == plan.pre_nr_key => p.for_other_nr(),
         _ => local::Planes { key: lin_key, pre_nr: plan.pre_nr_key, ..Default::default() },
     };
-    let keys = masks::AlphaKeys { geo, image: lin_key };
+    let keys = plan.alpha_keys();
     // (a stored selection's edges follow the resampled photo: a later edit builds no AI mask again, issue #175)
     alphas.guide_from(geo, &sampled);
-    let mut prep =
-        local::prepare(lin.clone(), s, frame, px_per_long, plan.detail_scale, req.quality, &mut planes, plan.mattes.as_ref(), (&mut alphas, keys));
+    let depth_field = plan.depth.as_ref().map(|d| d.field.as_ref());
+    let mut prep = local::prepare(
+        lin.clone(),
+        s,
+        frame,
+        px_per_long,
+        plan.detail_scale,
+        req.quality,
+        &mut planes,
+        plan.mattes.as_ref(),
+        depth_field,
+        (&mut alphas, keys),
+    );
     // (fork, issue #288: Relight's light, as local adjustments after the masks)
     prep.masks.extend(relight::masks(&plan));
     if let Some(a) = plan.fixed_air {
@@ -1385,7 +1405,17 @@ fn render_impl(
                     let p = match prep.masks.iter().find(|e| e.id == m.id) {
                         Some(e) => e.plane(),
                         None => {
-                            let mut p = masks::evaluate_one(m, &plan.frame, plan.w, plan.h, &prep.img, &prep.log_l, ev, plan.mattes.as_deref());
+                            let mut p = masks::evaluate_one_with_depth(
+                                m,
+                                &plan.frame,
+                                plan.w,
+                                plan.h,
+                                &prep.img,
+                                &prep.log_l,
+                                ev,
+                                plan.mattes.as_deref(),
+                                depth_field,
+                            );
                             let amount = (m.adjust.amount / 100.0) as f32;
                             if (amount - 1.0).abs() > 1e-6 {
                                 p.data.iter_mut().for_each(|v| *v *= amount);
@@ -1527,7 +1557,8 @@ fn overlay_alpha(o: Overlay, plan: &Plan<'_>, prep: &Prepared, info: &SourceInfo
         return Some(e.plane());
     }
     let ev = plan.settings.light.exposure as f32;
-    Some(masks::evaluate_one(m, &plan.frame, plan.w, plan.h, &prep.img, &prep.log_l, ev, plan.mattes.as_deref()))
+    let depth = plan.depth.as_ref().map(|d| d.field.as_ref());
+    Some(masks::evaluate_one_with_depth(m, &plan.frame, plan.w, plan.h, &prep.img, &prep.log_l, ev, plan.mattes.as_deref(), depth))
 }
 
 /// The alpha planes an `Overlay::AllMasks` shows: one per visible mask that has components,
@@ -1537,12 +1568,13 @@ fn overlay_alphas_all(o: Overlay, plan: &Plan<'_>, prep: &Prepared) -> Option<Ve
         return None;
     }
     let ev = plan.settings.light.exposure as f32;
+    let depth = plan.depth.as_ref().map(|d| d.field.as_ref());
     let mut out = Vec::new();
     for m in plan.settings.masks.iter().filter(|m| m.renders()) {
         if let Some(e) = prep.masks.iter().find(|e| e.id == m.id) {
             out.push(e.plane());
         } else {
-            out.push(masks::evaluate_one(m, &plan.frame, plan.w, plan.h, &prep.img, &prep.log_l, ev, plan.mattes.as_deref()));
+            out.push(masks::evaluate_one_with_depth(m, &plan.frame, plan.w, plan.h, &prep.img, &prep.log_l, ev, plan.mattes.as_deref(), depth));
         }
     }
     Some(out)

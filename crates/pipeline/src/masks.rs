@@ -23,7 +23,9 @@ mod key;
 mod people;
 mod planes;
 
-pub use alpha::{AlphaCache, AlphaKeys, KEPT_ALPHA_BYTES, KEPT_ALPHAS, MaskAlpha, alpha_key, guide_plane, mask_evaluations, reads, uses_guide};
+pub use alpha::{
+    AlphaCache, AlphaKeys, KEPT_ALPHA_BYTES, KEPT_ALPHAS, MaskAlpha, alpha_key, guide_plane, mask_evaluations, reads, reads_depth, uses_guide,
+};
 use alpha::{map_rows, zip_rows};
 pub use alpha::{mask_passes, note_evaluation, note_pass};
 pub use auto_edge::{AUTO_MEDIAN_LONG, AutoColor, AutoRef, AutoRefs, auto_color, dab_sample, median_at, median_radius, search_reach};
@@ -185,6 +187,16 @@ fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// A depth-range mask's weight at normalized depth `d` (0 = near, 1 = far) for full range `[lo, hi]`
+/// with near feather `lf` and far feather `hf`: `1` inside `[lo, hi]`, smoothstep falloff over
+/// `[lo - lf, lo]` and `[hi, hi + hf]`, and `0` outside. Shared by CPU and GPU (`kind == 4` in `mask.wgsl`).
+#[inline]
+pub fn depth_range_weight(d: f32, lo: f32, hi: f32, lf: f32, hf: f32) -> f32 {
+    let low = if lf <= 1e-6 { if d >= lo { 1.0 } else { 0.0 } } else { smooth(lo - lf, lo, d) };
+    let high = if hf <= 1e-6 { if d <= hi { 1.0 } else { 0.0 } } else { 1.0 - smooth(hi, hi + hf, d) };
+    low * high
+}
+
 /// A radial mask's weight at `r`, the distance from its centre in radii (1 on the oval), for a feather `f` of 0..1:
 /// 1 inside, fading to 0 on the oval over the feather's share of the radius. Recolor's area uses it too
 /// (`color_swap::AreaK`), and the GPU kernel repeats it (`swap_area` in `color_swap.wgsl`).
@@ -223,6 +235,24 @@ pub fn evaluate_cached(
     keys: AlphaKeys,
     cache: &mut AlphaCache,
 ) -> Vec<Evaluated> {
+    evaluate_cached_with_depth(masks, frame, w, h, img, log_l, ev, mattes, None, keys, cache)
+}
+
+/// [`evaluate_cached`] with the photo's depth field (`depth`), for Depth Range masks.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_cached_with_depth(
+    masks: &[Mask],
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    img: &Rgb32f,
+    log_l: &Plane,
+    ev: f32,
+    mattes: Option<&Arc<Mattes>>,
+    depth: Option<&lightcraft_relight::Field>,
+    keys: AlphaKeys,
+    cache: &mut AlphaCache,
+) -> Vec<Evaluated> {
     let old = cache.take(mattes);
     let mut used = Vec::new();
     let out = masks
@@ -235,7 +265,7 @@ pub fn evaluate_cached(
                 None => {
                     let guide = m.components.iter().any(|c| uses_guide(&c.shape)).then(|| cache.guide(w, h)).flatten();
                     let brush = Some(BrushCtx { cache: &mut cache.brushes, geo: keys.geo, image: keys.image });
-                    Arc::new(evaluate_alpha_guided(m, frame, w, h, (img, log_l, guide.as_deref()), ev, mattes.map(|a| &**a), brush))
+                    Arc::new(evaluate_alpha_guided_depth(m, frame, w, h, (img, log_l, guide.as_deref()), ev, mattes.map(|a| &**a), depth, brush))
                 }
             };
             // (a mask twice with the same definition holds one alpha)
@@ -260,7 +290,23 @@ fn amount_of(m: &Mask) -> f32 {
 /// Intersect works on the inverted mask and does what its name says to what is on screen.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_one(m: &Mask, frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Plane {
-    let mut alpha = evaluate_alpha(m, frame, w, h, img, log_l, ev, mattes, None).to_plane();
+    evaluate_one_with_depth(m, frame, w, h, img, log_l, ev, mattes, None)
+}
+
+/// [`evaluate_one`] with the photo's depth field (`depth`), for Depth Range masks.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_one_with_depth(
+    m: &Mask,
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    img: &Rgb32f,
+    log_l: &Plane,
+    ev: f32,
+    mattes: Option<&Mattes>,
+    depth: Option<&lightcraft_relight::Field>,
+) -> Plane {
+    let mut alpha = evaluate_alpha_guided_depth(m, frame, w, h, (img, log_l, None), ev, mattes, depth, None).to_plane();
     let amt = amount_of(m);
     if (amt - 1.0).abs() > 1e-6 {
         map_rows(&mut alpha, |v| *v *= amt);
@@ -282,7 +328,7 @@ pub fn evaluate_alpha(
     mattes: Option<&Mattes>,
     brush: Option<BrushCtx<'_>>,
 ) -> MaskAlpha {
-    evaluate_alpha_guided(m, frame, w, h, (img, log_l, None), ev, mattes, brush)
+    evaluate_alpha_guided_depth(m, frame, w, h, (img, log_l, None), ev, mattes, None, brush)
 }
 
 /// [`evaluate_alpha`] with the picture a stored selection's edges follow (`guide`, [`guide_plane`]; `None`: `log_l`).
@@ -295,6 +341,22 @@ pub fn evaluate_alpha_guided(
     (img, log_l, guide): (&Rgb32f, &Plane, Option<&Plane>),
     ev: f32,
     mattes: Option<&Mattes>,
+    brush: Option<BrushCtx<'_>>,
+) -> MaskAlpha {
+    evaluate_alpha_guided_depth(m, frame, w, h, (img, log_l, guide), ev, mattes, None, brush)
+}
+
+/// [`evaluate_alpha_guided`] with the photo's depth field (`depth`), for Depth Range masks.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_alpha_guided_depth(
+    m: &Mask,
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    (img, log_l, guide): (&Rgb32f, &Plane, Option<&Plane>),
+    ev: f32,
+    mattes: Option<&Mattes>,
+    depth: Option<&lightcraft_relight::Field>,
     mut brush: Option<BrushCtx<'_>>,
 ) -> MaskAlpha {
     note_evaluation();
@@ -303,7 +365,7 @@ pub fn evaluate_alpha_guided(
     let mut alpha = Plane::new(w, h);
     let mut first = true;
     for comp in &m.components {
-        let mut c = shape_alpha_in(&comp.shape, frame, w, h, (img, log_l, guide), ev, mattes, brush.as_mut());
+        let mut c = shape_alpha_in(&comp.shape, frame, w, h, (img, log_l, guide), ev, mattes, depth, brush.as_mut());
         if comp.invert != (first && m.invert) {
             map_rows(&mut c, |v| *v = 1.0 - *v);
         }
@@ -361,7 +423,23 @@ fn for_each_pos(frame: &Frame, w: usize, h: usize, out: &mut Plane, ramp: &grid:
 /// else a stored segmentation; else a classical heuristic.
 #[allow(clippy::too_many_arguments)]
 pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Plane {
-    shape_alpha_in(shape, frame, w, h, (img, log_l, None), ev, mattes, None)
+    shape_alpha_in(shape, frame, w, h, (img, log_l, None), ev, mattes, None, None)
+}
+
+/// [`shape_alpha`] with the photo's depth field (`depth`), for Depth Range shapes.
+#[allow(clippy::too_many_arguments)]
+pub fn shape_alpha_with_depth(
+    shape: &MaskShape,
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    img: &Rgb32f,
+    log_l: &Plane,
+    ev: f32,
+    mattes: Option<&Mattes>,
+    depth: Option<&lightcraft_relight::Field>,
+) -> Plane {
+    shape_alpha_in(shape, frame, w, h, (img, log_l, None), ev, mattes, depth, None)
 }
 
 /// [`shape_alpha`] with the picture a stored selection's edges follow (`guide`, [`guide_plane`]; `None`: `log_l`).
@@ -375,7 +453,7 @@ pub fn shape_alpha_guided(
     ev: f32,
     mattes: Option<&Mattes>,
 ) -> Plane {
-    shape_alpha_in(shape, frame, w, h, (img, log_l, guide), ev, mattes, None)
+    shape_alpha_in(shape, frame, w, h, (img, log_l, guide), ev, mattes, None, None)
 }
 
 /// [`shape_alpha`] keeping and reusing the planes of brush parts in `brush`.
@@ -388,6 +466,7 @@ fn shape_alpha_in(
     (img, log_l, guide): (&Rgb32f, &Plane, Option<&Plane>),
     ev: f32,
     mattes: Option<&Mattes>,
+    depth: Option<&lightcraft_relight::Field>,
     brush: Option<&mut BrushCtx<'_>>,
 ) -> Plane {
     let fitting = mattes.map(|m| m.for_shape(shape)).unwrap_or_default();
@@ -496,7 +575,23 @@ fn shape_alpha_in(
             s.data.iter_mut().for_each(|v| *v = 1.0 - *v);
             out = s;
         }
-        MaskShape::DepthRange { .. } | MaskShape::Landscape { .. } => {}
+        MaskShape::DepthRange { .. } => {
+            if let Some(field) = depth
+                && let Some((lo, hi, lf, hf)) = shape.depth_range_params()
+            {
+                let (lo, hi, lf, hf) = (lo as f32, hi as f32, lf as f32, hf as f32);
+                // depth lives on the photo before lens corrections and transform, like Relight
+                let m = frame.for_mask(true).out_to_mask(w, h);
+                for_rows(&mut out.data, w, |y, row| {
+                    for (x, v) in row.iter_mut().enumerate() {
+                        let n = m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                        let d = field.norm_depth_at(n.x as f32, n.y as f32);
+                        *v = depth_range_weight(d, lo, hi, lf, hf);
+                    }
+                });
+            }
+        }
+        MaskShape::Landscape { .. } => {}
     }
     out
 }

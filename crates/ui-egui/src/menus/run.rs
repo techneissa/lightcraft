@@ -1023,6 +1023,10 @@ fn ui_commands_6(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Val
             app.ui.mask_pins = p.get("show").and_then(Value::as_bool).unwrap_or(!app.ui.mask_pins);
             Ok(json!({"maskPins": app.ui.mask_pins}))
         }
+        "view.maskDepthMap" => {
+            app.ui.mask_depth_map = p.get("show").and_then(Value::as_bool).unwrap_or(!app.ui.mask_depth_map);
+            Ok(json!({"maskDepthMap": app.ui.mask_depth_map}))
+        }
         "view.infoSelectedPhotos" => {
             // {on?}; no params toggles. On: the Info panel shows what the selected photos share.
             let on = match p.get("on") {

@@ -424,7 +424,8 @@ fn found<'b>(
     }
     let h = plan.h;
     let list: Vec<_> = s.masks.iter().filter(|m| m.renders()).collect();
-    let (full, loose) = (AlphaKeys { geo: plan.geo, image: plan.lin_key }, AlphaKeys { geo: plan.geo, image: plan.edge_lin_key });
+    let depth = plan.depth.as_ref().map_or(0, |d| d.key);
+    let (full, loose) = (AlphaKeys { geo: plan.geo, image: plan.lin_key, depth }, AlphaKeys { geo: plan.geo, image: plan.edge_lin_key, depth });
     let ev = s.light.exposure as f32;
     let mut held = kept.map(|(k, src)| k.take(src, plan.mattes.as_ref())).unwrap_or_default();
     let mut used: Vec<Slot> = Vec::new();

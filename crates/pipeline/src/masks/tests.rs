@@ -1142,3 +1142,103 @@ fn refine_edges_preserves_smooth_optical_transition() {
     assert!(max_step < 0.20, "no hard step cliff inside the optical transition: max_step = {max_step}");
     assert!(overshoot < 1e-4, "monotonic across the optical transition: overshoot = {overshoot}");
 }
+
+/// Synthetic left-to-right depth ramp: pixels inside `[lo, hi]` are fully selected, outside the
+/// feather are unselected, alpha rises/falls monotonically through both feather bands, wider
+/// feather gives a wider band, Invert flips the selection, and Add/Subtract/Intersect compose.
+#[test]
+fn depth_range_selects_range_feathers_monotonically_and_combines() {
+    let (w, h) = (200usize, 32usize);
+    let lz: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 / (w - 1) as f32).collect();
+    let field = lightcraft_relight::Field::from_parts(w, h, lz, vec![0.0; w * h]).expect("field");
+    let img = Rgb32f::filled(w, h, [0.18; 3]);
+    let log_l = img.map(crate::local::log_lum);
+    let f = frame(w, h);
+
+    let eval = |shape: MaskShape, invert: bool| {
+        let m = Mask { components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }], invert, ..Default::default() };
+        evaluate_one_with_depth(&m, &f, w, h, &img, &log_l, 0.0, None, Some(&field))
+    };
+
+    let (lo, hi, lf, hf) = (0.35, 0.65, 0.12, 0.18);
+    let narrow = eval(MaskShape::depth_range(lo, hi, lf, hf), false);
+    let wide = eval(MaskShape::depth_range(lo, hi, lf * 2.0, hf * 1.5), false);
+    let inverted = eval(MaskShape::depth_range(lo, hi, lf, hf), true);
+
+    let row = |p: &Plane| -> Vec<f32> { (0..w).map(|x| p.get(x, h / 2)).collect() };
+    let r = row(&narrow);
+    let rw = row(&wide);
+    let ri = row(&inverted);
+    let depths: Vec<f32> = (0..w).map(|x| field.norm_depth_at((x as f32 + 0.5) / w as f32, 0.5)).collect();
+
+    // Inside [lo, hi]: fully selected; outside [lo - lf, hi + hf]: unselected.
+    for x in 0..w {
+        let d = depths[x];
+        if d >= lo as f32 + 0.01 && d <= hi as f32 - 0.01 {
+            assert!(r[x] > 0.999, "inside range at x={x} d={d}: {}", r[x]);
+        }
+        if d < (lo - lf) as f32 - 0.01 || d > (hi + hf) as f32 + 0.01 {
+            assert!(r[x] < 1e-4, "outside feather at x={x} d={d}: {}", r[x]);
+        }
+        assert!((r[x] + ri[x] - 1.0).abs() < 1e-4, "invert flips alpha at x={x}");
+    }
+
+    // Monotonic rise through near feather band and monotonic fall through far feather band.
+    let near_band: Vec<f32> = (0..w).filter(|&x| depths[x] > (lo - lf) as f32 && depths[x] < lo as f32).map(|x| r[x]).collect();
+    let far_band: Vec<f32> = (0..w).filter(|&x| depths[x] > hi as f32 && depths[x] < (hi + hf) as f32).map(|x| r[x]).collect();
+    assert!(near_band.len() >= 5 && far_band.len() >= 5, "non-trivial feather bands");
+    assert!(near_band.windows(2).all(|p| p[1] + 1e-5 >= p[0]), "near feather rises monotonically: {near_band:?}");
+    assert!(far_band.windows(2).all(|p| p[1] <= p[0] + 1e-5), "far feather falls monotonically: {far_band:?}");
+
+    // Wider feather gives a strictly wider partial-alpha transition band.
+    let partial = |v: &[f32]| v.iter().filter(|&&a| a > 0.01 && a < 0.99).count();
+    assert!(partial(&rw) > partial(&r), "wider feather band: {} vs {}", partial(&rw), partial(&r));
+
+    // Subtracting a right-half linear gradient removes the right side of the depth selection.
+    let combined = Mask {
+        components: vec![
+            MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::depth_range(0.0, 1.0, 0.0, 0.0) },
+            MaskComponent {
+                name: None,
+                op: MaskOp::Subtract,
+                invert: false,
+                shape: MaskShape::Linear { start: Point::new(0.9, 0.5), end: Point::new(0.4, 0.5) },
+            },
+        ],
+        ..Default::default()
+    };
+    let sub = evaluate_one_with_depth(&combined, &f, w, h, &img, &log_l, 0.0, None, Some(&field));
+    assert!(sub.get(10, h / 2) > 0.9 && sub.get(w - 10, h / 2) < 0.1, "Subtract cuts right side");
+}
+
+/// Depth Map overlay draws near pixels brighter than far pixels and tints the selected depth range
+/// towards the mask overlay colour.
+#[test]
+fn depth_map_overlay_shows_near_brighter_than_far_and_tints_selection() {
+    let (w, h) = (96usize, 32usize);
+    let lz: Vec<f32> = (0..w * h).map(|i| (i % w) as f32 / (w - 1) as f32).collect();
+    let field = Arc::new(lightcraft_relight::Field::from_parts(w, h, lz, vec![0.0; w * h]).expect("field"));
+    let src = Rgb32f::filled(w, h, [0.18; 3]);
+    let info = crate::SourceInfo { relight: Some(crate::relight::Input { field, key: 42 }), ..Default::default() };
+    let mut s = lightcraft_develop::DevelopSettings::default();
+    s.masks.push(Mask {
+        id: 7,
+        components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: MaskShape::depth_range(0.0, 0.35, 0.05, 0.05) }],
+        ..Default::default()
+    });
+    let overlay = crate::Overlay::DepthMap { id: 7, color: [230, 30, 40], opacity: 60 };
+    let (k, v) = overlay.to_parts();
+    assert_eq!(crate::Overlay::from_parts(k, v), overlay);
+
+    let req = crate::RenderRequest { overlay, ..crate::RenderRequest::fit(w, h) };
+    let out = crate::render(&src, &info, &s, &req).image;
+    let mid_px = out.data[h / 2 * w + w / 2];
+    let far_px = out.data[h / 2 * w + w - 4];
+    let near_px = out.data[h / 2 * w + 4];
+    // Unselected depth pixels are greyscale with mid brighter than far.
+    assert_eq!(mid_px[0], mid_px[1]);
+    assert_eq!(far_px[0], far_px[1]);
+    assert!(mid_px[0] > far_px[0], "nearer depth is brighter: mid={mid_px:?} far={far_px:?}");
+    // Selected near pixels are tinted red (R > G and R > B).
+    assert!(near_px[0] > near_px[1] + 20 && near_px[0] > near_px[2] + 20, "selected range tinted: near={near_px:?}");
+}

@@ -37,6 +37,7 @@ fn pos(x: u32, y: u32) -> vec2<f32> {
 //   (0 and 1: then P[18] = grid, P[19..25] its table: see `grid_pos`)
 //   2 luminance range: lo, hi, lo feather, hi feather, ev
 //   3 colour range: tol, gain, sample count (`masks::color_range::Key`s in aux, 8 values each)
+//   4 depth range: lo, hi, lo feather, hi feather, near, far, fw, fh (`field.ln_z` in aux; P[4..10] = out_to_norm)
 //   (brush strokes: see `stroke`)
 // and P[25]: the frame row of `c`'s first (`masks::Cut`: `c` holds rows of the frame, `img` and `log_l` all of it).
 // `masks::color_range::L_FLOOR`.
@@ -121,6 +122,37 @@ fn shape(@builtin(global_invocation_id) g: vec3<u32>) {
                 best = min(best, sqrt(along * along + across * across + dl * dl));
             }
             v = 1.0 - sstep(tol * 0.5, tol, best);
+        }
+    } else if (kind == 4u) {
+        let fw = pu(16u);
+        let fh = pu(17u);
+        if (fw > 0u && fh > 0u) {
+            let px = f32(g.x) + 0.5;
+            let py = f32(y) + 0.5;
+            let u = pf(4u) * px + pf(6u) * py + pf(8u);
+            let vc = pf(5u) * px + pf(7u) * py + pf(9u);
+            let fx = clamp(u * f32(fw) - 0.5, 0.0, f32(fw - 1u));
+            let fy = clamp(vc * f32(fh) - 0.5, 0.0, f32(fh - 1u));
+            let x0 = u32(floor(fx));
+            let y0 = u32(floor(fy));
+            let x1 = min(x0 + 1u, fw - 1u);
+            let y1 = min(y0 + 1u, fh - 1u);
+            let tx = fx - f32(x0);
+            let ty = fy - f32(y0);
+            let a0 = aux[y0 * fw + x0] + (aux[y0 * fw + x1] - aux[y0 * fw + x0]) * tx;
+            let a1 = aux[y1 * fw + x0] + (aux[y1 * fw + x1] - aux[y1 * fw + x0]) * tx;
+            let lz = a0 + (a1 - a0) * ty;
+            let near = pf(14u);
+            let far = pf(15u);
+            let span = far - near;
+            let d = select(0.5, clamp((lz - near) / span, 0.0, 1.0), span > 1e-6);
+            let lo = pf(10u);
+            let hi = pf(11u);
+            let lf = pf(12u);
+            let hf = pf(13u);
+            let low = select(sstep(lo - lf, lo, d), select(0.0, 1.0, d >= lo), lf <= 1e-6);
+            let high = select(1.0 - sstep(hi, hi + hf, d), select(0.0, 1.0, d <= hi), hf <= 1e-6);
+            v = low * high;
         }
     }
     if (pu(3u) != 0u) {

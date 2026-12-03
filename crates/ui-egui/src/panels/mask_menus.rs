@@ -32,7 +32,7 @@ pub struct MaskUi {
 pub(super) const GROUPS: [&[(&str, &str)]; 3] = [
     &[("subject", "Subject"), ("sky", "Sky"), ("background", "Background"), ("object", "Object"), ("prompt", "Describe…")],
     &[("brush", "Brush"), ("linear", "Linear Gradient"), ("radial", "Radial Gradient")],
-    &[("colorRange", "Color Range"), ("luminanceRange", "Luminance Range")],
+    &[("colorRange", "Color Range"), ("luminanceRange", "Luminance Range"), ("depthRange", "Depth Range")],
 ];
 
 /// The submasks of mask `mask` (`count` of them) that are selected, sorted: the engine's selected one, with the ones

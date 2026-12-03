@@ -202,7 +202,7 @@ fn measure(
     let detail_scale = crate::local::detail_scale(px_per_long, native_long);
     let mut planes = crate::local::Planes::default();
     let mut alphas = crate::masks::AlphaCache::default();
-    let keys = crate::masks::AlphaKeys { geo: 0, image: 0 };
+    let keys = crate::masks::AlphaKeys { geo: 0, image: 0, depth: info.relight.as_ref().map_or(0, |d| d.key) };
     let p = crate::local::prepare(
         Arc::new(img),
         s,
@@ -212,6 +212,7 @@ fn measure(
         Quality::Full,
         &mut planes,
         info.mattes.as_ref(),
+        info.relight.as_ref().map(|d| d.field.as_ref()),
         (&mut alphas, keys),
     );
     let fp =

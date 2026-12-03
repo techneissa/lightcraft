@@ -426,6 +426,20 @@ impl Field {
         Plane { width: self.width, height: self.height, data: self.ln_z.clone() }
     }
 
+    /// The field's log depth values (`width × height`, row-major).
+    pub fn depth_values(&self) -> &[f32] {
+        &self.ln_z
+    }
+
+    /// Normalized depth at normalized photo coordinates `(u, v)` (bilinear): `0.0` at [`Self::near`] (near),
+    /// `1.0` at [`Self::far`] (far), clamped to `0.0..=1.0` (`0.5` for a flat depth map).
+    #[inline]
+    pub fn norm_depth_at(&self, u: f32, v: f32) -> f32 {
+        let lz = bilinear(&self.ln_z, self.width, self.height, u * self.width as f32, v * self.height as f32);
+        let span = self.far - self.near;
+        if span > 1e-6 && lz.is_finite() { ((lz - self.near) / span).clamp(0.0, 1.0) } else { 0.5 }
+    }
+
     /// A field from finished parts (tests): log depth relative to the median and the guide's luminance; normals
     /// are made as [`Field::prepare`] makes them.
     pub fn from_parts(width: usize, height: usize, ln_z: Vec<f32>, lum: Vec<f32>) -> Result<Field> {

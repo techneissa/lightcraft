@@ -49,7 +49,7 @@ pub(super) fn kind_label(s: &MaskShape) -> (&'static str, Icon) {
         MaskShape::Radial { .. } => ("Radial Gradient", Icon::Radial),
         MaskShape::ColorRange { .. } => ("Color Range", Icon::Picker),
         MaskShape::LuminanceRange { .. } => ("Luminance Range", Icon::Sliders),
-        MaskShape::DepthRange { .. } => ("Depth Range", Icon::Sliders),
+        MaskShape::DepthRange { .. } => ("Depth Range", Icon::Stack),
         MaskShape::Subject { .. } => ("Subject", Icon::Subject),
         MaskShape::Sky { .. } => ("Sky", Icon::Sky),
         MaskShape::Background { .. } => ("Background", Icon::Background),
@@ -248,7 +248,7 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         heading(app, ui);
         ui.add_space(3.0);
         // (People: the fork's Select People, `fork/select-people.md`)
-        let tiles: [(&str, &str, Icon); 11] = [
+        let tiles: [(&str, &str, Icon); 12] = [
             ("subject", "Subject", Icon::Subject),
             ("background", "Background", Icon::Background),
             ("people", "People", Icon::PeopleParts),
@@ -260,6 +260,7 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ("radial", "Radial", Icon::Radial),
             ("luminanceRange", "Luminance", Icon::Sliders),
             ("colorRange", "Color", Icon::Picker),
+            ("depthRange", "Depth", Icon::Stack),
         ];
         new_mask_tiles(app, ui, id, &tiles);
     });
@@ -677,6 +678,9 @@ pub(super) fn range_controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: u
         MaskShape::ColorRange { samples, refine, tuning } => {
             color_range_controls(app, ui, comp, samples, *refine, *tuning);
         }
+        MaskShape::DepthRange { .. } => {
+            super::depth_range::controls(app, ui, comp, shape);
+        }
         _ => {}
     }
 }
@@ -1074,6 +1078,7 @@ fn component_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, op: &str) {
         ("sky", "Sky"),
         ("subject", "Subject"),
         ("luminanceRange", "Luminance Range"),
+        ("depthRange", "Depth Range"),
     ] {
         // painting only adds or erases
         if kind == "brush" && op == "intersect" {

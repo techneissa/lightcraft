@@ -47,6 +47,8 @@ struct Inner {
     /// Fork (issue #376): Relight's planes the last render read, each at its place in that render's stack. The same plane
     /// back (the pipeline keeps the ones a drag leaves alone) is copied from there, not taken up from the host again.
     relit: Vec<Relit>,
+    /// The photo's depth field (`field.depth_values()`) kept on the device for Depth Range masks, keyed by `depth.key`.
+    depth: Option<(u64, Arc<Buf>)>,
 }
 
 /// One of [`Inner::relit`]: the plane (weak: held so its address names no other), the stack and where in it.
@@ -198,6 +200,9 @@ impl AlphaStore {
         let current = g.slots.first().map(|k| k.geo);
         g.slots.iter().for_each(|k| add(if Some(k.geo) == current { AlphaPart::Current } else { AlphaPart::Other }, &k.buf));
         g.brushes.iter().for_each(|p| add(AlphaPart::Brush, &p.plane));
+        if let Some((_, b)) = &g.depth {
+            add(AlphaPart::Current, b);
+        }
     }
 }
 
@@ -408,6 +413,9 @@ fn on_cpu(cx: &Cx<'_>, plan: &Plan<'_>, m: &lightcraft_develop::Mask) -> bool {
     let mut grid = None;
     m.components.iter().any(|c| match &c.shape {
         MaskShape::LuminanceRange { .. } | MaskShape::ColorRange { .. } => false,
+        MaskShape::DepthRange { .. } => {
+            plan.frame.for_mask(true).mask_warp().is_some() || plan.depth.as_ref().is_some_and(|d| !cx.gpu.fits(d.field.depth_values().len()))
+        }
         MaskShape::Linear { start, end } => {
             let a = frame.norm_to_long(*start);
             let ramp = Ramp::linear(a, frame.norm_to_long(*end) - a);
@@ -636,7 +644,7 @@ fn evaluate(
     let (w, h) = (plan.w, plan.h);
     let n = w * cut.rows;
     let ev = plan.settings.light.exposure as f32;
-    let keys = AlphaKeys { geo: plan.geo, image: plan.lin_key };
+    let keys = plan.alpha_keys();
     let long = plan.frame.ow.max(plan.frame.oh);
     let [a, b, c, d, e, f] = plan.frame.out_to_norm(w, h).0;
     let (kx, ky) = (plan.frame.ow / long, plan.frame.oh / long);
@@ -666,6 +674,7 @@ fn evaluate(
         p.extend_from_slice(&aff);
         let f32s = |v: &[f64]| v.iter().map(|x| (*x as f32).to_bits()).collect::<Vec<u32>>();
         let mut aux: Vec<f32> = Vec::new();
+        let mut depth_buf: Option<Arc<Buf>> = None;
         let mut own: Option<Buf> = None;
         let mut stamped: Option<Rows> = None;
         let mut smooth: Option<f32> = None;
@@ -706,6 +715,39 @@ fn evaluate(
                 }
                 Some(3)
             }
+            MaskShape::DepthRange { .. } => {
+                let dframe = plan.frame.for_mask(true);
+                if dframe.mask_warp().is_none() && plan.depth.as_ref().is_none_or(|d| cx.gpu.fits(d.field.depth_values().len())) {
+                    let [a, b, c, d, e, f] = dframe.out_to_norm(w, h).0;
+                    let norm_aff = [a, b, c, d, e, f].map(|v| (v as f32).to_bits());
+                    p[4..10].copy_from_slice(&norm_aff);
+                    let (lo, hi, lf, hf) = part.shape.depth_range_params().unwrap_or((0.0, 1.0, 0.0, 0.0));
+                    p.extend(f32s(&[lo, hi, lf, hf]));
+                    if let Some(depth) = &plan.depth {
+                        let field = &depth.field;
+                        p.push(field.near.to_bits());
+                        p.push(field.far.to_bits());
+                        p.push(field.width as u32);
+                        p.push(field.height as u32);
+                        let buf = match &held.depth {
+                            Some((k, b)) if *k == depth.key => b.clone(),
+                            _ => {
+                                let b = Arc::new(cx.gpu.upload(field.depth_values()));
+                                if keep {
+                                    held.depth = Some((depth.key, b.clone()));
+                                }
+                                b
+                            }
+                        };
+                        depth_buf = Some(buf);
+                    } else {
+                        p.extend([0u32, 0u32, 0u32, 0u32]);
+                    }
+                    Some(4)
+                } else {
+                    None
+                }
+            }
             MaskShape::Brush { strokes } => {
                 // (None: the device can't hold the dabs, and the CPU rasterizes the part)
                 let env = BrushEnv { lin, log_l: &prep.log_l, frame, w, h, cut, keys };
@@ -728,8 +770,9 @@ fn evaluate(
                 // (the kernel reads the frame's pixels and writes the cut's: P[25] is the cut's first row)
                 p.resize(25, 0);
                 p.push(cut.y0 as u32);
-                let aux = (!aux.is_empty()).then(|| cx.gpu.upload(&aux));
-                cx.run("shape", &p, &[Some(lin), Some(&prep.log_l), aux.as_ref(), Some(comp), Some(dst)], groups2(w, cut.rows, [16, 16]));
+                let uploaded_aux = (!aux.is_empty()).then(|| cx.gpu.upload(&aux));
+                let aux_ref = depth_buf.as_deref().or(uploaded_aux.as_ref());
+                cx.run("shape", &p, &[Some(lin), Some(&prep.log_l), aux_ref, Some(comp), Some(dst)], groups2(w, cut.rows, [16, 16]));
                 // (the filter turns with an inverted part: smoothing `1 - c` gives `1 -` the smoothed `c`)
                 smooth.map(|sigma| {
                     let g = guide_rows(cx, &prep.log_l, (w, h), cut, &mut guide_cut);
@@ -767,7 +810,17 @@ fn evaluate(
                 // no kernel: evaluate on the CPU
                 let img = host.lin.get_or_insert_with(|| Arc::new(cx.read_rgb(lin, w, h))).clone();
                 let l = host.log_l.get_or_insert_with(|| Arc::new(cx.read_plane(&prep.log_l, w, h))).clone();
-                let v = lightcraft_pipeline::masks::shape_alpha(&part.shape, frame, w, h, &img, &l, ev, plan.mattes.as_deref());
+                let v = lightcraft_pipeline::masks::shape_alpha_with_depth(
+                    &part.shape,
+                    frame,
+                    w,
+                    h,
+                    &img,
+                    &l,
+                    ev,
+                    plan.mattes.as_deref(),
+                    plan.depth.as_ref().map(|d| d.field.as_ref()),
+                );
                 Some(upload_cut(cx, v, inverted, cut))
             }
         };
@@ -893,6 +946,45 @@ mod tests {
             let fresh = crate::render(&src, &info, &s, &req, None).expect("gpu");
             assert!(kept.image.data == fresh.image.data, "tick {tick}: the kept rows draw what the whole plane draws");
             s.masks[0].adjust.exposure += 0.25;
+        }
+    }
+
+    /// GPU and CPU render a Depth Range mask identically (including feather, invert and Refine Edges).
+    #[test]
+    fn depth_range_gpu_matches_cpu_with_feather_invert_and_refine() {
+        if !crate::available() {
+            lightcraft_testkit::skip!(Gpu, "no GPU adapter");
+            return;
+        }
+        let src = Arc::new(lightcraft_scenes::demo_library()[0].render(320, 214));
+        let (fw, fh) = (160usize, 107usize);
+        let lz: Vec<f32> = (0..fw * fh).map(|i| (i % fw) as f32 / (fw - 1) as f32).collect();
+        let field = Arc::new(lightcraft_relight::Field::from_parts(fw, fh, lz, vec![0.0; fw * fh]).unwrap());
+        let info = SourceInfo { raw: true, relight: Some(lightcraft_pipeline::relight::Input { field, key: 777 }), ..Default::default() };
+        let req = RenderRequest::fit(320, 320);
+
+        for (invert, refine) in [(false, 0.0), (true, 40.0)] {
+            let s = DevelopSettings {
+                masks: vec![Mask {
+                    id: 1,
+                    components: vec![MaskComponent {
+                        name: None,
+                        op: MaskOp::Add,
+                        invert: false,
+                        shape: MaskShape::depth_range(0.2, 0.6, 0.1, 0.15),
+                    }],
+                    invert,
+                    refine,
+                    adjust: LocalAdjustments { exposure: 1.2, saturation: -40.0, ..Default::default() },
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            let cpu = lightcraft_pipeline::render(&src, &info, &s, &req).image;
+            let gpu = crate::render(&src, &info, &s, &req, None).expect("gpu").image;
+            assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
+            let max_diff = cpu.data.iter().zip(&gpu.data).flat_map(|(a, b)| (0..3).map(move |c| a[c].abs_diff(b[c]))).max().unwrap_or(0);
+            assert!(max_diff <= 2, "invert={invert} refine={refine}: max channel diff {max_diff}");
         }
     }
 }

@@ -79,7 +79,7 @@ mod keep_color_area;
 mod relight_alt;
 pub use look_ahead::LookAhead;
 pub(crate) use look_ahead::{Prepare, look_ahead};
-use masks::{RegionContext, RegionEdit, color_range_pick, mask_overlay, region_overlay};
+use masks::{RegionContext, RegionEdit, color_range_pick, depth_range_pick, mask_overlay, region_overlay};
 use prefetch::prefetch_neighbours;
 pub(crate) use retouch::spot_brush;
 use retouch::{eye_overlay, remove_overlay};
@@ -1687,6 +1687,19 @@ pub(crate) fn view_overlay(app: &LightcraftApp, d: &DevelopSettings, frame: u64)
     if let Some(o) = crate::panels::masking::color_range_overlay(app, d, frame) {
         return o;
     }
+    // Depth Range "Show Depth Map": greyscale depth map with the selected range tinted by the mask overlay colour
+    if app.ui.right == RightPanel::Masking
+        && app.ui.mask_depth_map
+        && !adjusting(app)
+        && let Some(id) = app.session.active_mask
+        && let Some(m) = d.masks.iter().find(|m| m.id == id && m.components.iter().any(|c| matches!(c.shape, MaskShape::DepthRange { .. })))
+    {
+        return Overlay::DepthMap {
+            id: m.id.min(u16::MAX as u32) as u16,
+            color: app.ui.mask_overlay_color,
+            opacity: app.ui.mask_overlay_opacity.clamp(0.0, 100.0).round() as u8,
+        };
+    }
     // The clipping overlay reads the loupe's pixels: the mask's red tint over them would show as
     // clipping, so while a side shows (a toggle, or the pointer on its histogram triangle) the loupe
     // renders the photo itself (outlines and pins stay).
@@ -1823,6 +1836,10 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
     }
     if app.ui.tool == "colorRange" {
         color_range_pick(app, ui, resp, map, |_| false);
+        return;
+    }
+    if app.ui.tool == "depthRange" {
+        depth_range_pick(app, ui, resp, map, |_| false);
         return;
     }
     if app.ui.tool == "pointColor" {

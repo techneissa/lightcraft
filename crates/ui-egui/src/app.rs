@@ -332,7 +332,10 @@ impl LightcraftApp {
             // menu), it must not keep a search that no longer applies (issue #1648)
             self.ui.search.clear();
         }
-        if r.is_ok() && id == "mask.addComponent" && params.get("kind").and_then(Value::as_str) != Some("colorRange") && self.ui.tool == "colorRange"
+        if r.is_ok()
+            && id == "mask.addComponent"
+            && ((params.get("kind").and_then(Value::as_str) != Some("colorRange") && self.ui.tool == "colorRange")
+                || (params.get("kind").and_then(Value::as_str) != Some("depthRange") && self.ui.tool == "depthRange"))
         {
             self.ui.tool.clear();
         }
