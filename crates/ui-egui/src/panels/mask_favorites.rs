@@ -5,9 +5,9 @@
 use lightcraft_develop::{ControlSpec, Mask};
 use serde_json::json;
 
-use super::decontaminate;
 use super::edit::apply_slider_out;
 use super::masking::{AMOUNT, LENS_BLUR, LOCAL, REFINE, local_get};
+use super::{decontaminate, mask_grading};
 use crate::LightcraftApp;
 use crate::widgets::{divider, section_header, slider_named};
 
@@ -57,6 +57,11 @@ fn row(m: &Mask, key: &str) -> Option<Row> {
         "lens_blur" => lens_blur(LENS_BLUR.iter().find(|s| s.id == key)?, "Lens Blur"),
         "lens_blur_boost" => lens_blur(LENS_BLUR.iter().find(|s| s.id == key)?, "Lens Blur Boost"),
         "lens_blur_transition" => lens_blur(LENS_BLUR.iter().find(|s| s.id == key)?, "Lens Blur Transition"),
+        _ if key.starts_with("mask.grading.") => {
+            let spec = mask_grading::SLIDERS.iter().find(|s| s.id == key)?;
+            let value = mask_grading::value_of(&a.grading, key)?;
+            Row { spec: **spec, value, enabled: !a.grading_off, label: spec.label, command: "mask.adjust" }
+        }
         _ => {
             let spec = LOCAL.iter().find(|s| s.id == key)?;
             Row { spec: *spec, value: local_get(a, key), enabled: true, label: spec.label, command: "mask.adjust" }
@@ -71,7 +76,7 @@ fn favorite(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, key: &str) {
     let out = slider_named(ui, &r.spec, r.value, r.enabled, Some(r.label), Some(&spoken));
     apply_slider_out(app, &r.spec, out, |app, v| {
         let params = match r.command {
-            "mask.adjust" => json!({"values": {key: v}}),
+            "mask.adjust" => json!({"values": mask_grading::values_for(key, v).unwrap_or_else(|| json!({key: v}))}),
             _ => json!({"value": v}),
         };
         app.run(r.command, params)

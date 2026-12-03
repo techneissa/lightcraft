@@ -30,6 +30,49 @@ const HIGHLIGHTS_LUM: ControlSpec = spec("mask.grading.highlights.lum", "Highlig
 const BLENDING: ControlSpec = spec("mask.grading.blending", "Blending", 0.0, 100.0, 50.0, Track::Plain);
 const BALANCE: ControlSpec = spec("mask.grading.balance", "Balance", -100.0, 100.0, 0.0, Track::Centered);
 
+/// Every slider of the block, for the Masks tab's Favorites (`super::mask_favorites`).
+pub(crate) const SLIDERS: [&ControlSpec; 11] = [
+    &SHADOWS_HUE,
+    &SHADOWS_SAT,
+    &SHADOWS_LUM,
+    &MIDTONES_HUE,
+    &MIDTONES_SAT,
+    &MIDTONES_LUM,
+    &HIGHLIGHTS_HUE,
+    &HIGHLIGHTS_SAT,
+    &HIGHLIGHTS_LUM,
+    &BLENDING,
+    &BALANCE,
+];
+
+/// The value of the block's slider `id` (`mask.grading.<range>.<part>` or `mask.grading.<field>`) on `g`.
+pub(crate) fn value_of(g: &ColorGrading, id: &str) -> Option<f64> {
+    let rest = id.strip_prefix("mask.grading.")?;
+    Some(match rest {
+        "blending" => g.blending,
+        "balance" => g.balance,
+        _ => {
+            let (range, part) = rest.split_once('.')?;
+            let w = wheel_for(g, range);
+            match part {
+                "hue" => w.hue,
+                "sat" => w.sat,
+                "lum" => w.lum,
+                _ => return None,
+            }
+        }
+    })
+}
+
+/// The `mask.adjust` values that set the block's slider `id` to `v`.
+pub(crate) fn values_for(id: &str, v: f64) -> Option<serde_json::Value> {
+    let rest = id.strip_prefix("mask.grading.")?;
+    Some(match rest.split_once('.') {
+        Some((range, part)) => json!({"grading": {range: {part: v}}}),
+        None => json!({"grading": {rest: v}}),
+    })
+}
+
 fn wheel_for(g: &ColorGrading, key: &str) -> Wheel {
     match key {
         "shadows" => g.shadows,
@@ -144,5 +187,33 @@ fn mask_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, g: &ColorGrading, i: u
     }
     if out.double_clicked || out.key_reset {
         let _ = app.run("mask.adjust", json!({"values": {"grading": {key: {"hue": 0, "sat": 0}}}}));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A favourite colour grading slider sets the same field it reads, so moving it in Favorites moves the real one.
+    #[test]
+    fn each_favorite_slider_sets_the_field_it_shows() {
+        for s in SLIDERS {
+            let mut g = serde_json::to_value(ColorGrading::default()).unwrap_or_default();
+            let set = values_for(s.id, 7.0).and_then(|v| v.get("grading").cloned()).unwrap_or_default();
+            merge(&mut g, &set);
+            let g: ColorGrading = serde_json::from_value(g).unwrap_or_default();
+            assert_eq!(value_of(&g, s.id), Some(7.0), "{}", s.id);
+        }
+    }
+
+    fn merge(a: &mut serde_json::Value, b: &serde_json::Value) {
+        match (a, b) {
+            (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+                for (k, v) in b {
+                    merge(a.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+                }
+            }
+            (a, b) => *a = b.clone(),
+        }
     }
 }

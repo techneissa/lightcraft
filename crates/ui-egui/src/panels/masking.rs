@@ -69,7 +69,13 @@ pub(super) const REFINE: ControlSpec = ControlSpec {
 /// `decontaminate`. The panel opens the favourites scope around just those, because the sliders of a mask's parts
 /// have ids of their own that are not these (a Color Range's `refine`).
 pub(crate) fn favorite_key(spec_id: &str) -> Option<&'static str> {
-    LOCAL.iter().chain(LENS_BLUR).map(|s| s.id).chain([AMOUNT.id, REFINE.id, super::decontaminate::ID]).find(|id| *id == spec_id)
+    LOCAL
+        .iter()
+        .chain(LENS_BLUR)
+        .map(|s| s.id)
+        .chain([AMOUNT.id, REFINE.id, super::decontaminate::ID])
+        .chain(super::mask_grading::SLIDERS.iter().map(|s| s.id))
+        .find(|id| *id == spec_id)
 }
 
 pub fn local_get(a: &LocalAdjustments, key: &str) -> f64 {
