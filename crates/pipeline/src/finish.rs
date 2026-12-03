@@ -632,7 +632,10 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                 let d = recolor_pixel(p, &terms, &active, x, y, d, over);
                 grade_pixel(p, &terms, &active, x, y, d, over)
             };
-            let pre = to_display(c);
+            let mut pre = to_display(c);
+            if fp.tone_v3 && (local.values[6] != 0.0 || local.values[7] != 0.0) {
+                pre = local_whites_blacks(pre, local.values[6], local.values[7], peak);
+            }
             let mut d = colour(pre, &local, None);
             if !hits.is_empty() {
                 d = crate::decontam::pixel::colour(&cx, &hits, &layers, (pre, d, g), &to_display, &colour);
@@ -1031,11 +1034,13 @@ pub(crate) fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, ba
     if highlights != 0.0 || shadows != 0.0 {
         delta += shadows_highlights_delta(shadows, highlights, base, fp.tone_v3);
     }
-    if l_wh != 0.0 {
-        delta += l_wh * 0.8 * smooth(0.5, 3.0, l1);
-    }
-    if l_bl != 0.0 {
-        delta += l_bl * 0.8 * (1.0 - smooth(-6.0, -1.5, l1));
+    if !fp.tone_v3 {
+        if l_wh != 0.0 {
+            delta += l_wh * 0.8 * smooth(0.5, 3.0, l1);
+        }
+        if l_bl != 0.0 {
+            delta += l_bl * 0.8 * (1.0 - smooth(-6.0, -1.5, l1));
+        }
     }
     if l_con != 0.0 {
         delta += l_con * 0.14 * l1.clamp(-6.0, 4.0);
@@ -1077,6 +1082,70 @@ pub(crate) fn local_tone_delta(p: &Prepared, fp: &FinishParams, index: usize, ba
         delta -= l_noise.clamp(-1.0, 1.0) * 0.9 * detail * (1.0 - smooth(0.1, 0.5, detail.abs()));
     }
     delta
+}
+
+/// Process V3+ mask local Whites and Blacks on display-linear Rec.2020 `d` (`whites`, `blacks` are
+/// the alpha-weighted mask sums: ±1 at ±100 and Amount 100%, up to ±2 at Amount 200%).
+///
+/// Matches global `SliderModel::Unified` (`craft_develop::tone::Sliders`) after the tone map so
+/// camera-look highlight rolloff never squashes local Whites and local Blacks can deepen darks to
+/// pure black or lift pure black cleanly without amplifying shadow chroma. Smooth and continuous
+/// across 0 (so feathered mask edges have no seam), and an exact identity when both are 0.
+/// The GPU shader (`finish.wgsl`) carries the same constants.
+pub(crate) fn local_whites_blacks(mut d: [f32; 3], whites: f32, blacks: f32, peak: f32) -> [f32; 3] {
+    let w = finite_or_zero(whites).clamp(-2.0, 2.0);
+    let b = finite_or_zero(blacks).clamp(-2.0, 2.0);
+    let peak = if peak.is_finite() { peak.max(1.0) } else { 1.0 };
+    if w != 0.0 {
+        let y = luminance_2020(d);
+        // smooth(-3.0, 0.0, log2(y)) is 0 for y <= 2^-3 = 0.125
+        if y > 0.125 {
+            let w_ev = if w >= 0.0 { 0.75 * w } else { 0.70 * w };
+            let mut o = y * (w_ev * smooth(-3.0, 0.0, y.log2())).exp2();
+            if w > 0.0 {
+                if peak > 1.0 {
+                    let knee = 0.95f32.max(y);
+                    if o > knee && knee < peak {
+                        let r = peak - knee;
+                        o = knee + r * (1.0 - (-(o - knee) / r).exp());
+                    }
+                } else {
+                    let knee = 0.96f32.max(y);
+                    if o > knee && knee < 1.0 {
+                        let h = 1.0 - knee;
+                        let s = (o - knee).min(2.0 * h);
+                        o = knee + s - s * s / (4.0 * h);
+                    }
+                }
+            }
+            o = o.clamp(0.0, peak);
+            let scale = o / y;
+            d = d.map(|v| v * scale);
+            let mx = d[0].max(d[1]).max(d[2]);
+            if mx > peak {
+                let t = ((mx - peak) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
+                d = d.map(|v| v + (o - v) * t);
+            }
+        }
+    }
+    if b < -1e-6 {
+        let y = luminance_2020(d);
+        if y > 1e-9 && y < 1.0 {
+            let k = (-b) * 0.75 * 0.035;
+            // Scale the knee radius with |b| up to 1 so the toe approaches identity continuously as b -> 0-.
+            let e = (0.004 * (-b).min(1.0)).max(1e-7);
+            let soft = |v: f32| ((v - k) + ((v - k) * (v - k) + e * e).sqrt()) * 0.5;
+            let s0 = soft(0.0);
+            let denom = (soft(1.0) - s0).max(1e-6);
+            let o = ((soft(y) - s0) / denom).clamp(0.0, 1.0);
+            let scale = o / y;
+            d = d.map(|v| v * scale);
+        }
+    } else if b > 0.0 {
+        let k = (b * 0.03).min(0.5);
+        d = d.map(|v| v + k * (1.0 - v.clamp(0.0, 1.0)));
+    }
+    d
 }
 
 /// For the gamut warnings: `r` needed desaturating by `t` to fit, and isn't simply a neutral

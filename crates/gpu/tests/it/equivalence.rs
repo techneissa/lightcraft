@@ -2104,3 +2104,46 @@ fn mask_color_grading_gpu_matches_cpu() {
     let (mean, max, _) = diff(&cpu, &gpu);
     assert!(mean < MEAN_LSB && max <= MAX_LSB, "mask grading CPU vs GPU: mean {mean:.3}, max {max}");
 }
+
+#[test]
+fn mask_whites_and_blacks_gpu_matches_cpu() {
+    if !gpu() {
+        return;
+    }
+    let src = scene(0, 320, 240);
+    let curve = lightcraft_pipeline::tone::CameraTone::new(std::array::from_fn(|i| {
+        let x = 0.004 * 1.18f32.powi(i as i32);
+        [x, 1.0 - (-2.0 * x).exp()]
+    }))
+    .expect("valid knots");
+    let raw = SourceInfo { raw: true, camera_tone: Some(curve), ..Default::default() };
+    let req = RenderRequest::fit(320, 240);
+    let make = |whites: f64, blacks: f64, amount: f64, hdr: bool| {
+        let mut s = DevelopSettings::default();
+        s.hdr.enabled = hdr;
+        s.hdr.max_ev = 2.0;
+        s.masks.push(Mask {
+            id: 1,
+            name: "Tone".into(),
+            components: vec![MaskComponent {
+                name: None,
+                op: MaskOp::Add,
+                invert: false,
+                shape: MaskShape::Radial { center: Point::new(0.5, 0.5), rx: 0.4, ry: 0.35, angle: 0.0, feather: 50.0, invert: false },
+            }],
+            adjust: lightcraft_develop::LocalAdjustments { whites, blacks, amount, ..Default::default() },
+            ..Default::default()
+        });
+        s
+    };
+    for (w, b, amt) in [(100.0, 0.0, 100.0), (-100.0, 0.0, 100.0), (0.0, 100.0, 100.0), (0.0, -100.0, 100.0), (80.0, -80.0, 150.0)] {
+        let s = make(w, b, amt, false);
+        let cpu = render(&src, &raw, &s, &req).image;
+        let gpu_img = lightcraft_gpu::try_render(&src, &raw, &s, &req, None).expect("GPU render without CPU fallback").image;
+        let (mean, max, _) = diff(&cpu, &gpu_img);
+        assert!(mean < MEAN_LSB && max <= MAX_LSB, "mask ({w}, {b}, {amt}) CPU vs GPU: mean {mean:.3}, max {max}");
+    }
+    let s_hdr = make(80.0, -60.0, 100.0, true);
+    let hdr_req = RenderRequest { depth: lightcraft_pipeline::OutputDepth::F32Hdr, ..req };
+    check_hdr("HDR mask whites/blacks", &src, &raw, &s_hdr, &hdr_req, true);
+}
