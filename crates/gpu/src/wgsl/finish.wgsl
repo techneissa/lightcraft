@@ -306,6 +306,58 @@ fn recolor_masks_over(d: vec3<f32>, i: u32, ok: u32, ov: f32) -> vec3<f32> {
     return oklab_inv(lab);
 }
 
+// Three-way + global colour grading on OkLab (`craft_develop::colorops::ColorOps::grade`), scaled by `alpha`.
+fn grade_lab(lab0: vec3<f32>, wheels: array<vec3<f32>, 4>, blending: f32, balance: f32, alpha: f32) -> vec3<f32> {
+    var lab = lab0;
+    let m = 0.5 - balance * 0.25;
+    let width = 0.15 + blending * 0.5;
+    let ws = 1.0 - sstep(m - width, m + width * 0.25, lab.x);
+    let wh = sstep(m - width * 0.25, m + width, lab.x);
+    let wm = max(1.0 - ws - wh, 0.0);
+    let wts = array<f32, 4>(ws, wm, wh, 1.0);
+    for (var k = 0u; k < 4u; k++) {
+        let wt = wts[k] * alpha;
+        let w = wheels[k];
+        lab.y += w.x * wt;
+        lab.z += w.y * wt;
+        lab.x += w.z * wt;
+    }
+    return lab;
+}
+
+// Every mask's local colour grading at pixel `i`, in mask order (`finish::grade_pixel`); mask `ok` reads alpha `ov`.
+fn grade_masks_over(d: vec3<f32>, i: u32, ok: u32, ov: f32) -> vec3<f32> {
+    var lab = vec3<f32>(0.0);
+    var found = false;
+    let nm = pu(F_NMASK);
+    for (var m = 0u; m < nm; m++) {
+        let a = select(masks[mask_at(m, i)], ov, m == ok);
+        let t = pu(F_MASK_OFF) + m * MASK_TERMS + MASK_GRADING;
+        if (a <= 0.0 || aux[t] <= 0.0) {
+            continue;
+        }
+        if (!found) {
+            lab = oklab(d);
+            found = true;
+        }
+        let wheels = array<vec3<f32>, 4>(
+            vec3<f32>(aux[t + 1u], aux[t + 2u], aux[t + 3u]),
+            vec3<f32>(aux[t + 4u], aux[t + 5u], aux[t + 6u]),
+            vec3<f32>(aux[t + 7u], aux[t + 8u], aux[t + 9u]),
+            vec3<f32>(aux[t + 10u], aux[t + 11u], aux[t + 12u]),
+        );
+        lab = grade_lab(lab, wheels, aux[t + 13u], aux[t + 14u], a);
+    }
+    if (!found) {
+        return d;
+    }
+    return oklab_inv(lab);
+}
+
+fn grade_masks(d: vec3<f32>, i: u32) -> vec3<f32> {
+    return grade_masks_over(d, i, 0xffffffffu, 0.0);
+}
+
 fn color_ops(rgb: vec3<f32>, local_sat: f32, local_hue: f32) -> vec3<f32> {
     if (pu(F_OPS_IDENTITY) != 0u && local_sat == 0.0 && local_hue == 0.0) {
         return rgb;
@@ -363,18 +415,13 @@ fn color_ops(rgb: vec3<f32>, local_sat: f32, local_hue: f32) -> vec3<f32> {
     }
     var lab = vec3<f32>(l, c * cos(h), c * sin(h));
     if (pu(F_GRADING) != 0u) {
-        let m = 0.5 - pf(F_BALANCE) * 0.25;
-        let width = 0.15 + pf(F_BLENDING) * 0.5;
-        let ws = 1.0 - sstep(m - width, m + width * 0.25, lab.x);
-        let wh = sstep(m - width * 0.25, m + width, lab.x);
-        let wm = max(1.0 - ws - wh, 0.0);
-        let wts = array<f32, 4>(ws, wm, wh, 1.0);
-        for (var k = 0u; k < 4u; k++) {
-            let wt = wts[k];
-            lab.y += pf(F_WHEELS + 3u * k) * wt;
-            lab.z += pf(F_WHEELS + 3u * k + 1u) * wt;
-            lab.x += pf(F_WHEELS + 3u * k + 2u) * wt;
-        }
+        let wheels = array<vec3<f32>, 4>(
+            vec3<f32>(pf(F_WHEELS), pf(F_WHEELS + 1u), pf(F_WHEELS + 2u)),
+            vec3<f32>(pf(F_WHEELS + 3u), pf(F_WHEELS + 4u), pf(F_WHEELS + 5u)),
+            vec3<f32>(pf(F_WHEELS + 6u), pf(F_WHEELS + 7u), pf(F_WHEELS + 8u)),
+            vec3<f32>(pf(F_WHEELS + 9u), pf(F_WHEELS + 10u), pf(F_WHEELS + 11u)),
+        );
+        lab = grade_lab(lab, wheels, pf(F_BLENDING), pf(F_BALANCE), 1.0);
     }
     return oklab_inv(lab);
 }
@@ -843,7 +890,8 @@ fn colour_pixel(d0: vec3<f32>, i: u32, lt: Local, ok: u32, ov: f32) -> vec3<f32>
         let lab = oklab(d);
         d = oklab_inv(vec3<f32>(lab.x, lab.y + lt.tint_dir.x * 0.08 * lt.tint_amt, lab.z + lt.tint_dir.y * 0.08 * lt.tint_amt));
     }
-    return recolor_masks_over(d, i, ok, ov);
+    d = recolor_masks_over(d, i, ok, ov);
+    return grade_masks_over(d, i, ok, ov);
 }
 
 @compute @workgroup_size(16, 16)
@@ -1069,6 +1117,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
         d = oklab_inv(vec3<f32>(lab.x, lab.y + tint_dir.x * 0.08 * tint_amt, lab.z + tint_dir.y * 0.08 * tint_amt));
     }
     d = recolor_masks(d, i);
+    d = grade_masks(d, i);
     // --- Recolor (fork, issue #460): after the masks' Recolor, and a decontaminated edge's two colours (`wgsl/color_swap.wgsl`)
     d = color_swaps(d, x, y);
     // --- Keep Color (fork, issue #492): keep picked colours, turn the rest black and white (`wgsl/keep_color.wgsl`)

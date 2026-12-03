@@ -675,6 +675,10 @@ impl ColorGrading {
     pub fn is_neutral(&self) -> bool {
         [self.shadows, self.midtones, self.highlights, self.global].iter().all(|w| w.sat == 0.0 && w.lum == 0.0)
     }
+
+    pub fn is_default(&self) -> bool {
+        *self == ColorGrading::default()
+    }
 }
 
 /// Camera calibration (Lightroom Classic's Calibration panel): a green/magenta tint of the shadows,
@@ -1073,6 +1077,14 @@ pub struct LocalAdjustments {
     pub recolor_from_g: f64,
     #[serde(skip_serializing_if = "is_zero")]
     pub recolor_from_b: f64,
+    /// Local colour grading inside the mask (shadows / midtones / highlights / global wheels, blending, balance),
+    /// applied only inside the mask and scaled by its alpha and Amount. Omitted while default, so edits without
+    /// mask colour grading keep their JSON (and hash).
+    #[serde(default, skip_serializing_if = "ColorGrading::is_default")]
+    pub grading: ColorGrading,
+    /// The mask's Color Grading block switched off (its values kept).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grading_off: bool,
     /// Fork (issue #317, `fork/relight.md`): light added on top, in scene-linear Rec.2020 (red, green, blue; 18 % grey is
     /// `0.18`): Relight's beams through haze. Made by the render for its own planes, never saved or set by a mask.
     #[serde(skip)]
@@ -1115,6 +1127,8 @@ impl Default for LocalAdjustments {
             recolor_from_r: 0.0,
             recolor_from_g: 0.0,
             recolor_from_b: 0.0,
+            grading: ColorGrading::default(),
+            grading_off: false,
             fork_added: [0.0; 3],
         }
     }

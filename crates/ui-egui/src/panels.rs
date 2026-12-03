@@ -32,6 +32,7 @@ pub mod map;
 pub mod mask_effects;
 pub(crate) mod mask_favorites;
 pub(crate) mod mask_float;
+pub mod mask_grading;
 pub(crate) mod mask_list;
 pub mod mask_menus;
 pub mod mask_name;

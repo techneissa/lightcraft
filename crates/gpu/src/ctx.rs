@@ -530,7 +530,11 @@ fn constants() -> String {
             DARK_FADE, GREY_CHROMA, HUE_ONLY_CHROMA, LIGHT_FADE, MAX_CHROMA_RATIO, MAX_HUE_OFFSET, MIN_CHROMA, MIN_REF_L,
         };
         let r = lightcraft_pipeline::finish::MASK_RECOLOR;
-        s += &format!("const MASK_RECOLOR: u32 = {r}u;\nconst RC_GREY0: f32 = {:?};\nconst RC_GREY1: f32 = {:?};\n", GREY_CHROMA[0], GREY_CHROMA[1]);
+        let g = lightcraft_pipeline::finish::MASK_GRADING;
+        s += &format!(
+            "const MASK_RECOLOR: u32 = {r}u;\nconst MASK_GRADING: u32 = {g}u;\nconst RC_GREY0: f32 = {:?};\nconst RC_GREY1: f32 = {:?};\n",
+            GREY_CHROMA[0], GREY_CHROMA[1]
+        );
         s += &format!("const RC_MIN_C0: f32 = {:?};\nconst RC_MIN_C1: f32 = {:?};\n", MIN_CHROMA[0], MIN_CHROMA[1]);
         let [h0, h1, h2, h3] = HUE_ONLY_CHROMA;
         s += &format!(

@@ -406,6 +406,8 @@ fn show_mask_panel(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     apply_slider_out(app, &REFINE, out, |app, v| app.run("mask.refine", json!({"value": v})));
     super::decontaminate::slider_row(app, ui, &m);
     divider(ui);
+    super::mask_grading::block(app, ui, &m);
+    divider(ui);
     lens_blur_block(app, ui, &m);
     ui.add_space(30.0);
     let _ = Stroke::NONE;

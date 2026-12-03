@@ -180,15 +180,20 @@ impl MaskEffect {
         let colorless = |x: &LocalAdjustments| x.color_sat.abs() < 1e-9;
         let unrecolored = |x: &LocalAdjustments| x.recolor.abs() < 1e-9;
         let same = |k: &str| (get(&self.adjust, k) - get(a, k)).abs() < 1e-6;
+        let grading_same = !self.fields.is_empty()
+            || ((self.adjust.grading_off || self.adjust.grading.is_neutral()) && (a.grading_off || a.grading.is_neutral()))
+            || (!self.adjust.grading_off && !a.grading_off && self.adjust.grading == a.grading);
         fields.iter().all(|k| {
             *k == "color_hue" && colorless(&self.adjust) && colorless(a)
                 || RECOLOR_RGB.contains(k) && unrecolored(&self.adjust) && unrecolored(a)
                 || same(k)
-        }) && (!self.with_amount || (self.adjust.amount - a.amount).abs() < 1e-6)
+        }) && grading_same
+            && (!self.with_amount || (self.adjust.amount - a.amount).abs() < 1e-6)
     }
     /// Does the effect set nothing (all its sliders at 0, nothing kept from an import)?
     pub fn is_empty(&self) -> bool {
-        self.extra.is_empty() && changed_fields(&self.adjust).iter().all(|k| !self.field_list().contains(&k.as_str()))
+        let no_grading = !self.fields.is_empty() || self.adjust.grading_off || self.adjust.grading.is_neutral();
+        self.extra.is_empty() && no_grading && changed_fields(&self.adjust).iter().all(|k| !self.field_list().contains(&k.as_str()))
     }
     /// The same effect with its values in range and its field list normalised.
     pub fn normalized(mut self) -> Self {

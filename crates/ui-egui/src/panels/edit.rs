@@ -36,7 +36,7 @@ mod sliders;
 pub(crate) use color_swap::{Side as ColorSwapSide, hover as color_swap_hover, overlay as color_swap_overlay, pick_target as color_swap_pick_target};
 use curve::curve_editor;
 use grading::grading;
-pub(crate) use grading::wheel_pointer_frame_end;
+pub(crate) use grading::{GRADING_TABS, GRADING_WHEELS, WheelCfg, interactive_wheel, wheel_pointer_frame_end};
 #[cfg(test)]
 pub(crate) use grading::{WheelGrab, WheelLock, WheelMods, wheel_pick};
 pub(crate) use histogram::histogram;
