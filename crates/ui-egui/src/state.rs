@@ -860,10 +860,9 @@ pub struct UiState {
     /// The Book view's page, drag and prompts.
     #[serde(skip)]
     pub book: crate::panels::book::BookUi,
-    /// What the open Empty Recently Deleted question is about: the library (`Session::library_generation`) and its
-    /// photos. Anything else there by the time it is answered, and nothing is removed.
+    /// What the open Delete Permanently or Empty Recently Deleted question is about.
     #[serde(skip)]
-    pub empty_asked: Option<(u64, Vec<lightcraft_catalog::PhotoId>)>,
+    pub delete_asked: Option<crate::panels::dialogs::delete_permanently::Asked>,
     /// The Map module's state (viewport center, zoom, provider, locked, filters).
     #[serde(default)]
     pub map: MapUi,
@@ -1203,7 +1202,7 @@ impl Default for UiState {
             dialog: None,
             print: Default::default(),
             book: Default::default(),
-            empty_asked: None,
+            delete_asked: None,
             map: MapUi::default(),
         }
     }
