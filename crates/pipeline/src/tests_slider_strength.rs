@@ -673,7 +673,7 @@ fn sharpening_radius_is_still_unread_before_v3() {
         let wide = sharpen_profile(1200, 1.5, 1200, v, &ids(3.0));
         assert_eq!(narrow, wide);
         assert!(narrow.iter().any(|d| d.abs() > 0.0));
-        let planes = crate::local::plane_sigmas(&settings_in(v, &[("detail.sharpenAmount", 100.0)]), 400.0, 1.0, crate::Quality::Full);
+        let planes = crate::local::plane_sigmas(&settings_in(v, &[("detail.sharpenAmount", 100.0)]), 400.0, 1.0, crate::Quality::Full, false);
         assert!(planes.sharpen.is_none() && planes.texture.is_some());
     }
 }

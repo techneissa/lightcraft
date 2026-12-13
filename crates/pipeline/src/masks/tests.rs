@@ -493,11 +493,11 @@ fn straight_stroke(process: lightcraft_develop::Process, flow: f64, points: Vec<
     shape_alpha(&MaskShape::Brush { strokes: vec![s] }, &f, w, h, &Rgb32f::new(w, h), &Plane::new(w, h), 0.0, None)
 }
 
-/// Process V9: Flow is the coverage a stroke adds per brush radius it travels, as Lightroom
-/// Classic's strokes measure on a grey card (Feather 0, straight strokes, storytold/lightcraft#4045): a point the brush
+/// Process V15: Flow is the coverage a stroke adds per brush radius it travels, as Lightroom
+/// Classic's strokes measure on a grey card (Feather 0, straight strokes, #4045): a point the brush
 /// passes over for a length `L` is covered by `1 − (1 − flow)^(L / r)`, so the centre of a stroke
 /// (L = 2 r) by 41 % at Flow 25, 76 % at 50 and fully at 100 (Lightroom), and a point 0.6 radii off
-/// the centre line less. Process V8 adds the flow per dab, r/4 apart: 90 % at Flow 25.
+/// the centre line less. Process V14 adds the flow per dab, r/4 apart: 90 % at Flow 25.
 #[test]
 fn flow_is_coverage_per_radius_travelled_as_in_lightroom() {
     use lightcraft_develop::Process;
@@ -514,12 +514,12 @@ fn flow_is_coverage_per_radius_travelled_as_in_lightroom() {
         assert!((off - (1.0 - keep.powf(chord))).abs() < 0.05, "Flow {flow}: 0.6 r off the line {off}");
         assert!(off <= centre + 1e-6);
     }
-    let old = straight_stroke(Process::V8, 25.0, line).get(200, 50);
-    assert!(old > 0.85, "V8 keeps the flow per dab: {old}");
+    let old = straight_stroke(Process::V14, 25.0, line).get(200, 50);
+    assert!(old > 0.85, "V14 keeps the flow per dab: {old}");
 }
 
-/// Process V9: a stroke covers the same however densely its samples lie (a slow drag samples
-/// every pixel, a fast one far apart); before V9 a slow stroke laid more dabs and built up more.
+/// Process V15: a stroke covers the same however densely its samples lie (a slow drag samples
+/// every pixel, a fast one far apart); before V15 a slow stroke laid more dabs and built up more.
 #[test]
 fn flow_does_not_depend_on_how_fast_the_stroke_was_painted() {
     use lightcraft_develop::Process;
@@ -528,15 +528,15 @@ fn flow_does_not_depend_on_how_fast_the_stroke_was_painted() {
     let slow: Vec<Point> = (40..=360).map(|x| Point::new(x as f64 / 400.0, 0.5)).collect();
     let (f, s) = (straight_stroke(Process::V15, 25.0, fast.clone()).get(200, 50), straight_stroke(Process::V15, 25.0, slow.clone()).get(200, 50));
     assert!((f - s).abs() < 0.02, "fast {f} vs slow {s}");
-    let (f8, s8) = (straight_stroke(Process::V8, 25.0, fast).get(200, 50), straight_stroke(Process::V8, 25.0, slow).get(200, 50));
-    assert!(s8 > f8, "before V9 a slow stroke builds up more: {f8} vs {s8}");
+    let (f8, s8) = (straight_stroke(Process::V14, 25.0, fast).get(200, 50), straight_stroke(Process::V14, 25.0, slow).get(200, 50));
+    assert!(s8 > f8, "before V15 a slow stroke builds up more: {f8} vs {s8}");
 }
 
 /// A click (one dab) paints its flow on every process; Flow 100 paints fully.
 #[test]
 fn a_click_paints_its_flow() {
     use lightcraft_develop::Process;
-    for p in [Process::V8, Process::V15] {
+    for p in [Process::V14, Process::V15] {
         let a = straight_stroke(p, 40.0, vec![Point::new(0.5, 0.5)]);
         assert!((a.get(200, 50) - 0.4).abs() < 1e-4, "{p:?}: {}", a.get(200, 50));
     }
@@ -894,6 +894,36 @@ fn invert_mask_turns_the_base_around_and_later_parts_work_on_the_inverted_mask()
     assert!(at(&a, 5) > 0.99 && at(&a, 95) > 0.99);
 }
 
+/// Fork: official builds leave the masks past a 2 GiB budget of alpha planes out (three at this size), which would drop
+/// masks of a saved photo from its export. Here every visible mask with a part is drawn ([`max_masks`]).
+#[test]
+fn every_visible_mask_renders_whatever_the_output_size() {
+    let win = Frame::new(13_000, 13_000, &Default::default(), true).window(13_000, 13_000, crate::PixelWindow { x: 0, y: 0, w: 4, h: 4 });
+    let shape = MaskShape::Linear { start: Point::new(0.0, 0.0), end: Point::new(1.0, 0.0) };
+    let mut masks = vec![
+        Mask {
+            id: 100,
+            visible: false,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
+            ..Default::default()
+        },
+        Mask { id: 101, visible: true, components: Vec::new(), ..Default::default() },
+    ];
+    for id in 1..=20u32 {
+        masks.push(Mask {
+            id,
+            visible: true,
+            components: vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape: shape.clone() }],
+            ..Default::default()
+        });
+    }
+    let img = Rgb32f::new(4, 4);
+    let log_l = Plane::new(4, 4);
+    let out = evaluate(&masks, &win, 4, 4, &img, &log_l, 0.0, None);
+    let ids: Vec<u32> = out.iter().map(|e| e.id).collect();
+    assert_eq!(ids, (1..=20).collect::<Vec<_>>());
+}
+
 #[test]
 fn intersect_first_component_selects_its_shape() {
     let f = frame(100, 100);
@@ -931,15 +961,19 @@ fn a_describe_region_drops_what_lies_outside_it() {
 
 /// A straight stroke of radius 20 px along y = 50 of a 400 × 100 frame on `process`.
 fn feathered_stroke(process: lightcraft_develop::Process, flow: f64, feather: f64) -> Plane {
+    feathered_stroke_on(&DevelopSettings { process: process.version(), ..Default::default() }, flow, feather)
+}
+
+/// [`feathered_stroke`] on settings that were saved and reopened.
+fn feathered_stroke_on(d: &DevelopSettings, flow: f64, feather: f64) -> Plane {
     let (w, h) = (400, 100);
-    let d = DevelopSettings { process: process.version(), ..Default::default() };
-    let f = Frame::new(w, h, &d, true);
+    let f = Frame::new(w, h, d, true);
     let s = BrushStroke { points: vec![Point::new(0.1, 0.5), Point::new(0.9, 0.5)].into(), size: 0.05, feather, flow, ..Default::default() };
     shape_alpha(&MaskShape::Brush { strokes: vec![s] }, &f, w, h, &Rgb32f::new(w, h), &Plane::new(w, h), 0.0, None)
 }
 
-/// Process V10: at Flow 100 a stroke's edge falls off over the feather exactly as one dab's does;
-/// V1 to V9 accumulate the soft edges of overlapping dabs (r/4 apart) into a nearly hard one.
+/// Process V16: at Flow 100 a stroke's edge falls off over the feather exactly as one dab's does;
+/// V1 to V15 accumulate the soft edges of overlapping dabs (r/4 apart) into a nearly hard one.
 #[test]
 fn a_stroke_is_feathered_as_one_dab_is() {
     use lightcraft_develop::Process;
@@ -954,19 +988,19 @@ fn a_stroke_is_feathered_as_one_dab_is() {
             let want = dab_alpha(dd, r, hard);
             let got = new.get(200, row);
             assert!((got - want).abs() < 0.02, "Feather {feather}: {dd} px off the line, {got} where one dab paints {want}");
-            assert!(old.get(200, row) >= got - 1e-6, "V9 is never the softer");
+            assert!(old.get(200, row) >= got - 1e-6, "V15 is never the softer");
         }
-        // halfway out at Feather 100 one dab paints 0.5; V9's stroke about 0.9
+        // halfway out at Feather 100 one dab paints 0.5; V15's stroke about 0.9
         if feather == 100.0 {
             assert!((new.get(200, 60) - 0.5).abs() < 0.05, "{}", new.get(200, 60));
-            assert!(old.get(200, 60) > 0.85, "V9 keeps its hard edge: {}", old.get(200, 60));
+            assert!(old.get(200, 60) > 0.85, "V15 keeps its hard edge: {}", old.get(200, 60));
         }
     }
 }
 
-/// Process V10 below Flow 100: the centre builds up by Flow per radius travelled whatever the
-/// feather, as a hard brush's does under V9 (`1 − (1 − flow)²` for a straight stroke, 44 % at Flow 25,
-/// as Lightroom Classic measures, storytold/lightcraft#4045), and the feather shapes only the edge. Under V9 a soft
+/// Process V16 below Flow 100: the centre builds up by Flow per radius travelled whatever the
+/// feather, as a hard brush's does under V15 (`1 − (1 − flow)²` for a straight stroke, 44 % at Flow 25,
+/// as Lightroom Classic measures, storytold/lightcraft#4045), and the feather shapes only the edge. Under V15 a soft
 /// brush's falloff also weakened its centre (25 % at Flow 25), as each dab's flow was scaled by it.
 #[test]
 fn below_full_flow_the_centre_builds_up_whatever_the_feather_and_the_edge_falls_off() {
@@ -984,10 +1018,10 @@ fn below_full_flow_the_centre_builds_up_whatever_the_feather_and_the_edge_falls_
         }
     }
     let old = feathered_stroke(Process::V15, 25.0, 100.0).get(200, 50);
-    assert!(old < 0.3, "V9's soft brush is weaker at its centre: {old}");
+    assert!(old < 0.3, "V15's soft brush is weaker at its centre: {old}");
 }
 
-/// A hard brush (Feather 0) paints the same on V9 and V10.
+/// A hard brush (Feather 0) paints the same on V15 and V10.
 #[test]
 fn a_hard_brush_is_unchanged_by_the_stroke_feather() {
     use lightcraft_develop::Process;
@@ -996,7 +1030,7 @@ fn a_hard_brush_is_unchanged_by_the_stroke_feather() {
     }
 }
 
-/// Process V10: a dab with no Flow (pen pressure 0) neither builds up nor sets the edge.
+/// Process V16: a dab with no Flow (pen pressure 0) neither builds up nor sets the edge.
 #[test]
 fn a_dab_with_no_flow_shapes_nothing() {
     let (mut build, mut edge) = (0.2, 0.3);
@@ -1006,8 +1040,8 @@ fn a_dab_with_no_flow_shapes_nothing() {
     assert!((build - 0.6).abs() < 1e-6 && (edge - 0.6).abs() < 1e-6, "{build} {edge}");
 }
 
-/// Process V10: an Auto Mask stroke at Feather 100 on a flat area fades as one dab does, as Lightroom's Auto Mask
-/// brush keeps one soft edge where the colours match; V9 piles its dabs' soft edges up into a hard one.
+/// Process V16: an Auto Mask stroke at Feather 100 on a flat area fades as one dab does, as Lightroom's Auto Mask
+/// brush keeps one soft edge where the colours match; V15 piles its dabs' soft edges up into a hard one.
 #[test]
 fn an_auto_mask_stroke_on_a_flat_area_is_feathered_as_one_dab_is() {
     use lightcraft_develop::Process;
@@ -1032,7 +1066,7 @@ fn an_auto_mask_stroke_on_a_flat_area_is_feathered_as_one_dab_is() {
         let got = new.get(200, row);
         assert!((got - want).abs() < 0.03, "{} px off the line: {got}, one dab paints {want}", row as f64 + 0.5 - 50.0);
     }
-    assert!(old.get(200, 60) > 0.85 && new.get(200, 60) < 0.6, "V9 {} vs V10 {}", old.get(200, 60), new.get(200, 60));
+    assert!(old.get(200, 60) > 0.85 && new.get(200, 60) < 0.6, "V15 {} vs V16 {}", old.get(200, 60), new.get(200, 60));
 }
 
 /// Refine Edges on a hard step over a uniform area produces a smooth, monotonic transition whose
@@ -1241,4 +1275,24 @@ fn depth_map_overlay_shows_near_brighter_than_far_and_tints_selection() {
     assert!(mid_px[0] > far_px[0], "nearer depth is brighter: mid={mid_px:?} far={far_px:?}");
     // Selected near pixels are tinted red (R > G and R > B).
     assert!(near_px[0] > near_px[1] + 20 && near_px[0] > near_px[2] + 20, "selected range tinted: near={near_px:?}");
+}
+
+/// A saved photo keeps its brush look: strokes saved on V8 (or 9), V10 (11, 12), V13 or V14 reopen
+/// on that process and render Flow per dab with every dab's falloff accumulated, as before V15; V15
+/// keeps the accumulated edge; only V16 feathers the stroke as one dab.
+#[test]
+fn a_saved_process_keeps_its_brush_look() {
+    let saved = |n: u32| DevelopSettings::from_json(&serde_json::json!({ "process": n })).unwrap();
+    for (flow, feather) in [(100.0, 100.0), (25.0, 100.0), (50.0, 60.0)] {
+        let before = feathered_stroke_on(&saved(14), flow, feather);
+        for n in [8, 9, 10, 11, 12, 13] {
+            assert_eq!(feathered_stroke_on(&saved(n), flow, feather).data, before.data, "saved V{n}: Flow {flow}, Feather {feather}");
+        }
+        let per_radius = feathered_stroke_on(&saved(15), flow, feather);
+        let by_stroke = feathered_stroke_on(&saved(16), flow, feather);
+        if flow < 100.0 {
+            assert_ne!(per_radius.data, before.data, "V15 builds up Flow per radius travelled (Flow {flow})");
+        }
+        assert_ne!(by_stroke.data, per_radius.data, "V16 feathers the stroke (Flow {flow}, Feather {feather})");
+    }
 }

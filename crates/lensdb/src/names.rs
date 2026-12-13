@@ -238,7 +238,7 @@ pub fn lenses() -> &'static NameList {
 /// Whether `word` (lower-cased) is the first word of a maker in the lens lists ("sirui", "brightin").
 pub(crate) fn is_maker_word(word: &str) -> bool {
     static WORDS: OnceLock<HashSet<String>> = OnceLock::new();
-    WORDS.get_or_init(|| lenses().entries().iter().filter_map(|e| crate::words(&e.maker).next()).collect()).contains(word)
+    WORDS.get_or_init(|| lenses().entries().iter().filter_map(|e| crate::name_words(&e.maker).next()).collect()).contains(word)
 }
 
 /// The makers of the name-only lenses that `lens_model` is, written without the maker ("Aurora 85mm F1.4"; Sony's
@@ -254,7 +254,7 @@ pub(crate) fn name_only_makers(lens_model: &str) -> Vec<String> {
             .filter_map(|e| {
                 let name = key(&e.name, &crate::tokens(&e.maker));
                 let series = name.iter().any(|t| t.chars().count() >= 4 && t.chars().all(char::is_alphabetic));
-                crate::words(&e.maker).next().filter(|_| series).map(|maker| (name, maker))
+                crate::name_words(&e.maker).next().filter(|_| series).map(|maker| (name, maker))
             })
             .collect()
     });

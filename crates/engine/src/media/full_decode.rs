@@ -118,6 +118,6 @@ impl crate::Session {
         let photo = self.catalog.photo(id);
         source_key.is_none_or(|key| photo.is_some_and(|p| super::quick::source_identity(p) == key))
             // (not a source decoded with settings the photo no longer has: one decoded for them replaces it)
-            && photo.is_none_or(|p| src.serves(LoadOptions::of(&p.develop)))
+            && photo.is_none_or(|p| src.serves(LoadOptions::of(&p.develop)) && src.fits_lens(super::cache::chosen_lens(p).as_deref()))
     }
 }

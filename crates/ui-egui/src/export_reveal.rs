@@ -1,12 +1,11 @@
 //! Export ▸ "Show in Finder": after a successful export the desktop app shows the first file
-//! written in the system file manager ([`ExportOptions::show_in_finder`]). The opener lives in
+//! written in the system file manager ([`lightcraft_engine::export::ExportOptions::show_in_finder`]). The opener lives in
 //! [`crate::Services::reveal`], which only the desktop host sets, so headless runs never spawn
 //! anything. Only the Export dialog (and Export with Previous from the menu or keyboard) reveals: an
 //! export run through the control channel (an agent, the CLI, MCP into the running app) ignores the
 //! option, also when a preset or the previous export carries it ([`crate::LightcraftApp::from_control`]).
 //! A failed opener is a toast, never a panic.
 
-use lightcraft_engine::export::ExportOptions;
 use serde_json::Value;
 
 use crate::LightcraftApp;
@@ -20,12 +19,6 @@ pub fn label() -> &'static str {
     } else {
         "Show in File Manager"
     }
-}
-
-/// Export dialog, after export: the checkbox.
-pub fn row(ui: &mut egui::Ui, opts: &mut ExportOptions) {
-    let r = ui.checkbox(&mut opts.show_in_finder, crate::i18n::tr(label()));
-    crate::widgets::register(ui, "exportShowInFinder", r.rect);
 }
 
 /// The first file an export wrote (`path` of a per-photo result); skipped and failed photos have none.

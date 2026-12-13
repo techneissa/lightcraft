@@ -80,6 +80,36 @@ fn load_report_pick_a_track_set_the_offset_and_clear() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A track name in Latin-1 (a byte that isn't UTF-8) doesn't refuse the file: it loads, the
+/// name read with �, as photo.autoTagTracklog always read a GPX.
+#[test]
+fn a_gpx_with_a_byte_that_isnt_utf8_still_loads() {
+    let dir = temp_dir("latin1");
+    let mut s = Session::with_demo();
+    let path = dir.join("latin1.gpx");
+    let mut bytes = TWO_TRACKS.as_bytes().to_vec();
+    let at = TWO_TRACKS.find("<name>").expect("a track name") + "<name>".len();
+    bytes.insert(at, 0xE9); // é in Latin-1
+    std::fs::write(&path, &bytes).unwrap();
+    let r = s.execute("map.trackLog", &json!({"path": path.to_string_lossy()})).unwrap();
+    assert_eq!(r["loaded"], true, "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A load another one replaced stops instead of preparing a track nobody will see.
+#[test]
+fn a_cancelled_preparation_stops() {
+    let dir = temp_dir("cancel");
+    let path = dir.join("walk.gpx");
+    std::fs::write(&path, TWO_TRACKS).unwrap();
+    let path = path.to_string_lossy();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    assert!(crate::tracklog::prepare_file(&path, &cancel).is_ok());
+    cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(crate::tracklog::prepare_file(&path, &cancel).is_err(), "cancelled");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn bad_files_are_refused_and_the_loaded_log_stays() {
     let dir = temp_dir("bad");
@@ -97,7 +127,8 @@ fn bad_files_are_refused_and_the_loaded_log_stays() {
         (json!({"path": huge.to_string_lossy()}), "larger than 50 MB"),
         (json!({"path": dir.join("missing.gpx").to_string_lossy()}), "can't read"),
         (json!({"path": dir.to_string_lossy()}), "not a file"),
-        (json!({"path": binary.to_string_lossy()}), "not a text"),
+        // (read as text, its bytes that aren't UTF-8 as �: it holds no GPX)
+        (json!({"path": binary.to_string_lossy()}), "not a GPX file"),
         (json!({"gpx": "<kml><Document/></kml>"}), "not a GPX file"),
         (json!({"gpx": "<gpx version=\"1.1\"/>"}), "no tracks"),
         (json!({"gpx": "<gpx><trk><trkseg/></trk></gpx>"}), "no track points"),
@@ -133,8 +164,15 @@ fn bad_files_are_refused_and_the_loaded_log_stays() {
     assert!(refused(s.execute("map.trackLog", &json!({"active": 0}))).contains("no track log"));
     assert!(refused(s.execute("map.trackLog", &json!({"offset": 2}))).contains("no track log"));
     assert!(refused(s.execute("photo.autoTagTracklog", &json!({"loaded": true, "ids": [one]}))).contains("no track log"));
-    // the existing command takes the same size bound
-    assert!(refused(s.execute("photo.autoTagTracklog", &json!({"path": huge.to_string_lossy(), "ids": [one]}))).contains("50 MB"));
+    // the existing command keeps the larger bound it always had: a file past the Map view's 50 MB is read
+    // (here it holds no GPX), one past 256 MB is refused
+    let msg = refused(s.execute("photo.autoTagTracklog", &json!({"path": huge.to_string_lossy(), "ids": [one]})));
+    assert!(!msg.contains("larger than"), "{msg}");
+    let enormous = dir.join("enormous.gpx");
+    let f = std::fs::File::create(&enormous).unwrap();
+    f.set_len((256 << 20) + 1).unwrap();
+    drop(f);
+    assert!(refused(s.execute("photo.autoTagTracklog", &json!({"path": enormous.to_string_lossy(), "ids": [one]}))).contains("256 MB"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

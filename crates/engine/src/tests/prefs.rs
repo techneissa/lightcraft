@@ -142,6 +142,57 @@ fn preferences_persist_with_the_library() {
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// The face region frame is a library preference: it survives closing and reopening, an older `prefs.json` without it
+/// reads as the default, and a value the command doesn't know is refused.
+#[test]
+fn the_face_region_frame_persists_with_the_library() {
+    use lightcraft_meta::RegionFrame;
+    let lib = temp_dir("region-frame");
+    {
+        let mut s = Session::new().with_fs();
+        s.open_library(&lib, false).unwrap();
+        assert_eq!(s.xmp.region_frame, RegionFrame::Detect);
+        let r = s.execute("library.xmpPreferences", &json!({"regionFrame": "stored"})).unwrap();
+        assert_eq!(r["regionFrame"], "stored");
+        assert!(s.execute("library.xmpPreferences", &json!({"regionFrame": "sideways"})).is_err());
+        assert_eq!(s.xmp.region_frame, RegionFrame::Stored, "a refused value changes nothing");
+        // every preference is checked before any is set: one unknown value or wrong type refuses the whole call
+        let before = s.xmp;
+        for refused in [
+            json!({"autoWrite": true, "naming": "full", "regionFrame": "sideways"}),
+            json!({"autoWrite": true, "naming": "full", "regionFrame": 1}),
+            json!({"naming": "full", "regionFrame": "detect", "autoWrite": "yes"}),
+            json!({"autoWrite": true, "regionFrame": "detect", "naming": ["full"]}),
+        ] {
+            assert!(s.execute("library.xmpPreferences", &refused).is_err(), "{refused}");
+            assert_eq!(s.xmp, before, "nothing of {refused} is applied");
+        }
+        s.close_library().unwrap();
+    }
+    {
+        let mut s = Session::new().with_fs();
+        s.open_library(&lib, false).unwrap();
+        assert_eq!(s.xmp.region_frame, RegionFrame::Stored);
+        s.close_library().unwrap();
+    }
+    std::fs::write(lib.join("prefs.json"), r#"{"xmp": {"autoWrite": true}}"#).unwrap();
+    {
+        let mut s = Session::new().with_fs();
+        s.open_library(&lib, false).unwrap();
+        assert_eq!(s.xmp.region_frame, RegionFrame::Detect);
+        s.close_library().unwrap();
+    }
+    // a frame this build doesn't know reads as detect, and the rest of prefs.json still loads
+    std::fs::write(lib.join("prefs.json"), r#"{"xmp": {"autoWrite": true, "naming": "full", "regionFrame": "sideways"}, "cacheMb": 321}"#).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&lib, false).unwrap();
+    assert_eq!(s.xmp, crate::sidecar::XmpPrefs { auto_write: true, naming: crate::sidecar::SidecarNaming::Full, region_frame: RegionFrame::Detect });
+    assert_eq!(s.cache_mb, 321);
+    let warnings = s.take_library_warnings();
+    assert!(!warnings.iter().any(|w| w.contains("prefs.json")), "{warnings:?}");
+    let _ = std::fs::remove_dir_all(&lib);
+}
+
 #[test]
 fn last_merge_settings_persist_with_the_library() {
     let lib = temp_dir("merge");
@@ -285,6 +336,52 @@ fn curve_presets_save_apply_export_import_and_persist() {
     let _ = std::fs::remove_dir_all(&lib);
 }
 
+/// A scratch folder that goes away with the test, however it ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        Scratch(temp_dir(tag))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Issue #2570: a curve-preset file is read under a byte cap (through the opened regular file), so a
+/// huge file, a device or a FIFO named as one fails cleanly instead of being read whole.
+#[test]
+fn curve_import_refuses_a_file_over_its_cap() {
+    let dir = Scratch::new("curve-cap");
+    let big = dir.0.join("big.lccurve");
+    std::fs::File::create(&big).unwrap().set_len(crate::cmd::curves::MAX_PRESET_FILE + 1).unwrap();
+    let mut s = Session::new().with_fs();
+    let r = s.execute("curve.importPresets", &json!({"path": big.to_string_lossy()})).unwrap();
+    assert!(r["imported"].as_array().unwrap().is_empty(), "{r}");
+    assert_eq!(r["failed"].as_array().unwrap().len(), 1, "{r}");
+    let why = r["failed"][0][1].as_str().unwrap_or_default();
+    assert!(!why.is_empty() && !why.contains("not a curve preset file"), "refused for its size, before parsing: {r}");
+}
+
+/// A file of many presets can't grow the user's presets without bound: the ones past the cap fail.
+#[test]
+fn curve_import_keeps_at_most_the_preset_cap() {
+    use crate::cmd::curves::MAX_CURVE_PRESETS;
+    let dir = Scratch::new("curve-count");
+    let written = MAX_CURVE_PRESETS + 5;
+    let presets: Vec<_> = (0..written).map(|i| json!({"name": format!("p{i}")})).collect();
+    let file = dir.0.join("many.lccurve");
+    std::fs::write(&file, serde_json::to_vec(&presets).unwrap()).unwrap();
+    let mut s = Session::new().with_fs();
+    let r = s.execute("curve.importPresets", &json!({"path": file.to_string_lossy()})).unwrap();
+    assert!(s.curve_presets.len() <= MAX_CURVE_PRESETS, "{}", s.curve_presets.len());
+    assert!(r["imported"].as_array().unwrap().len() < written, "{r}");
+    assert!(!r["failed"].as_array().unwrap().is_empty(), "{r}");
+}
+
 #[test]
 fn mask_effects_import_apply_save_export_and_persist() {
     let lib = temp_dir("effects");
@@ -399,7 +496,7 @@ fn the_map_tile_source_persists_and_is_rechecked() {
     {
         let mut s = Session::new().with_fs();
         s.open_library(&lib, false).unwrap();
-        assert_eq!(s.map.source().id, "offline", "fork: a new library asks no tile server");
+        assert_eq!(s.map.source().id(), "offline", "fork: a new library asks no tile server");
         s.execute(
             "map.tileSource",
             &json!({"urlTemplate": "https://tiles.example.org/{z}/{x}/{y}.png", "attribution": "© Example", "maxZoom": 16, "id": "example"}),
@@ -410,7 +507,7 @@ fn the_map_tile_source_persists_and_is_rechecked() {
     let mut s = Session::new().with_fs();
     s.open_library(&lib, false).unwrap();
     let src = s.map.source().clone();
-    assert_eq!((src.id.as_str(), src.max_zoom, src.attribution.as_str()), ("example", 16, "© Example"));
+    assert_eq!((src.id(), src.max_zoom(), src.attribution()), ("example", 16, "© Example"));
     s.execute("map.tileSource", &json!({"offline": true})).unwrap();
     drop(s);
     let mut s = Session::new().with_fs();
@@ -443,7 +540,7 @@ fn the_map_is_offline_until_a_tile_server_is_chosen() {
     drop(s);
     let mut s = Session::new().with_fs();
     s.open_library(&lib, false).unwrap();
-    assert_eq!(*s.map.source(), lightcraft_map::TileSource::openstreetmap(), "the chosen server stays chosen");
+    assert_eq!(*s.map.source(), crate::map::TileSource::Osm, "the chosen server stays chosen");
     drop(s);
     let _ = std::fs::remove_dir_all(&lib);
 }
@@ -456,7 +553,7 @@ fn start_on_osm_decides_only_libraries_with_no_saved_source() {
     let mut s = Session::new().with_fs();
     s.map.set_start_on_osm(true);
     s.open_library(&lib, false).unwrap();
-    assert_eq!(*s.map.source(), lightcraft_map::TileSource::openstreetmap(), "no saved source: the setting decides");
+    assert_eq!(*s.map.source(), crate::map::TileSource::Osm, "no saved source: the setting decides");
     assert!(s.map.source_is_default());
     s.save_prefs().unwrap();
     let prefs: serde_json::Value = serde_json::from_slice(&std::fs::read(lib.join("prefs.json")).unwrap()).unwrap();

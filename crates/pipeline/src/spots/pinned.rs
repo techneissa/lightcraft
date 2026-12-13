@@ -302,8 +302,8 @@ mod tests {
         for p in [Process::V8, Process::V10, Process::V13] {
             assert_eq!(HealMethod::of(&on(p)), HealMethod::Averaged, "{p:?}");
         }
-        // (V15 and V16 are the fork's, on top of V14: `Process::LATEST` is V16 in the fork)
-        for p in [Process::V14, Process::V15, Process::V16] {
+        // V14 and every later process keep the pinned heal
+        for p in Process::ALL.into_iter().filter(|p| *p >= Process::V14) {
             assert_eq!(HealMethod::of(&on(p)), HealMethod::Pinned, "{p:?}");
         }
         assert_eq!(HealMethod::of(&DevelopSettings::default()), HealMethod::Pinned, "new photos get the latest process");

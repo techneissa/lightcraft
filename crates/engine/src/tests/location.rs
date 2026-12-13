@@ -25,6 +25,19 @@ fn area(south: f64, west: f64, north: f64, east: f64) -> Value {
     json!({"south": south, "west": west, "north": north, "east": east})
 }
 
+/// Clearing the position of a selection marks only the photos that had one as LightCraft's: a
+/// photo skipped keeps whatever position its sidecar holds.
+#[test]
+fn removing_gps_owns_only_the_photos_it_changed() {
+    let mut s = Session::with_demo();
+    let v = s.visible_cloned();
+    let (placed, bare) = (v[0], v[1]);
+    s.execute("photo.setGps", &json!({"ids": [placed.0], "lat": 48.85, "lon": 2.29})).unwrap();
+    s.gps_edited.clear();
+    s.execute("photo.removeGps", &json!({"ids": [placed.0, bare.0]})).unwrap();
+    assert_eq!(s.gps_edited.iter().copied().collect::<Vec<_>>(), [placed]);
+}
+
 #[test]
 fn library_filter_takes_gps_rules() {
     let (mut s, ids) = tagged();
@@ -108,4 +121,39 @@ fn narrowing_an_empty_library_is_empty() {
         Some(serde_json::from_value(json!({"rules": [{"field": "gpsArea", "op": "inside", "value": area(-90.0, -180.0, 90.0, 180.0)}]})).unwrap());
     assert!(s.visible().is_empty());
     assert!(s.visible_base_shared().1.is_empty());
+}
+
+/// The plan's numbers: narrowing 50,000 photos to an area, and counting 20,000 positions in one.
+#[test]
+fn narrowing_and_counting_many_photos() {
+    use lightcraft_catalog::{Op, Photo, Source};
+    let mut s = Session::new();
+    let mut seed = 7u64;
+    let mut rnd = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut ops = Vec::new();
+    for i in 0..50_000u64 {
+        let id = s.catalog.alloc_photo_id();
+        let mut p = Photo::new(id, Source::Demo { scene: 0 }, &format!("p{i}.jpg"), "JPEG", 600, 400, "2026-09-20T10:00:00");
+        p.meta.gps = (i % 5 != 0).then(|| (36.0 + rnd() * 24.0, -10.0 + rnd() * 40.0));
+        ops.push(Op::AddPhoto { photo: Box::new(p) });
+    }
+    for op in ops {
+        s.catalog.apply(op).unwrap();
+    }
+    assert_eq!(s.visible().len(), 50_000);
+    s.narrow = Some(serde_json::from_value(json!({"rules": [{"field": "gpsArea", "op": "inside", "value": area(45.0, 0.0, 50.0, 10.0)}]})).unwrap());
+    let t = std::time::Instant::now();
+    let n = s.visible().len();
+    let narrow_ms = t.elapsed().as_secs_f64() * 1e3;
+    assert!(n > 1000 && n < 10_000, "{n}");
+    let box_ = lightcraft_catalog::rules::GpsArea { south: 45.0, west: 0.0, north: 50.0, east: 10.0 };
+    let positions: Vec<(f64, f64)> = s.catalog.photos().filter_map(|p| p.meta.gps).take(20_000).collect();
+    let t = std::time::Instant::now();
+    let inside = positions.iter().filter(|(la, lo)| box_.contains(*la, *lo)).count();
+    let count_ms = t.elapsed().as_secs_f64() * 1e3;
+    eprintln!("location filter: narrowed 50 000 photos to {n} in {narrow_ms:.1} ms; counted {inside} of 20 000 in {count_ms:.2} ms");
+    assert!(narrow_ms < 5_000.0 && count_ms < 1_000.0);
 }

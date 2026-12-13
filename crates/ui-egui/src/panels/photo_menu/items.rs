@@ -7,7 +7,7 @@ use lightcraft_engine::cmd::mask_clipboard;
 use serde_json::json;
 
 use crate::LightcraftApp;
-use crate::panels::grid::{albums_hint, label_menu, local_only, toast_skipped};
+use crate::panels::grid::{albums_hint, label_color, label_param, local_only, toast_skipped};
 use crate::state::{BeforeAfter, ViewMode};
 use crate::widgets::register;
 
@@ -71,6 +71,7 @@ pub const BUILTINS: &[Builtin] = &[
     only("locateMissing", "Locate Missing File…", "when the file is missing"),
     item("showInFinder", "Show in Finder"),
     item("showInFolders", "Show in Folders"),
+    item("showInMap", "Show in Map"),
     item("export", "Export…"),
     sub("exportWithPreset", "Export with Preset"),
     Builtin { id: "exportAnimatedGif", label: "Export Animated GIF…", several: true, when: None, submenu: false },
@@ -134,9 +135,8 @@ pub fn draw(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id: PhotoId
         "rename" | "moveToFolder" | "reload" | "virtualCopy" | "createVersion" | "stack" => draw_file_items(app, ui, b, id, &text),
         "copySettings" | "pasteSettings" | "pasteSelected" | "copyMasks" | "pasteMasks" | "resetEdits" | "photoMerge" | "rotateLeft"
         | "rotateRight" => draw_edit_items(app, ui, b, &text),
-        "locateMissing" | "showInFinder" | "showInFolders" | "export" | "exportWithPreset" | "exportAnimatedGif" | "delete" | "customize" => {
-            draw_export_items(app, ui, b, id, &text)
-        }
+        "locateMissing" | "showInFinder" | "showInFolders" | "showInMap" | "export" | "exportWithPreset" | "exportAnimatedGif" | "delete"
+        | "customize" => draw_export_items(app, ui, b, id, &text),
         _ => {}
     }
 }
@@ -200,18 +200,12 @@ fn draw_open_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id: 
             });
         }
         "findSimilar" => {
-            if ui.button(text).clicked() {
-                match app.run("library.findSimilar", json!({"id": id.0})) {
-                    Ok(r) => {
-                        let n = r["photos"].as_array().map_or(0, Vec::len);
-                        app.ui.view = ViewMode::PhotoGrid;
-                        app.toast(
-                            ui.ctx(),
-                            crate::i18n::tr_format!("{n} similar photo{} · View → Clear Filters to see all", if n == 1 { "" } else { "s" }, n = n),
-                        );
-                    }
-                    Err(e) => app.toast(ui.ctx(), e),
-                }
+            // one search at a time; it runs in the background and says what it found when it is done
+            let can_search = lightcraft_engine::cmd::similar::no_search_running(&app.session).is_ok();
+            if ui.add_enabled(can_search, egui::Button::new(text)).clicked()
+                && let Err(e) = app.run("library.findSimilar", json!({"id": id.0}))
+            {
+                app.toast(ui.ctx(), e);
             }
         }
         "setReference" => {
@@ -291,7 +285,9 @@ fn draw_file_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id: 
             }
         }
         "moveToFolder" => {
-            if ui.button(text).clicked() {
+            let r = ui.button(text);
+            register(ui, "button:contextMoveToFolder", r.rect);
+            if r.clicked() {
                 move_to_folder(app, ui);
             }
         }
@@ -392,6 +388,11 @@ fn draw_export_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id
                 let _ = app.run("app.showInFolders", json!({"id": id.0}));
             }
         }
+        "showInMap" => {
+            if ui.button(text).clicked() {
+                let _ = app.run("photo.showInMap", json!({"id": id.0}));
+            }
+        }
         "export" => {
             if ui.button(text).clicked() {
                 let _ = app.run("dialog.export", json!({}));
@@ -408,6 +409,39 @@ fn draw_export_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id
             }
         }
         _ => {}
+    }
+}
+
+/// The Set Color Label submenu: a coloured dot and the label's name for each colour, then None and Edit Label Names….
+fn label_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let current = app.session.active().and_then(|id| app.session.catalog.photo(id)).and_then(|p| p.label);
+    let mut chosen = None;
+    for l in lightcraft_catalog::ColorLabel::ALL {
+        let name = crate::i18n::color_label(&app.session.catalog, l);
+        let resp = ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 5.0, label_color(l));
+            ui.selectable_label(current == Some(l), name)
+        });
+        register(ui, format!("photoLabel:{}", label_param(Some(l))), resp.inner.rect);
+        if resp.inner.clicked() {
+            chosen = Some(Some(l));
+        }
+    }
+    let none = ui.selectable_label(current.is_none(), crate::i18n::tr("None"));
+    register(ui, "photoLabel:none", none.rect);
+    if none.clicked() {
+        chosen = Some(None);
+    }
+    ui.separator();
+    if ui.button(crate::i18n::tr("Edit Label Names…")).clicked() {
+        let _ = app.run("dialog.labelNames", json!({}));
+    }
+    if let Some(l) = chosen {
+        let mut params = json!({"label": label_param(l)});
+        crate::panels::compare::target_active(app, &mut params);
+        let _ = app.run("photo.label", params);
+        ui.close();
     }
 }
 
@@ -447,15 +481,18 @@ fn add_to_album(app: &mut LightcraftApp, ui: &mut egui::Ui, text: String) {
 
 fn move_to_folder(app: &mut LightcraftApp, ui: &egui::Ui) {
     // the folder dialog goes through the shared picker (off the UI thread where the host has
-    // one: then photo.moveToFolder runs when it closes)
+    // one: then photo.moveToFolder runs when it closes, on the photos selected now)
+    let ids: Vec<u64> = app.session.selected().iter().map(|id| id.0).collect();
     let req = crate::pick::PickRequest::folder(crate::i18n::tr("Move to Folder…"));
-    let picked =
-        crate::pick::ask(app, "photo.moveToFolder", &json!({}), "folder", req, |s| s.pick_folder.as_mut().and_then(|f| f()).map(|x| vec![x]));
+    let picked = crate::pick::ask(app, "photo.moveToFolder", &json!({"ids": ids}), "folder", req, |s| {
+        s.pick_folder.as_mut().and_then(|f| f()).map(|x| vec![x])
+    });
     if let crate::pick::Picked::Now(v) = picked
         && let Some(into) = v.into_iter().next()
     {
-        match app.run("photo.moveToFolder", json!({"folder": into})) {
-            Ok(r) => app.toast(ui.ctx(), crate::i18n::tr_format!("Moved {} photo(s)", r["moved"])),
+        // as a drop on a Folders row: the photos that leave the view leave the selection
+        match crate::panels::left::move_photos(app, Some(&ids), &into) {
+            Ok(n) => app.toast(ui.ctx(), crate::panels::left::moved_text(n, &crate::pick::folder_name(&into))),
             Err(e) => app.toast(ui.ctx(), e),
         }
     }
@@ -498,15 +535,13 @@ fn stack_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, text: String, id: Phot
 fn export_with_preset(app: &mut LightcraftApp, ui: &mut egui::Ui, text: String) {
     crate::widgets::menu_button(ui, text, |ui| {
         for (p, _) in app.session.all_export_presets() {
-            if ui.button(&p.name).clicked() {
-                match app.run("app.export", json!({"preset": p.name, "background": true})) {
-                    Ok(r) if r.get("background").is_some() => {}
-                    Ok(r) => {
-                        let n = r["files"].as_array().map_or(0, Vec::len);
-                        app.toast(ui.ctx(), crate::i18n::tr_format!("Exported {n} photo{}", if n == 1 { "" } else { "s" }, n = n));
-                    }
-                    Err(e) => app.toast(ui.ctx(), e),
-                }
+            let mut row = ui.button(&p.name);
+            if let Some(note) = crate::dialogs::preset_lzw_note(&p.params) {
+                row = row.on_hover_text(crate::i18n::tr(note));
+            }
+            if row.clicked() {
+                let r = app.run("app.export", json!({"preset": p.name, "background": true}));
+                crate::panels::grid::preset_export_done(app, ui.ctx(), r);
             }
         }
     });

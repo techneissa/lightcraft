@@ -228,6 +228,10 @@ pub fn add_controls(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 
 pub(super) fn add_part(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str, op: MaskOp) {
     let name = op_name(op);
+    // a gradient picked before and not drawn is put down, or the next drag on the photo would draw it
+    if crate::panels::detail::gradient_tool(&app.ui.tool).is_some() {
+        app.ui.tool.clear();
+    }
     match kind {
         "object" => start_object(app, ctx, name),
         "prompt" => start_describe(app, name),

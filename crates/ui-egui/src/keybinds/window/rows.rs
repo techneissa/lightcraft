@@ -92,7 +92,9 @@ pub(super) fn removable_slot(row_slots: &[Option<String>; model::SLOTS], slot: u
 }
 
 /// Pick `row`; `slot` is the shortcut cell clicked, or the first one that has a shortcut.
-fn pick(app: &mut LightcraftApp, row: &Row, slot: Option<usize>) {
+fn pick(app: &mut LightcraftApp, ctx: &egui::Context, row: &Row, slot: Option<usize>) {
+    // (the search box gives up the keyboard: ⌫ is for the picked row now)
+    crate::text_field::blur(ctx, super::SEARCH);
     let slot = slot.unwrap_or_else(|| removable_slot(&row.slots, 0).unwrap_or(0));
     app.keybinds.selected = Some((row.b.id, slot));
 }
@@ -147,10 +149,10 @@ pub(super) fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, r
     });
 
     if resp.clicked() {
-        pick(app, row, None);
+        pick(app, ui.ctx(), row, None);
     }
     crate::widgets::context_menu(&resp, |ui| {
-        pick(app, row, None);
+        pick(app, ui.ctx(), row, None);
         row_menu(app, ui, row, changed);
     });
 }
@@ -173,7 +175,7 @@ fn row_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, row: &Row, changed: bool
     let r = ui.button(crate::i18n::tr(if full { "Change Shortcut" } else { "Add Shortcut" }));
     register(ui, "menu:shortcutAdd", r.rect);
     if r.clicked() {
-        let _ = capture::open_inline(app, id, None);
+        super::record_keys(app, ui.ctx(), id, None);
         ui.close();
     }
     let r = ui.button(crate::i18n::tr("Edit Condition…"));
@@ -277,12 +279,12 @@ fn slot_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, row: &Row, 
     };
     if r.clicked() {
         app.keybinds.selected = Some((b.id, slot));
-        let _ = capture::open_inline(app, b.id, Some(slot));
+        super::record_keys(app, ui.ctx(), b.id, Some(slot));
     }
     crate::widgets::context_menu(&r, |ui| {
         app.keybinds.selected = Some((b.id, slot));
         if ui.button(crate::i18n::tr("Edit Shortcut…")).clicked() {
-            let _ = capture::open_inline(app, b.id, Some(slot));
+            super::record_keys(app, ui.ctx(), b.id, Some(slot));
             ui.close();
         }
         let r = ui.add_enabled(sc.is_some(), egui::Button::new(crate::i18n::tr("Remove Shortcut")));

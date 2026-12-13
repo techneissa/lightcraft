@@ -17,10 +17,11 @@ pub const MIN: Vec2 = vec2(super::rows::MIN_LIST_W + super::SCROLL_BAR + CHROME_
 const SMALLEST: Vec2 = vec2(400.0, 280.0);
 /// Room left around the window on the screen.
 const MARGIN: f32 = 12.0;
-/// Room below the list before it has been measured (the footer, the status line and the buttons).
 /// The least height the list is given, so a short window still shows a few rows.
 const MIN_LIST: f32 = 48.0;
-const BELOW_GUESS: f32 = 112.0;
+/// Room below the list before it has been measured (the status line and the footer).
+const BELOW_GUESS: f32 = 64.0;
+const BODY_BOTTOM: &str = "shortcuts-body-bottom";
 const CONTENT_BOTTOM: &str = "shortcuts-content-bottom";
 const LIST_BOTTOM: &str = "shortcuts-list-bottom";
 
@@ -55,17 +56,23 @@ pub fn remember(app: &mut LightcraftApp, size: Vec2, screen: Vec2) -> bool {
     true
 }
 
-/// Where the dialog's content ends this frame (after its buttons), for [`list_height`] on the next.
+/// Where the dialog's content ends this frame (after the footer under the list), for [`list_height`] on the next.
 pub fn note_content_bottom(ui: &egui::Ui) {
-    if !ui.is_sizing_pass() {
+    if !crate::widgets::measuring(ui) {
         let y = ui.min_rect().bottom();
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(CONTENT_BOTTOM), y));
     }
 }
 
+/// The window's body has `room` points of height from here down; [`list_height`] shares them out.
+pub fn note_body_room(ui: &egui::Ui, room: f32) {
+    let bottom = ui.cursor().top() + room;
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(BODY_BOTTOM), bottom));
+}
+
 /// Where the list ended this frame.
 pub(super) fn note_list_bottom(ui: &egui::Ui, y: f32) {
-    if !ui.is_sizing_pass() {
+    if !crate::widgets::measuring(ui) {
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(LIST_BOTTOM), y));
     }
 }
@@ -78,7 +85,9 @@ pub(super) fn list_height(ui: &egui::Ui) -> f32 {
         (Some(c), Some(l)) if c >= l && c - l < 400.0 => c - l,
         _ => BELOW_GUESS,
     };
-    let h = (ui.available_height() - below).floor();
+    let bottom = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique(BODY_BOTTOM)));
+    let room = bottom.map_or(ui.available_height(), |bottom| bottom - ui.cursor().top());
+    let h = (room - below).floor();
     if h.is_finite() { h.max(MIN_LIST) } else { 300.0 }
 }
 

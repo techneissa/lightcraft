@@ -145,8 +145,8 @@ pub(crate) fn plan(ahead: usize, step_secs: Option<f64>, render_secs: Option<f64
 /// it, the views still queued for the photo left are dropped (the loupe's render queued for it is replaced by this
 /// one's, and its render running is told to stop when this one's is asked for).
 pub(super) fn observe(app: &mut LightcraftApp, id: PhotoId, now: f64) {
-    let (_, ids) = app.session.visible_shared();
-    let Some(i) = ids.iter().position(|p| *p == id) else { return };
+    let (visible_gen, ids) = app.session.visible_shared();
+    let Some(i) = app.look_ahead.position(&ids, visible_gen, id) else { return };
     if app.look_ahead.pace.observe(id, i, now) {
         super::drop_unsettled(&mut app.renderer, id);
     }
@@ -169,8 +169,8 @@ pub(crate) fn order(ids: &[PhotoId], i: usize, backward: bool, plan: Plan) -> Ve
 
 /// Prepare the photos the user is about to step to (source decoded and kept, view render cached): see the module.
 pub(super) fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_area: Rect, ppp: f32, texture_side: usize, with_crop: bool, now: f64) {
-    let (_, ids) = app.session.visible_shared();
-    let Some(i) = ids.iter().position(|p| *p == id) else { return };
+    let (visible_gen, ids) = app.session.visible_shared();
+    let Some(i) = app.look_ahead.position(&ids, visible_gen, id) else { return };
     let mode = prep_mode(app);
     let prep = app.session.prep_settings();
     let ahead = prep.ahead(mode);

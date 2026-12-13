@@ -30,6 +30,10 @@ fn profiles_round_trip_and_reject_bad_files() {
     let mut p = profile();
     p.version = 99;
     assert!(bad(p), "unknown version");
+    let mut p = profile();
+    // #3973's refused fit: blue led by red and blue together, an orange turns magenta
+    p.matrix[2] = [2.97, -4.50, 2.57];
+    assert!(bad(p), "a matrix the fit would refuse");
     std::fs::write(dir.join("junk.json"), b"{not json").unwrap();
     assert!(load(&dir.join("junk.json")).is_err());
     assert!(load(&dir.join("missing.json")).is_err());

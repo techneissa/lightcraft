@@ -60,8 +60,8 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) -> Poll {
             return follow(app, ctx, p, &chords, now);
         }
     }
-    let leader =
-        ctx.input(|i| chords.iter().find(|(_, [first, _])| matches_ex(i, first.0, first.1, true, Modifiers::NONE)).map(|(_, [first, _])| *first));
+    let leader = ctx
+        .input(|i| chords.iter().find(|(_, [first, _])| matches_ex(i, &[], first.0, first.1, true, Modifiers::NONE)).map(|(_, [first, _])| *first));
     let Some(first) = leader else { return Poll::Pass };
     consume_keys(ctx);
     app.keybinds.pending = Some(Pending { first, since: now });
@@ -80,10 +80,10 @@ fn follow(app: &mut LightcraftApp, ctx: &egui::Context, p: Pending, chords: &[(&
         // the key as pressed first; failing that, with the modifiers of the leader still held taken
         // off, so ⌘K then C works with ⌘ kept down
         let hit = next()
-            .find(|(_, [_, second])| matches_ex(i, second.0, second.1, true, Modifiers::NONE))
-            .or_else(|| next().find(|(_, [_, second])| matches_ex(i, second.0, second.1, true, p.first.0)))
+            .find(|(_, [_, second])| matches_ex(i, &[], second.0, second.1, true, Modifiers::NONE))
+            .or_else(|| next().find(|(_, [_, second])| matches_ex(i, &[], second.0, second.1, true, p.first.0)))
             .map(|(id, _)| *id);
-        (matches_ex(i, Modifiers::NONE, Key::Escape, true, Modifiers::NONE), hit)
+        (matches_ex(i, &[], Modifiers::NONE, Key::Escape, true, Modifiers::NONE), hit)
     });
     consume_keys(ctx);
     app.keybinds.pending = None;

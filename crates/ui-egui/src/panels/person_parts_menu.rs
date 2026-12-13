@@ -133,6 +133,7 @@ enum TargetFace {
 /// Right-click a person on the photo in the Masking panel: opens that person's parts menu at the pointer, with the
 /// photo's own menu under a Photo submenu. Returns `true` when the person menu owns the loupe's context popup.
 pub(crate) fn loupe_menu(app: &mut LightcraftApp, resp: &egui::Response, photo: PhotoId, map: &CanvasMap, d: &DevelopSettings) -> bool {
+    let resp = &crate::widgets::as_egui(resp);
     let ctx = resp.ctx.clone();
     if carrying(&ctx) {
         return false;
@@ -202,6 +203,7 @@ fn tile_sub_rect_id(kind: &str) -> egui::Id {
 
 /// Right-click context menu on the Subject or Object tile: "Part of a Person ▸" submenu with the parts list.
 pub(crate) fn tile_menu(app: &mut LightcraftApp, resp: &egui::Response, photo: PhotoId, kind: &str) {
+    let resp = &crate::widgets::as_egui(resp);
     if resp.secondary_clicked() && carrying(&resp.ctx) {
         return;
     }

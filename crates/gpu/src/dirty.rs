@@ -293,7 +293,7 @@ impl Rest {
             p.native_long,
             p.draft
         );
-        let planes = local::plane_sigmas(&p.settings, p.px_per_long, p.detail_scale, req.quality);
+        let planes = local::plane_sigmas(&p.settings, p.px_per_long, p.detail_scale, req.quality, p.lr_tone);
         (Rest { settings, info: light, tables, plan, planes }, masks.into())
     }
 }
@@ -334,7 +334,9 @@ pub(crate) struct Redone {
 pub(crate) fn eligible_linear(info: &SourceInfo, plan: &Plan<'_>) -> bool {
     let s = &*plan.settings;
     !lightcraft_pipeline::local_tone::enabled(info, s)
-        && !lightcraft_pipeline::lens_blur::renders(s)
+        // (Apple ProRAW's Highlights and Shadows read a neighbourhood as wide as the photo)
+        && !plan.lr_tone
+        && !lightcraft_pipeline::lens_blur::renders(s, usize::MAX)
         && !s.spots.iter().any(lightcraft_pipeline::spots::drawn_on_cpu)
         && plan.eyes.is_empty()
         && !s.masks.iter().filter(|m| m.renders()).any(|m| lightcraft_pipeline::masks::reads(m).0)
@@ -377,7 +379,7 @@ fn update(cx: &mut Cx<'_>, old: &Buf, t: &Tiles, nc: usize, w: usize, mut f: imp
 pub(crate) fn planes(cx: &mut Cx<'_>, lin: &Buf, plan: &Plan<'_>, req: &RenderRequest, old: &Planes, t_lin: &Tiles) -> Option<(Planes, Prep, Tiles)> {
     let (w, h) = (plan.w, plan.h);
     let whole = (w, h);
-    let sig = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.detail_scale, req.quality);
+    let sig = local::plane_sigmas(&plan.settings, plan.px_per_long, plan.detail_scale, req.quality, plan.lr_tone);
     let lin_p = Part::whole(lin, whole, 3);
     let log_l = update(cx, old.log_l.as_ref()?, t_lin, 1, w, |cx, r| cut::pointwise(cx, "log_lum_k", &lin_p, 1, r))?;
     let lp = Part::whole(&log_l, whole, 1);

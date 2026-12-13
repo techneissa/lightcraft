@@ -10,41 +10,54 @@ rust-version = "1.95"
 repository = "https://github.com/storytold/lightcraft"
 
 [workspace.dependencies]
-craft-cms-profile = { package = "craft-cms", git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-plist = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-pdf-print = { package = "craft-pdf", git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", default-features = false, features = ["write-raster"] }
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", features = ["serde"] }
-craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
+# Fork: every craft-libs crate official takes at b2d2a1e comes from techneissa/craft-libs, branch
+# lightcraft/fork-render-on-b2d2a1e: that commit plus the Panasonic raw format 2 zero-marker repair (craft-raw) and the
+# fork's render changes in craft-develop (slider strength, Noise Reduction Contrast, macOS Colour white balance;
+# fork/slider-strength.md). Named here one by one, not through `[patch]`: a patch would also replace the crates of the
+# Craft framework (`craft`), which official takes at a newer commit. An official move of b2d2a1e clashes on these lines:
+# put the fork's changes on the new commit first.
+craft-cms-profile = { package = "craft-cms", git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-plist = { version = "0.1.0", git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-pdf-print = { package = "craft-pdf", git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", default-features = false, features = ["write-raster"] }
+craft = { git = "https://github.com/storytold/craft-libs", rev = "cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4", default-features = false, features = ["ui", "window", "keymap"] }
+# Agents in the open window: the agent settings, the ArtCraft Launcher's switch, the connection file
+# and the CLI's live client, shared by every Craft app. At `craft`'s rev, so they are its crates.
+craft-control = { git = "https://github.com/storytold/craft-libs", rev = "cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4", features = ["agents"] }
+# The challenge sign-in to the window's agent server (`craft_automation::security`; no egui without `ui`).
+craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "cbb530cb7ab92b65f4d9c684a4f9e82eeb1cd0f4" }
+craft-docpath = { version = "0.1.0", git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
 # Canon CRW decoder shared with the other Craft apps
-craft-crw = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-cms = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-color-transform = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-color = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-develop = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-develop-model = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-geom = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-mime = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", version = "0.1.0" }
+craft-crw = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-cms = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-color-transform = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-color = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-develop = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-develop-model = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-geom = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-mime = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", version = "0.1.0" }
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "8945bdb09b36245a1d442438ce8876377ef430d0" }
-craft-gif = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", features = ["frames"] }
-craft-jxl = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", default-features = false, features = ["decode", "encode"] }
+craft-gif = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", features = ["frames"] }
+craft-jxl = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", default-features = false, features = ["decode", "encode"] }
 jixel = "=0.3.4"
 # Photo metadata: EXIF, IPTC-IIM, XMP packets and GPX track logs (craft-libs#949)
-craft-metadata = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-jpeg = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-image-codecs = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-sniff = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-media = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", default-features = false, features = ["isobmff", "matroska"] }
-craft-video = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", features = ["av1", "av1-large-encode", "threads"] }
-craft-xml = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
+craft-metadata = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-jpeg = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-image-codecs = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-sniff = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-media = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", default-features = false, features = ["isobmff", "matroska"] }
+craft-video = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", features = ["av1", "av1-large-encode", "threads"] }
+craft-xml = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
-craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", features = ["egui"] }
-craft-window = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", features = ["egui"] }
+craft-update = { git = "https://github.com/techneissa/craft-libs", version = "=0.1.0", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", features = ["egui"] }
+craft-window = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", features = ["egui"] }
 # HDR gain maps: ISO 21496-1 and hdrgm metadata, compute and apply (moved from crates/codecs; craft-libs#904).
-craft-gainmap = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
+craft-gainmap = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
 # PSD/PSB: the header, colour mode data and image resources (craft-libs#885).
-craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-sqlite = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
+craft-psd = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-sqlite = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+# File-name templates (rename, import and export naming), moved out of crates/engine (photocraft#21758).
+craft-naming = { git = "https://github.com/storytold/craft-libs", rev = "5f82a8131760d1ba737aa519436e14e346518ec3" }
+craft-zip = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
 jpeg-encoder = { version = "0.7", default-features = false, features = ["std"] }
 # internal
 lightcraft-denoise-core = { path = "crates/denoise-core" }
@@ -59,10 +72,8 @@ lightcraft-coreml = { path = "crates/coreml" }
 lightcraft-color = { path = "crates/color" }
 lightcraft-raster = { path = "crates/raster" }
 # TIFF/IFD: the shared reader and writer (moved from crates/tiff; craft-libs#783).
-craft-tiff = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-craft-raw = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39" }
-# Fork: every craft-libs crate comes from techneissa/craft-libs (upstream's b2d2a1e plus the Panasonic raw format 2
-# repair and the fork's craft-develop changes, branch lightcraft/fork-render-on-b2d2a1e), through `[patch]` below.
+craft-tiff = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
+craft-raw = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
 # Match the RAW writer’s TIFF type without changing other app TIFF consumers.
 craft-raw-tiff = { package = "craft-tiff", git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
 lightcraft-raw = { path = "crates/raw" }
@@ -86,11 +97,10 @@ lightcraft-engine = { path = "crates/engine" }
 lightcraft-ui-egui = { path = "crates/ui-egui" }
 lightcraft-mcp = { path = "crates/mcp" }
 lightcraft-fetch = { path = "crates/fetch" }
-lightcraft-map = { path = "crates/map" }
 # fork: the depth map of an iPhone Portrait HEIC (craft-heif skips auxiliary images); fork/retouch-background.md
 lightcraft-heif-depth = { path = "crates/heif-depth" }
 # HEIC/HEIF: the shared decoder (moved from crates/heif; craft-libs#784).
-craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "b2d2a1e948c43d95aa769d4f0a06fe6b869edc39", default-features = false }
+craft-heif = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e", default-features = false }
 lightcraft-segment = { path = "crates/segment" }
 lightcraft-reflections = { path = "crates/reflections" }
 lightcraft-birefnet = { path = "crates/birefnet" }
@@ -123,7 +133,7 @@ crc32fast = "1"
 siphasher = "1"
 trash = "5.2" # MIT; moves files to the system Trash (Delete Permanently ▸ Move to Trash); NSFileManager on macOS, no C
 libm = "0.2" # pure-Rust maths for lightcraft-film (target-independent results)
-libc = "0.2" # dev-only: process CPU time in benches
+libc = "0.2" # Unix nonblocking file opens and process CPU time in benches
 dhat = "0.3" # opt-in heap profiling (lightcraft-cli --features dhat-heap) and heap tests; never in product builds
 
 # The host's time zone: the catalog stores local civil times, so a file's modification time and
@@ -244,55 +254,18 @@ fdeflate = { opt-level = 3 }
 
 # Keep the complete egui family and native event bridge on reviewed fork commits.
 [patch.crates-io]
-ecolor = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-emath = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-epaint = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui-winit = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_glow = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_extras = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-eframe = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
-egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "6d518fc799681571963842f95b55a6b68431b15a" }
+ecolor = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+emath = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+epaint = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+epaint_default_fonts = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui-winit = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui-wgpu = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui_glow = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui_extras = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui_kittest = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui_system_font_provider = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+eframe = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui_demo_lib = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
+egui_inspection = { git = "https://github.com/storytold/egui.git", rev = "07c20531f89717e461c0f387dd1f9649553f9321" }
 winit = { git = "https://github.com/storytold/winit.git", rev = "a517b3846ee8457d84ee4975110bfda6797c44dc" }
-
-# Fork: every craft-libs crate at one commit of techneissa/craft-libs, branch lightcraft/fork-render-on-b2d2a1e: upstream's
-# b2d2a1e plus the Panasonic raw format 2 zero-marker repair (craft-raw) and the fork's render changes in craft-develop
-# (slider strength, Noise Reduction Contrast, macOS Colour white balance; fork/slider-strength.md). All of them, so that
-# craft-develop and LightCraft share one copy of craft-color, craft-develop-model and the rest. Drop the patch once the
-# fork's changes are upstream.
-[patch."https://github.com/storytold/craft-libs"]
-craft-cms = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-color = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-color-transform = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-crw = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-develop = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-develop-model = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-docpath = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-gainmap = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-geom = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-gif = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-heif = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-image-codecs = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-jpeg = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-jxl = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-media = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-metadata = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-mime = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-pdf = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-plist = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-psd = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-raw = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-sniff = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-sqlite = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-tiff = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-ui = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-update = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-video = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-window = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-xml = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }
-craft-zip = { git = "https://github.com/techneissa/craft-libs", rev = "bf9da6abaaea6b6fde7a46fe556d7f2fdaf4868e" }

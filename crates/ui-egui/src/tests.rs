@@ -1,17 +1,3 @@
-fn settle_timeout_for_instrumentation(instrumented: bool) -> std::time::Duration {
-    std::time::Duration::from_secs(if instrumented { 600 } else { 120 })
-}
-
-fn ui_settle_timeout() -> std::time::Duration {
-    crate::headless::HANG.max(settle_timeout_for_instrumentation(std::env::var_os("LLVM_PROFILE_FILE").is_some()))
-}
-
-#[test]
-fn settle_budget_only_expands_for_llvm_coverage_runs() {
-    assert_eq!(settle_timeout_for_instrumentation(false), std::time::Duration::from_secs(120));
-    assert_eq!(settle_timeout_for_instrumentation(true), std::time::Duration::from_secs(600));
-}
-
 mod activity;
 mod aidefringe;
 mod album_picker;
@@ -37,6 +23,9 @@ mod color_mixer;
 mod color_swap_rename;
 mod compare;
 mod copy_paste_dialogs;
+mod covered_escape;
+mod crop_blackout;
+mod crop_lr;
 mod crop_rotate;
 mod crop_tool;
 mod curve;
@@ -48,7 +37,11 @@ mod dialog_copy;
 mod dialog_fit;
 mod dialog_primary;
 mod dialog_settings;
+mod dialog_settings_blur_count;
 mod dialog_settings_filter;
+mod dialog_settings_keyboard_contract;
+mod dialog_settings_keyboard_guards;
+mod dialog_settings_popup_contract;
 mod dialog_settings_text;
 mod dialog_tab;
 mod dialogs;
@@ -73,6 +66,7 @@ mod focus_point;
 mod folder_drop;
 mod fork_update;
 mod full_decode;
+mod gpu_warm_up;
 mod grading;
 mod grid;
 mod grid_badges;
@@ -80,14 +74,17 @@ mod grid_drag;
 mod guided_guides;
 mod hair_edges;
 mod histogram_drag;
+mod histogram_menu;
 mod hover_help;
 mod import_recipe;
 mod import_scan_note;
 mod import_thumbnails;
+mod import_tooltip;
 mod info_dialogs;
+mod info_reveal;
 mod keymap;
 mod keyword_files;
-mod keyword_list;
+pub(crate) mod keyword_list;
 mod keyword_set;
 mod keyword_sidebar;
 mod keywording;
@@ -103,9 +100,11 @@ mod lightroom_destination;
 mod lights_out;
 mod looping_albums;
 mod macos_colour;
-mod map;
+mod map_esri;
+mod map_filmstrip;
 mod map_filter;
 mod map_geotag;
+mod map_info;
 mod map_keys;
 mod map_locations;
 mod map_tracks;
@@ -123,10 +122,12 @@ mod match_look;
 mod menubar;
 mod merge_preview;
 mod missing_sweep;
+mod mixer_picker;
 mod mode_dropdowns;
 mod move_folder;
 mod object_remove;
 mod offline;
+mod offline_mark;
 mod open_lightroom;
 mod panel_keys;
 mod panel_restore;
@@ -134,6 +135,7 @@ pub(super) mod panels;
 mod parse_ahead;
 mod people_parts;
 mod pins;
+mod ported_fills;
 mod portrait;
 mod portrait_alt;
 mod portrait_background;
@@ -164,13 +166,17 @@ mod rules_editor;
 mod rules_reorder;
 mod sam_setup;
 mod scan_probes;
+mod scope_space;
+mod scope_tabs;
 mod scroll;
 mod selection_model;
 mod shortcut_backup;
 mod shortcut_editing;
 mod shortcut_when;
 mod shortcuts_window;
+mod sidebar_reveal;
 mod sidecar_queue;
+mod slider_cancel;
 mod slider_reset;
 mod slideshow;
 mod smart_editing;
@@ -188,8 +194,10 @@ mod thumb;
 mod titlebar;
 mod tool_overlay;
 mod unsaved;
+mod vectorscope;
 mod view_cost;
 mod vision_edges;
+mod waveform;
 mod wb_selector;
 mod welcome;
 mod zoom;
@@ -198,3 +206,6 @@ mod zoom_reuse;
 
 pub(super) mod fixtures;
 pub(super) mod render_fixtures;
+
+mod port_screenshots;
+mod real_journey;

@@ -421,7 +421,7 @@ fn stack_bursts(s: &mut Session, rows: &[Row], kept_by_hand: &[Option<Analysis>]
     let mut members: std::collections::BTreeMap<u32, Vec<(PhotoId, f32)>> = Default::default();
     let mut arranged: std::collections::BTreeMap<u32, Vec<(u32, PhotoId)>> = Default::default();
     for (i, r) in rows.iter().enumerate() {
-        if index.contains_key(&r.id) || !s.catalog.photo(r.id).is_some_and(|ph| !ph.deleted) {
+        if index.contains_key(&r.id) || s.catalog.photo(r.id).is_none_or(|ph| ph.deleted) {
             continue;
         }
         match kept_by_hand[i] {

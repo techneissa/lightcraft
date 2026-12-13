@@ -3,7 +3,7 @@
 //! the base colour, as for a camera profile in Camera Matching; only the tone and chroma curves are fitted to the
 //! file's JPEG. Unlike Camera Matching there is no retry with the photo's own colour, and no partial look: that is the
 //! point of a separate choice. A missing, unusable or other-camera file gives Camera Matching, with a note.
-use super::colour::{PROXY, colour_choice_offered, starting_colour};
+use super::colour::{PROXY, colour_choice_offered, starting_colour, starting_colour_at_file_gain};
 use super::look_fit::{with_dro_off_tone, without_clipped};
 use super::mono::{fit_tone_only_with, monochrome};
 use super::pairs::{Attempt, TONE_FITS, fit_attempt};
@@ -24,7 +24,8 @@ pub(crate) struct LocalOutcome {
 }
 
 /// [`starting_colour`] for the photo's Profile choice: a local profile ([`CameraColour::Local`] with the key of its
-/// file, `camera_profiles::local_key`) where the raw is offered the choice, else exactly [`starting_colour`].
+/// file, `camera_profiles::local_key`) where the raw is offered the choice, else exactly [`starting_colour`]. `file_gain`:
+/// the file's baseline exposure stays on the fit ([`starting_colour_at_file_gain`]).
 pub(crate) fn starting_colour_choice(
     raw: &mut RawImage,
     bytes: &[u8],
@@ -32,7 +33,9 @@ pub(crate) fn starting_colour_choice(
     embedded: Option<&lightcraft_develop::EmbeddedLens>,
     colour: CameraColour,
     profile_key: Option<u128>,
+    file_gain: bool,
 ) -> (Xy, CameraTransform, Option<CameraLook>, LocalOutcome) {
+    let starting = if file_gain { starting_colour_at_file_gain } else { starting_colour };
     if let (CameraColour::Local, Some(profile_key)) = (colour, profile_key)
         && colour_choice_offered(raw)
     {
@@ -40,13 +43,13 @@ pub(crate) fn starting_colour_choice(
             raw,
             profile_key,
             |raw, t, colour| fit_local_look(raw, bytes, t, lens, embedded, colour),
-            |raw| starting_colour(raw, bytes, lens, embedded, CameraColour::Auto),
+            |raw| starting(raw, bytes, lens, embedded, CameraColour::Auto),
         );
         if let Some(local) = local {
             return local;
         }
     }
-    let (xy, t, look) = starting_colour(raw, bytes, lens, embedded, colour);
+    let (xy, t, look) = starting(raw, bytes, lens, embedded, colour);
     (xy, t, look, LocalOutcome::default())
 }
 

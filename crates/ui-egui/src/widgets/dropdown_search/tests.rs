@@ -479,9 +479,17 @@ fn the_highlight_can_go_far_down_a_preset_list() {
 fn the_rule_field_list_finds_a_field_inside_a_group() {
     let mut rules = lightcraft_catalog::RuleSet { mode: lightcraft_catalog::Match::All, rules: vec![crate::dialogs::rules_editor::new_rule()] };
     let env = crate::dialogs::rules_editor::Env::default();
+    let mut refocus = crate::dialogs::rules_editor::rules_reorder::Refocus::default();
+    let mut ready = false;
     let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).with_accessibility_check(false).build_ui(move |ui| {
-        crate::dialogs::rules_editor::edit(ui, &mut rules, "rules", 0, &[], &env);
+        if !ready {
+            crate::app::install_runtime(ui.ctx()).expect("the UI runtime installs");
+            ready = true;
+            return;
+        }
+        crate::dialogs::rules_editor::edit(ui, &mut rules, &env, &mut refocus);
     });
+    h.run();
     h.run();
     h.get_by_label("Field").click();
     h.run();
@@ -489,7 +497,8 @@ fn the_rule_field_list_finds_a_field_inside_a_group() {
     h.run();
     h.run();
     assert!(h.query_by_label("Filename").is_some(), "Filename lives in the File submenu and is found by typing");
-    assert!(h.query_by_label("Rating").is_none());
+    // (the rule's own value is named Rating too: a number field, not a row)
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::Button, "Rating").is_none());
 }
 
 /// A click on the search field must not close the list (the combo box closes on a click in it).

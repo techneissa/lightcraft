@@ -59,6 +59,8 @@ fn entry(label: &str, step: BookStep) -> UndoEntry {
         retry_sidecars: Vec::new(),
         answered_offer: None,
         book: Some(Box::new(step)),
+        stem_shares: Default::default(),
+        album_selection: None,
     }
 }
 

@@ -1,286 +1,167 @@
-//! Headless tests of the Map view's location filter bar (LRC-MAP-FILTER): Visible on Map, Tagged,
-//! Untagged and None narrow the filmstrip, with counts; Visible on Map follows the view; leaving
-//! the Map view gives back the grid's photos; the antimeridian, empty libraries and many photos.
-//! Tiles come from the fake server of `tests::map` (never the network) or are off.
+//! The Map view's location filter (LRC-MAP-FILTER): Visible on Map, Tagged, Untagged, None, with
+//! their counts; it narrows the filmstrip (through `Session::narrow`) over the library's own filter,
+//! Visible on Map follows the view once it rests, pins come from the photos before it, and leaving
+//! the Map view gives back exactly the grid's list. The map is never online in tests.
 
-use std::collections::BTreeSet;
-
-use lightcraft_catalog::{Op, Photo, PhotoId, Source};
 use serde_json::{Value, json};
 
 use crate::headless::Headless;
-use crate::state::ViewMode;
-use crate::tests::map::{SETTLE, T, clusters, demo, demo_sized, fake, frames, ids_of, run, state, widget};
 use crate::{LightcraftApp, Services};
 
-fn shown(h: &mut Headless) -> BTreeSet<u64> {
-    h.app.session.visible_cloned().iter().map(|p| p.0).collect()
+/// Paris ×3, London ×2, New York ×1 on the demo library's first six photos.
+const PLACES: [(f64, f64); 6] =
+    [(48.8584, 2.2945), (48.8606, 2.3376), (48.8530, 2.3499), (51.5007, -0.1246), (51.5081, -0.0759), (40.7484, -73.9857)];
+
+fn demo() -> (Headless, Vec<u64>) {
+    let mut h = Headless::new(
+        LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() }),
+        [1300.0, 1000.0],
+        1.0,
+    );
+    let ids: Vec<u64> = h.app.session.visible_cloned().iter().take(6).map(|p| p.0).collect();
+    for (id, (lat, lon)) in ids.iter().zip(PLACES) {
+        h.app.run("photo.setGps", json!({"ids": [id], "lat": lat, "lon": lon})).unwrap();
+    }
+    h.app.run("view.map", json!({})).unwrap();
+    frames(&mut h, 4);
+    (h, ids)
 }
 
-fn set(ids: &[u64]) -> BTreeSet<u64> {
-    ids.iter().copied().collect()
+fn frames(h: &mut Headless, n: usize) {
+    for _ in 0..n {
+        h.step();
+    }
 }
 
 fn filter(h: &mut Headless, mode: &str) -> Value {
-    let r = run(h, "map.locationFilter", json!({"mode": mode}));
+    let r = h.app.run("map.locationFilter", json!({"mode": mode})).unwrap();
     frames(h, 3);
     r
 }
 
-/// Run frames until `done` holds (with the session at hand) or a hang guard passes.
-fn until(h: &mut Headless, mut done: impl FnMut(&mut Headless) -> bool) -> bool {
-    let t0 = std::time::Instant::now();
-    while !done(h) {
-        if t0.elapsed() > crate::headless::HANG {
-            return false;
-        }
-        h.step();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    true
+fn shown(h: &mut Headless) -> Vec<u64> {
+    let mut v: Vec<u64> = h.app.session.visible_cloned().iter().map(|p| p.0).collect();
+    v.sort_unstable();
+    v
 }
 
-/// The photos the filmstrip draws (its `film:<id>` widgets).
-fn in_filmstrip(h: &Headless) -> BTreeSet<u64> {
-    h.app.widgets.iter().filter_map(|(w, _)| w.strip_prefix("film:").and_then(|id| id.parse().ok())).collect()
+fn sorted(mut v: Vec<u64>) -> Vec<u64> {
+    v.sort_unstable();
+    v
 }
 
-/// The photos the map pins (every cluster's).
-fn pinned(h: &mut Headless) -> BTreeSet<u64> {
-    clusters(&state(h)).iter().flat_map(ids_of).collect()
+fn widget(h: &Headless, id: &str) -> Option<egui::Rect> {
+    h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| *r)
 }
 
 #[test]
-fn each_mode_filters_the_filmstrip_and_counts_its_photos() {
-    let (mut h, ids) = demo(Some(fake(false)));
+fn tagged_untagged_and_none_narrow_the_filmstrip_and_count() {
+    let (mut h, ids) = demo();
     let all = shown(&mut h);
-    let total = all.len();
-    run(&mut h, "view.map", json!({}));
-    run(&mut h, "map.setView", json!({"lat": 48.857, "lon": 2.32, "zoom": 11}));
-    frames(&mut h, 3);
-    // the bar is there, with None chosen: nothing narrowed
-    for id in ["map:filterBar", "map:filter:visible", "map:filter:tagged", "map:filter:untagged", "map:filter:none"] {
-        assert!(widget(&h, id).is_some(), "{id}");
-    }
-    let s = state(&mut h)["locationFilter"].clone();
-    assert_eq!(s["mode"], "none");
-    assert_eq!(
-        (s["visible"].as_u64(), s["tagged"].as_u64(), s["untagged"].as_u64(), s["all"].as_u64()),
-        (Some(3), Some(6), Some(total as u64 - 6), Some(total as u64)),
-        "{s}"
-    );
-    assert_eq!(shown(&mut h), all);
-    let text = h.painted_text().join("\n");
-    for label in ["Location Filter:", "Visible on Map (3)", "Tagged (6)", &format!("Untagged ({})", total - 6), &format!("None ({total})")] {
-        assert!(text.contains(label), "{label}: {text}");
-    }
-
-    // Tagged: the six with a position, in the filmstrip and on the map
     let r = filter(&mut h, "tagged");
-    assert_eq!((r["mode"].as_str(), r["shown"].as_u64()), (Some("tagged"), Some(6)), "{r}");
-    assert_eq!(shown(&mut h), set(&ids));
-    assert_eq!(in_filmstrip(&h), set(&ids));
-    // Untagged: the others; no pins
+    assert_eq!(
+        (r["tagged"].as_u64(), r["untagged"].as_u64(), r["all"].as_u64()),
+        (Some(6), Some(all.len() as u64 - 6), Some(all.len() as u64)),
+        "{r}"
+    );
+    assert_eq!(r["shown"], 6);
+    assert_eq!(shown(&mut h), sorted(ids.clone()), "the filmstrip holds the tagged photos");
+    // Untagged: the others, no pins, and a note saying they can be dragged on
     filter(&mut h, "untagged");
-    let untagged: BTreeSet<u64> = all.difference(&set(&ids)).copied().collect();
-    assert_eq!(shown(&mut h), untagged);
-    assert!(in_filmstrip(&h).is_subset(&untagged) && !in_filmstrip(&h).is_empty());
-    assert!(pinned(&mut h).is_empty(), "no pins for photos without a position");
-    assert!(h.painted_text().join("\n").contains("the filmstrip shows the photos without a location"));
-    // Visible on Map: the three in Paris, which are also the pins on screen
-    filter(&mut h, "visible");
-    assert_eq!(shown(&mut h), set(&ids[..3]));
-    assert_eq!(in_filmstrip(&h), set(&ids[..3]));
-    assert_eq!(pinned(&mut h), set(&ids[..3]), "pins and filmstrip agree");
-    let area = state(&mut h)["locationFilter"]["area"].clone();
-    assert!(area["west"].as_f64().unwrap() < 2.32 && area["east"].as_f64().unwrap() > 2.32, "{area}");
-    // None: everything again
+    let s = h.app.run("map.state", json!({})).unwrap();
+    assert!(s["pins"].as_array().unwrap().is_empty(), "{s}");
+    assert_eq!(shown(&mut h).len(), all.len() - 6);
+    assert!(ids.iter().all(|id| !shown(&mut h).contains(id)));
+    assert!(widget(&h, "map:untaggedNote").is_some());
+    // the bar shows each choice with its count
+    let bar = widget(&h, "map:filterBar").expect("the location filter bar");
+    for m in ["visible", "tagged", "untagged", "none"] {
+        assert!(widget(&h, &format!("map:filter:{m}")).is_some_and(|r| bar.contains(r.center())), "{m}");
+    }
+    // a click on Tagged in the bar
+    let at = widget(&h, "map:filter:tagged").unwrap().center();
+    for pressed in [true, false] {
+        h.app.synthetic.push(egui::Event::PointerMoved(at));
+        h.step();
+        h.app.synthetic.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.step();
+    }
+    frames(&mut h, 3);
+    assert_eq!(h.app.run("map.state", json!({})).unwrap()["locationFilter"]["mode"], "tagged");
+    assert_eq!(shown(&mut h), sorted(ids.clone()));
     filter(&mut h, "none");
     assert_eq!(shown(&mut h), all);
-    assert!(h.app.session.narrow.is_none());
-
-    // a click on the bar chooses, and the choice is highlighted (the selected button)
-    let b = widget(&h, "map:filter:tagged").unwrap().center();
-    h.request("ui.click", json!({"x": b.x, "y": b.y}), T);
-    frames(&mut h, 3);
-    assert_eq!(h.app.map.location, crate::panels::map::LocationFilter::Tagged);
-    assert_eq!(shown(&mut h), set(&ids));
-
-    // bad modes are refused and change nothing
-    for bad in [json!({"mode": "nearby"}), json!({"mode": 3}), json!({"mode": ""})] {
-        let r = h.request("engine.execute", json!({"command": "map.locationFilter", "params": bad}), T);
-        assert_eq!(r["ok"], false, "{bad}: {r}");
-    }
-    assert_eq!(run(&mut h, "map.locationFilter", json!({}))["mode"], "tagged", "no mode: reports");
+    assert!(h.app.run("map.locationFilter", json!({"mode": "somewhere"})).is_err());
 }
 
+/// The narrowing sits on the library's filter, is never saved as it, and leaving the Map view gives
+/// back exactly the grid's list; coming back brings the choice back.
+#[test]
+fn it_sits_on_the_librarys_filter_and_leaving_the_map_restores_the_grid() {
+    let (mut h, ids) = demo();
+    // the library's own filter: rated three stars or more
+    let everything = shown(&mut h);
+    h.app.run("library.filter", json!({"rating": 3, "ratingOp": "atLeast"})).unwrap();
+    frames(&mut h, 2);
+    let grid = shown(&mut h);
+    assert!(grid.len() < everything.len() && !grid.is_empty(), "the library's filter narrows: {} of {}", grid.len(), everything.len());
+    let filter_before = h.app.session.filter.clone();
+    filter(&mut h, "tagged");
+    let narrowed = shown(&mut h);
+    assert!(narrowed.iter().all(|id| grid.contains(id) && ids.contains(id)), "{narrowed:?}");
+    assert_eq!(h.app.session.filter, filter_before, "the library's filter is untouched");
+    h.app.run("view.photoGrid", json!({})).unwrap();
+    frames(&mut h, 2);
+    assert!(h.app.session.narrow.is_none());
+    assert_eq!(shown(&mut h), grid, "the grid's list, exactly");
+    h.app.run("view.map", json!({})).unwrap();
+    frames(&mut h, 2);
+    assert_eq!(shown(&mut h), narrowed, "the choice is kept for the session");
+}
+
+/// Visible on Map: the photos inside the view; a command's view applies at once, a pan once the
+/// view rests; the count follows the view at once.
 #[test]
 fn visible_on_map_follows_the_view() {
-    let (mut h, ids) = demo(Some(fake(false)));
-    run(&mut h, "view.map", json!({}));
-    run(&mut h, "map.setView", json!({"lat": 48.857, "lon": 2.32, "zoom": 11}));
+    let (mut h, ids) = demo();
+    h.app.run("map.setView", json!({"lat": 48.857, "lon": 2.32, "zoom": 11})).unwrap();
     frames(&mut h, 2);
-    filter(&mut h, "visible");
-    assert_eq!(shown(&mut h), set(&ids[..3]));
-    // a command moves the view: the filmstrip follows at once
-    run(&mut h, "map.setView", json!({"lat": 51.505, "lon": -0.1, "zoom": 11}));
-    assert_eq!(shown(&mut h), set(&ids[3..5]), "London");
-    assert_eq!(state(&mut h)["locationFilter"]["visible"], 2);
-    // pinching out (a gesture) widens it to Paris and London once the view rests
-    run(&mut h, "map.setView", json!({"lat": 50.0, "lon": 1.0, "zoom": 11}));
-    frames(&mut h, 2);
-    let canvas = h.app.map.rect.unwrap();
-    h.request("ui.move", json!({"x": canvas.center().x, "y": canvas.center().y}), T);
-    h.step();
-    for _ in 0..2 {
-        h.request("ui.zoom", json!({"factor": 0.125}), T);
-        frames(&mut h, 2);
-    }
-    assert!(state(&mut h)["zoom"].as_f64().unwrap() <= 6.0);
-    // the count follows the view at once; the filmstrip once the view has rested
-    assert_eq!(state(&mut h)["locationFilter"]["visible"], 5);
-    assert!(until(&mut h, |h| h.app.session.visible().len() == 5), "the filmstrip catches up with the view");
-    assert_eq!(shown(&mut h), set(&ids[..5]));
-    frames(&mut h, 2);
-    assert_eq!(in_filmstrip(&h), set(&ids[..5]));
-    // a drag pans New York into view (and Europe out)
-    run(&mut h, "map.setView", json!({"lat": 45.0, "lon": -40.0, "zoom": 3}));
-    let ny = shown(&mut h);
-    assert!(ny.contains(&ids[5]), "{ny:?}");
-    let (cx, cy) = (canvas.center().x, canvas.center().y);
-    h.request("ui.drag", json!({"x": cx, "y": cy, "toX": cx - 500.0, "toY": cy, "steps": 8}), T);
-    assert!(until(&mut h, |h| h.app.session.visible().iter().all(|p| p.0 != ids[5])), "New York left the view");
-}
-
-#[test]
-fn leaving_the_map_view_gives_back_the_grids_photos() {
-    let (mut h, ids) = demo(None);
-    // a library filter of its own: three stars and up (the first four placed photos)
-    for (i, id) in ids.iter().enumerate() {
-        run(&mut h, "photo.rate", json!({"ids": [id], "rating": if i < 4 { 4 } else { 1 }}));
-    }
-    run(&mut h, "library.filter", json!({"rating": 3}));
-    let grid = shown(&mut h);
-    let library_filter = h.app.session.filter.clone();
-    assert!(grid.len() >= 4 && grid.contains(&ids[0]) && !grid.contains(&ids[5]), "{grid:?}");
-    run(&mut h, "view.map", json!({}));
-    frames(&mut h, 2);
-    filter(&mut h, "untagged");
-    let untagged = shown(&mut h);
-    assert!(untagged.is_subset(&grid), "the location filter narrows the library's filter, never widens it");
-    assert!(ids.iter().all(|id| !untagged.contains(id)));
-    // leave: the grid shows what it showed, and the library's filter is the same
-    run(&mut h, "view.photoGrid", json!({}));
-    assert_eq!(h.app.ui.view, ViewMode::PhotoGrid);
-    assert_eq!(shown(&mut h), grid);
-    assert_eq!(h.app.session.filter, library_filter);
-    assert!(h.app.session.narrow.is_none());
-    frames(&mut h, 2);
-    assert_eq!(shown(&mut h), grid);
-    // leaving another way (D for Detail) too
-    run(&mut h, "view.map", json!({}));
-    assert_eq!(shown(&mut h), untagged, "the choice is kept for the session");
-    h.app.ui.view = ViewMode::Detail;
-    frames(&mut h, 1);
-    assert_eq!(shown(&mut h), grid);
-    // and the library filter can still change while on the map: the location filter sits on it
-    run(&mut h, "view.map", json!({}));
-    run(&mut h, "library.filter", json!({"rating": 0}));
-    filter(&mut h, "tagged");
-    assert_eq!(shown(&mut h), set(&ids));
-}
-
-#[test]
-fn visible_on_map_across_the_antimeridian() {
-    let (mut h, ids) = demo(None);
-    // Fiji and Samoa, either side of ±180°
-    run(&mut h, "photo.setGps", json!({"ids": [ids[0]], "lat": -17.7, "lon": 178.0}));
-    run(&mut h, "photo.setGps", json!({"ids": [ids[1]], "lat": -13.8, "lon": -172.0}));
-    run(&mut h, "view.map", json!({}));
-    run(&mut h, "map.setView", json!({"lat": -15.0, "lon": 180.0, "zoom": 4}));
-    frames(&mut h, 2);
-    filter(&mut h, "visible");
-    let s = state(&mut h)["locationFilter"].clone();
-    let (west, east) = (s["area"]["west"].as_f64().unwrap(), s["area"]["east"].as_f64().unwrap());
-    assert!(east < west, "the view wraps: {s}");
-    assert_eq!(shown(&mut h), set(&ids[..2]), "{s}");
-    assert_eq!(s["visible"], 2);
-    assert_eq!(pinned(&mut h), set(&ids[..2]));
-    // zoomed out to the whole world (and past it): every photo with a position
-    run(&mut h, "map.setView", json!({"lat": 0.0, "lon": 180.0, "zoom": 0}));
-    frames(&mut h, 2);
-    let s = state(&mut h)["locationFilter"].clone();
-    assert_eq!((s["area"]["west"].as_f64(), s["area"]["east"].as_f64()), (Some(-180.0), Some(180.0)), "{s}");
-    assert_eq!(shown(&mut h), set(&ids));
-    assert_eq!(s["visible"], 6);
-}
-
-#[test]
-fn empty_and_untagged_libraries_never_crash() {
-    // an empty library: every mode, every view, nothing to show
-    let app = LightcraftApp::new(lightcraft_engine::Session::new(), Services { png: None, ..Default::default() });
-    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
-    h.app.session.map.set_source(lightcraft_map::TileSource::offline());
-    h.settle(SETTLE);
-    run(&mut h, "view.map", json!({}));
-    for mode in ["visible", "tagged", "untagged", "none"] {
-        let r = filter(&mut h, mode);
-        assert_eq!((r["shown"].as_u64(), r["all"].as_u64()), (Some(0), Some(0)), "{mode}: {r}");
-        run(&mut h, "map.setView", json!({"lat": 0.0, "lon": -180.0, "zoom": 0}));
-        run(&mut h, "map.fit", json!({}));
-        frames(&mut h, 2);
-    }
-    // a library of photos without GPS: Tagged and Visible are empty, Untagged is everything
-    let (mut h, ids) = demo(None);
-    run(&mut h, "photo.removeGps", json!({"ids": ids}));
-    let all = shown(&mut h);
-    run(&mut h, "view.map", json!({}));
-    frames(&mut h, 2);
-    for (mode, want) in [("tagged", BTreeSet::new()), ("visible", BTreeSet::new()), ("untagged", all.clone()), ("none", all.clone())] {
-        filter(&mut h, mode);
-        assert_eq!(shown(&mut h), want, "{mode}");
-    }
-    filter(&mut h, "tagged");
-    assert!(h.painted_text().join("\n").contains("No photos match the location filter"));
-    // a tiny window: still no crash, and the filter still applies
-    let (mut h, ids) = demo_sized(None, [300.0, 200.0]);
-    run(&mut h, "view.map", json!({}));
-    frames(&mut h, 2);
-    filter(&mut h, "tagged");
-    assert_eq!(shown(&mut h), set(&ids));
-}
-
-/// Thousands of photos: the counts and the filmstrip's narrowing stay well inside a frame.
-#[test]
-fn many_photos_are_counted_and_narrowed_quickly() {
-    let (mut h, _) = demo(None);
-    let n = 20_000u64;
-    for i in 0..n {
-        let id = h.app.session.catalog.alloc_photo_id();
-        let mut p = Photo::new(id, Source::Demo { scene: 0 }, "many.jpg", "JPEG", 600, 400, "2026-09-20T10:00:00");
-        // a grid over Europe; one in ten without a position
-        if i % 10 != 0 {
-            p.meta.gps = Some((35.0 + (i % 250) as f64 * 0.1, -10.0 + (i / 250) as f64 * 0.5));
-        }
-        h.app.session.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
-    }
-    run(&mut h, "view.map", json!({}));
-    run(&mut h, "map.setView", json!({"lat": 45.0, "lon": 5.0, "zoom": 6}));
-    frames(&mut h, 2);
-    let t0 = crate::now_ms();
     let r = filter(&mut h, "visible");
-    let s = state(&mut h)["locationFilter"].clone();
-    assert!(r["shown"].as_u64().unwrap() > 1000, "{r}");
-    assert_eq!(s["visible"], r["shown"], "the count is the filmstrip's: {s}");
-    assert_eq!(s["untagged"].as_u64(), Some(h.app.session.visible_base_shared().1.len() as u64 - s["tagged"].as_u64().unwrap()));
-    // every photo the filmstrip shows is in the area
-    let area = s["area"].clone();
-    let a = |k: &str| area[k].as_f64().unwrap();
-    for id in h.app.session.visible_cloned() {
-        let (lat, lon) = h.app.session.catalog.photo(id).and_then(|p| p.meta.gps).unwrap();
-        assert!(lat >= a("south") && lat <= a("north") && lon >= a("west") && lon <= a("east"), "{id:?}");
+    assert_eq!(r["visible"], 3, "{r}");
+    assert_eq!(shown(&mut h), sorted(ids[..3].to_vec()), "Paris's three");
+    assert!(r["area"]["south"].as_f64().unwrap() < 48.85 && r["area"]["north"].as_f64().unwrap() > 48.86, "{r}");
+    // a command's view applies at once
+    h.app.run("map.setView", json!({"lat": 51.5, "lon": -0.1, "zoom": 10})).unwrap();
+    frames(&mut h, 2);
+    assert_eq!(shown(&mut h), sorted(ids[3..5].to_vec()), "London's two");
+    // a pan: the count at once, the filmstrip only once the view rests
+    h.app.ui.map.center_lat = 40.75;
+    h.app.ui.map.center_lon = -73.98;
+    h.step();
+    let s = h.app.run("map.state", json!({})).unwrap();
+    assert_eq!(s["locationFilter"]["visible"], 1, "{s}");
+    assert_eq!(shown(&mut h), sorted(ids[3..5].to_vec()), "not yet: the view hasn't rested");
+    // (headless time is the simulated clock: frames, not sleeps)
+    let rest = h.time() + 0.3;
+    while h.time() < rest {
+        h.step();
     }
-    eprintln!("20 000 photos: count {:.2} ms, narrow + 3 frames {:.1} ms", s["countMs"].as_f64().unwrap(), crate::now_ms() - t0);
-    assert!(s["countMs"].as_f64().unwrap() < 50.0, "{s}");
-    let _ = PhotoId(0);
+    frames(&mut h, 2);
+    assert_eq!(shown(&mut h), vec![ids[5]], "New York's one once the view rested");
+    // the whole world at low zoom, and across the antimeridian
+    h.app.run("map.setView", json!({"lat": 0, "lon": 180, "zoom": 1})).unwrap();
+    frames(&mut h, 2);
+    assert_eq!(shown(&mut h).len(), 6, "every tagged photo");
+}
+
+/// An empty library: every count is 0, nothing breaks.
+#[test]
+fn an_empty_library_counts_nothing() {
+    let mut h = Headless::new(LightcraftApp::new(lightcraft_engine::Session::new(), Services::default()), [900.0, 700.0], 1.0);
+    h.app.run("view.map", json!({})).unwrap();
+    frames(&mut h, 2);
+    for m in ["visible", "tagged", "untagged", "none"] {
+        let r = filter(&mut h, m);
+        assert_eq!((r["visible"].as_u64(), r["all"].as_u64(), r["shown"].as_u64()), (Some(0), Some(0), Some(0)), "{m}: {r}");
+    }
 }

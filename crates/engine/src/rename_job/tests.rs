@@ -56,6 +56,20 @@ fn a_rename_in_three_steps_is_one_undo_step() {
     assert_eq!(s.undo.len(), 1, "one undo step");
 }
 
+/// Given two photos of one stem, when the one that does not own the stem sidecar is renamed as a job, then the sidecar
+/// stays with its owner, no copy goes along, and the undo step keeps that decision.
+#[test]
+fn a_job_leaves_the_stem_sidecar_to_its_owner() {
+    let fs = FakeFs::new(false, &[("/p/a.jpg", "A"), ("/p/a.png", "P"), ("/p/a.xmp", "edits of a.jpg")]);
+    let mut s = session_with(&[(1, "/p/a.jpg"), (2, "/p/a.png")]);
+    let job = s.begin_rename_with(&fs, "photo.rename", &json!({"template": "b", "ids": [2]})).unwrap();
+    let moved = job.run_on(&fs, &|_, _| {});
+    s.finish_rename_with(&fs, &job, moved).unwrap();
+    assert_eq!(path_of(&s, 2), "/p/b.png");
+    assert!(fs.exists(Path::new("/p/a.xmp")) && !fs.exists(Path::new("/p/b.xmp")), "{:?}", fs.listing());
+    assert!(s.undo.last().is_some_and(|step| !step.stem_shares.is_empty()), "the undo step keeps the decision");
+}
+
 /// Given a disk that refuses the second file, when the rename finishes, then it says why, the first file
 /// is back, the catalog keeps the old names and nothing was added to the undo history.
 #[test]

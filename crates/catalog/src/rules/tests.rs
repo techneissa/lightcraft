@@ -756,6 +756,137 @@ fn related_fields_share_a_group() {
     assert_eq!(field_label("nope"), None);
 }
 
+/// The `filePath` rule exactly as it was before the in-place ASCII path: new strings per photo.
+fn file_path_old(op: &str, source: &Source, value: &serde_json::Value) -> bool {
+    let want = lower(value);
+    let path = match source {
+        Source::File { path } => path.replace('\\', "/"),
+        Source::Demo { .. } => String::new(),
+    };
+    let want = want.replace('\\', "/");
+    match op {
+        "contains" => !want.trim().is_empty() && path.to_lowercase().contains(want.trim()),
+        "notContains" => want.trim().is_empty() || !path.to_lowercase().contains(want.trim()),
+        _ => text_op(op, &path, &want),
+    }
+}
+
+#[test]
+fn file_path_rules_match_the_old_strings_for_any_path() {
+    let paths = [
+        "",
+        " ",
+        "  /a/b.jpg \t",
+        "/Volumes/share/photos/Trip/IMG_0001.jpg",
+        "/Volumes/share/PHOTOS/trip/img_0001.JPG",
+        r"D:\Photos\Lake Como\IMG_0001.JPG",
+        r"d:/photos/lake como/img_0001.jpg",
+        r"\\nas\share\x.jpg",
+        "/photos/Straße/a.jpg",
+        "/photos/STRASSE/a.jpg",
+        "/photos/İstanbul/a.jpg",
+        "/photos/i̇stanbul/a.jpg",
+        "/photos/ΟΔΟΣ/a.jpg",
+        "/photos/οδος/a.jpg",
+        "/photos/ΟΔΌΣ/a.jpg",
+        "/photos/日本/東京.jpg",
+        "/p/\u{0B}x\u{0B}",
+        "/p/\u{85}x\u{85}",
+        "a",
+    ];
+    let wants = [
+        "",
+        " ",
+        "a",
+        "A",
+        "/",
+        r"\",
+        r"\photos\",
+        "/photos/",
+        "photos",
+        "PHOTOS",
+        "Lake Como",
+        " lake como ",
+        "lake  como",
+        r"d:\photos\lake",
+        "IMG_0001.JPG",
+        ".jpg",
+        "straße",
+        "STRASSE",
+        "strasse",
+        "İstanbul",
+        "i̇stanbul",
+        "istanbul",
+        "ΟΔΟΣ",
+        "οδος",
+        "οδοσ",
+        "ΟΔΌΣ",
+        "東京",
+        "日本",
+        "x",
+        "\u{0B}x",
+        "/a/b.jpg",
+        "/a/b.jpg \t",
+        "\u{85}x",
+    ];
+    let ops = ["contains", "notContains", "is", "isNot", "startsWith", "endsWith", "isEmpty", "isNotEmpty", "bogus"];
+    let mut values: Vec<serde_json::Value> = wants.iter().map(|w| json!(w)).collect();
+    values.extend([json!(null), json!(5), json!(true), json!(["a", "b"])]);
+    let mut sources: Vec<Source> = paths.iter().map(|p| Source::File { path: (*p).into() }).collect();
+    sources.push(Source::Demo { scene: 0 });
+    for source in &sources {
+        for op in ops {
+            for value in &values {
+                assert_eq!(file_path_matches(op, source, value), file_path_old(op, source, value), "{source:?} {op} {value}");
+            }
+        }
+    }
+}
+
+#[test]
+fn file_path_rule_through_a_rule_set_ignores_case_and_slash_direction() {
+    let mut p = photo(1);
+    p.source = Source::File { path: r"D:\Photos\Lake Como\IMG_0001.JPG".into() };
+    let r = rs(json!({"rules": [{"field": "filePath", "op": "contains", "value": "/LAKE como/"}]}));
+    assert!(r.matches(&p, &Catalog::default()));
+}
+
+/// Every piece of a long path, in both cases and both slash directions, wherever it starts
+/// (the search skips eight bytes at a time, so starts and ends at every offset matter).
+#[test]
+fn file_path_contains_finds_every_piece_of_a_long_path() {
+    let path = r"D:\Photos\Lake Como\Wedding-Day_2026\IMG_0001 (copy).JPG";
+    let source = Source::File { path: path.into() };
+    let shout = |s: &str| s.to_uppercase();
+    let swap = |s: &str| s.replace('\\', "/");
+    for from in 0..path.len() {
+        for to in from + 1..=path.len() {
+            let piece = &path[from..to];
+            for want in [piece.to_string(), shout(piece), swap(piece), piece.replace('/', r"\"), format!("{piece}x"), format!("x{piece}")] {
+                let value = json!(want);
+                for op in ["contains", "notContains"] {
+                    assert_eq!(file_path_matches(op, &source, &value), file_path_old(op, &source, &value), "{op} {want:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn shutter_speed_rules_match_the_shown_value() {
+    let cat = Catalog::new();
+    let mut p = photo(1);
+    let m =
+        |p: &Photo, op: &str, value: serde_json::Value| rs(json!({"rules": [{"field": "shutterSpeed", "op": op, "value": value}]})).matches(p, &cat);
+    p.meta.exposure_time = Some(1.0 / 2.8);
+    p.meta.shutter = "0.3571".into();
+    assert!(m(&p, "is", json!("0.3571")) && !m(&p, "isNot", json!("0.3571")), "1/2.8 s is the 0.3571 it shows");
+    assert!(m(&p, "lte", json!("0.3571")) && m(&p, "gte", json!("0.3571")));
+    p.meta.exposure_time = Some(3333.0 / 10000.0);
+    p.meta.shutter = "1/3".into();
+    assert!(m(&p, "is", json!("1/3")) && !m(&p, "isNot", json!("1/3")), "3333/10000 s is the 1/3 it shows");
+    assert!(m(&p, "gte", json!("1/3")) && m(&p, "lte", json!("1/3")) && !m(&p, "lt", json!("1/3")));
+}
 fn at(gps: Option<(f64, f64)>) -> Photo {
     let mut p = photo(7);
     p.meta.gps = gps;
@@ -768,93 +899,6 @@ fn area(south: f64, west: f64, north: f64, east: f64) -> serde_json::Value {
 
 fn in_area(p: &Photo, op: &str, value: serde_json::Value) -> bool {
     rs(json!({"rules": [{"field": "gpsArea", "op": op, "value": value}]})).matches(p, &Catalog::new())
-}
-
-fn in_circle(p: &Photo, op: &str, value: serde_json::Value) -> bool {
-    rs(json!({"rules": [{"field": "gpsRadius", "op": op, "value": value}]})).matches(p, &Catalog::new())
-}
-
-/// GPS Radius: within a distance of a point, measured on the sphere: across the antimeridian
-/// and around a pole as anywhere else; a photo without a position is in no circle and outside
-/// none; a circle that isn't one matches nothing and is reported.
-#[test]
-fn gps_radius_matches_positions_within_the_distance() {
-    let eiffel = (48.8584, 2.2945);
-    let notre_dame = (48.8530, 2.3499);
-    // ~4.1 km apart
-    let d = distance_m(eiffel.0, eiffel.1, notre_dame.0, notre_dame.1);
-    assert!((4000.0..4200.0).contains(&d), "{d}");
-    let c = |lat: f64, lon: f64, r: f64| json!({"lat": lat, "lon": lon, "radius": r});
-    assert!(in_circle(&at(Some(notre_dame)), "inside", c(eiffel.0, eiffel.1, 5000.0)));
-    assert!(!in_circle(&at(Some(notre_dame)), "inside", c(eiffel.0, eiffel.1, 3000.0)));
-    assert!(in_circle(&at(Some(notre_dame)), "outside", c(eiffel.0, eiffel.1, 3000.0)));
-    // the centre itself, and a radius of exactly the distance (edge included)
-    assert!(in_circle(&at(Some(eiffel)), "inside", c(eiffel.0, eiffel.1, 1.0)));
-    assert!(in_circle(&at(Some(notre_dame)), "inside", c(eiffel.0, eiffel.1, d)));
-    // across the antimeridian: Fiji's 179.9° E and 179.9° W are 22 km apart, not 40 000
-    let east = at(Some((-17.0, 179.9)));
-    let west = at(Some((-17.0, -179.9)));
-    assert!(in_circle(&west, "inside", c(-17.0, 179.9, 25_000.0)));
-    assert!(in_circle(&east, "inside", c(-17.0, -179.9, 25_000.0)));
-    assert!(in_circle(&at(Some((-17.0, 180.0))), "inside", c(-17.0, -180.0, 1.0)));
-    // around a pole: a 500 km circle at 87° N holds the pole and the far side of it
-    let polar = c(87.0, 0.0, 500_000.0);
-    assert!(in_circle(&at(Some((90.0, 0.0))), "inside", polar.clone()));
-    // over the pole: 3° + 1° ≈ 445 km away; 3° + 2° ≈ 556 km is outside
-    assert!(in_circle(&at(Some((89.0, 180.0))), "inside", polar.clone()));
-    assert!(in_circle(&at(Some((88.0, 180.0))), "outside", polar.clone()));
-    assert_eq!(GpsCircle::parse(&polar).unwrap().pole(), Some(true));
-    assert_eq!(GpsCircle::parse(&c(-89.0, 10.0, 200_000.0)).unwrap().pole(), Some(false));
-    assert_eq!(GpsCircle::parse(&c(48.0, 2.0, 1_000_000.0)).unwrap().pole(), None);
-    // no position, or not one: neither inside nor outside
-    for gps in [None, Some((f64::NAN, 2.0)), Some((91.0, 2.0)), Some((48.0, -181.0))] {
-        assert!(!in_circle(&at(gps), "inside", c(0.0, 0.0, MAX_RADIUS_M)), "{gps:?}");
-        assert!(!in_circle(&at(gps), "outside", c(0.0, 0.0, 1.0)), "{gps:?}");
-    }
-    // hostile values match nothing and are reported
-    let check = |v: serde_json::Value| {
-        rs(json!({"rules": [{"field": "gpsRadius", "op": "inside", "value": v}]}))
-            .check(&Catalog::new())
-            .into_iter()
-            .map(|p| p.issue)
-            .collect::<Vec<_>>()
-    };
-    assert!(check(c(48.0, 2.0, 500.0)).is_empty());
-    for bad in [
-        c(91.0, 0.0, 500.0),
-        c(0.0, 181.0, 500.0),
-        c(0.0, 0.0, 0.5),
-        c(0.0, 0.0, 1_000_001.0),
-        c(0.0, 0.0, -5.0),
-        json!({"lat": 0.0, "lon": 0.0}),
-        json!({"lat": "0", "lon": 0.0, "radius": 10.0}),
-        json!(null),
-        json!([1, 2, 3]),
-    ] {
-        assert_eq!(check(bad.clone()), vec![Issue::NeedsCircle], "{bad}");
-        assert!(!in_circle(&at(Some(eiffel)), "inside", bad.clone()) && !in_circle(&at(Some(eiffel)), "outside", bad), "matches nothing");
-    }
-    assert_eq!(GpsCircle::new(f64::NAN, 0.0, 10.0), Err(Issue::NeedsCircle));
-    assert_eq!(GpsCircle::new(0.0, 0.0, f64::INFINITY), Err(Issue::NeedsCircle));
-    // the latitude band holds every position inside, clamped at the poles
-    let (s, n) = GpsCircle::parse(&polar).unwrap().lat_range();
-    assert!(n == 90.0 && (82.0..83.0).contains(&s), "{s} {n}");
-    // a summary people can read
-    assert_eq!(GpsCircle::new(48.5, 2.25, 1500.0).unwrap().describe(), "within 1.5 km of 48.5, 2.25");
-    assert_eq!(format_distance(850.0), "850 m");
-    assert_eq!(format_distance(120_400.0), "120 km");
-}
-
-/// The point `destination` gives is at the distance asked, and its longitude stays continuous
-/// (unwrapped) past ±180.
-#[test]
-fn destination_is_at_the_distance_and_unwrapped() {
-    for (lat, lon, b, d) in [(48.0, 2.0, 0.0, 1000.0), (0.0, 179.9, 90.0, 50_000.0), (-60.0, -10.0, 225.0, 900_000.0), (89.0, 0.0, 180.0, 10.0)] {
-        let (la, lo) = destination(lat, lon, b, d);
-        assert!((distance_m(lat, lon, la, lo) - d).abs() < 0.01 * d.max(1.0), "{lat} {lon} {b} {d} → {la} {lo}");
-    }
-    let (_, lo) = destination(0.0, 179.9, 90.0, 50_000.0);
-    assert!(lo > 180.0, "unwrapped: {lo}");
 }
 
 /// GPS Area: inside / outside a box, edges included; a photo without a position (or with one
@@ -990,134 +1034,89 @@ fn a_smart_album_can_hold_an_area() {
     let _ = paris;
 }
 
-/// The `filePath` rule exactly as it was before the in-place ASCII path: new strings per photo.
-fn file_path_old(op: &str, source: &Source, value: &serde_json::Value) -> bool {
-    let want = lower(value);
-    let path = match source {
-        Source::File { path } => path.replace('\\', "/"),
-        Source::Demo { .. } => String::new(),
+fn in_circle(p: &Photo, op: &str, value: serde_json::Value) -> bool {
+    rs(json!({"rules": [{"field": "gpsRadius", "op": op, "value": value}]})).matches(p, &Catalog::new())
+}
+
+/// GPS Radius: within a distance of a point, measured on the sphere: across the antimeridian
+/// and around a pole as anywhere else; a photo without a position is in no circle and outside
+/// none; a circle that isn't one matches nothing and is reported.
+#[test]
+fn gps_radius_matches_positions_within_the_distance() {
+    let eiffel = (48.8584, 2.2945);
+    let notre_dame = (48.8530, 2.3499);
+    // ~4.1 km apart
+    let d = distance_m(eiffel.0, eiffel.1, notre_dame.0, notre_dame.1);
+    assert!((4000.0..4200.0).contains(&d), "{d}");
+    let c = |lat: f64, lon: f64, r: f64| json!({"lat": lat, "lon": lon, "radius": r});
+    assert!(in_circle(&at(Some(notre_dame)), "inside", c(eiffel.0, eiffel.1, 5000.0)));
+    assert!(!in_circle(&at(Some(notre_dame)), "inside", c(eiffel.0, eiffel.1, 3000.0)));
+    assert!(in_circle(&at(Some(notre_dame)), "outside", c(eiffel.0, eiffel.1, 3000.0)));
+    // the centre itself, and a radius of exactly the distance (edge included)
+    assert!(in_circle(&at(Some(eiffel)), "inside", c(eiffel.0, eiffel.1, 1.0)));
+    assert!(in_circle(&at(Some(notre_dame)), "inside", c(eiffel.0, eiffel.1, d)));
+    // across the antimeridian: Fiji's 179.9° E and 179.9° W are 22 km apart, not 40 000
+    let east = at(Some((-17.0, 179.9)));
+    let west = at(Some((-17.0, -179.9)));
+    assert!(in_circle(&west, "inside", c(-17.0, 179.9, 25_000.0)));
+    assert!(in_circle(&east, "inside", c(-17.0, -179.9, 25_000.0)));
+    assert!(in_circle(&at(Some((-17.0, 180.0))), "inside", c(-17.0, -180.0, 1.0)));
+    // around a pole: a 500 km circle at 87° N holds the pole and the far side of it
+    let polar = c(87.0, 0.0, 500_000.0);
+    assert!(in_circle(&at(Some((90.0, 0.0))), "inside", polar.clone()));
+    // over the pole: 3° + 1° ≈ 445 km away; 3° + 2° ≈ 556 km is outside
+    assert!(in_circle(&at(Some((89.0, 180.0))), "inside", polar.clone()));
+    assert!(in_circle(&at(Some((88.0, 180.0))), "outside", polar.clone()));
+    assert_eq!(GpsCircle::parse(&polar).unwrap().pole(), Some(true));
+    assert_eq!(GpsCircle::parse(&c(-89.0, 10.0, 200_000.0)).unwrap().pole(), Some(false));
+    assert_eq!(GpsCircle::parse(&c(48.0, 2.0, 1_000_000.0)).unwrap().pole(), None);
+    // no position, or not one: neither inside nor outside
+    for gps in [None, Some((f64::NAN, 2.0)), Some((91.0, 2.0)), Some((48.0, -181.0))] {
+        assert!(!in_circle(&at(gps), "inside", c(0.0, 0.0, MAX_RADIUS_M)), "{gps:?}");
+        assert!(!in_circle(&at(gps), "outside", c(0.0, 0.0, 1.0)), "{gps:?}");
+    }
+    // hostile values match nothing and are reported
+    let check = |v: serde_json::Value| {
+        rs(json!({"rules": [{"field": "gpsRadius", "op": "inside", "value": v}]}))
+            .check(&Catalog::new())
+            .into_iter()
+            .map(|p| p.issue)
+            .collect::<Vec<_>>()
     };
-    let want = want.replace('\\', "/");
-    match op {
-        "contains" => !want.trim().is_empty() && path.to_lowercase().contains(want.trim()),
-        "notContains" => want.trim().is_empty() || !path.to_lowercase().contains(want.trim()),
-        _ => text_op(op, &path, &want),
+    assert!(check(c(48.0, 2.0, 500.0)).is_empty());
+    for bad in [
+        c(91.0, 0.0, 500.0),
+        c(0.0, 181.0, 500.0),
+        c(0.0, 0.0, 0.5),
+        c(0.0, 0.0, 1_000_001.0),
+        c(0.0, 0.0, -5.0),
+        json!({"lat": 0.0, "lon": 0.0}),
+        json!({"lat": "0", "lon": 0.0, "radius": 10.0}),
+        json!(null),
+        json!([1, 2, 3]),
+    ] {
+        assert_eq!(check(bad.clone()), vec![Issue::NeedsCircle], "{bad}");
+        assert!(!in_circle(&at(Some(eiffel)), "inside", bad.clone()) && !in_circle(&at(Some(eiffel)), "outside", bad), "matches nothing");
     }
+    assert_eq!(GpsCircle::new(f64::NAN, 0.0, 10.0), Err(Issue::NeedsCircle));
+    assert_eq!(GpsCircle::new(0.0, 0.0, f64::INFINITY), Err(Issue::NeedsCircle));
+    // the latitude band holds every position inside, clamped at the poles
+    let (s, n) = GpsCircle::parse(&polar).unwrap().lat_range();
+    assert!(n == 90.0 && (82.0..83.0).contains(&s), "{s} {n}");
+    // a summary people can read
+    assert_eq!(GpsCircle::new(48.5, 2.25, 1500.0).unwrap().describe(), "within 1.5 km of 48.5, 2.25");
+    assert_eq!(format_distance(850.0), "850 m");
+    assert_eq!(format_distance(120_400.0), "120 km");
 }
 
+/// The point `destination` gives is at the distance asked, and its longitude stays continuous
+/// (unwrapped) past ±180.
 #[test]
-fn file_path_rules_match_the_old_strings_for_any_path() {
-    let paths = [
-        "",
-        " ",
-        "  /a/b.jpg \t",
-        "/Volumes/share/photos/Trip/IMG_0001.jpg",
-        "/Volumes/share/PHOTOS/trip/img_0001.JPG",
-        r"D:\Photos\Lake Como\IMG_0001.JPG",
-        r"d:/photos/lake como/img_0001.jpg",
-        r"\\nas\share\x.jpg",
-        "/photos/Straße/a.jpg",
-        "/photos/STRASSE/a.jpg",
-        "/photos/İstanbul/a.jpg",
-        "/photos/i̇stanbul/a.jpg",
-        "/photos/ΟΔΟΣ/a.jpg",
-        "/photos/οδος/a.jpg",
-        "/photos/ΟΔΌΣ/a.jpg",
-        "/photos/日本/東京.jpg",
-        "/p/\u{0B}x\u{0B}",
-        "/p/\u{85}x\u{85}",
-        "a",
-    ];
-    let wants = [
-        "",
-        " ",
-        "a",
-        "A",
-        "/",
-        r"\",
-        r"\photos\",
-        "/photos/",
-        "photos",
-        "PHOTOS",
-        "Lake Como",
-        " lake como ",
-        "lake  como",
-        r"d:\photos\lake",
-        "IMG_0001.JPG",
-        ".jpg",
-        "straße",
-        "STRASSE",
-        "strasse",
-        "İstanbul",
-        "i̇stanbul",
-        "istanbul",
-        "ΟΔΟΣ",
-        "οδος",
-        "οδοσ",
-        "ΟΔΌΣ",
-        "東京",
-        "日本",
-        "x",
-        "\u{0B}x",
-        "/a/b.jpg",
-        "/a/b.jpg \t",
-        "\u{85}x",
-    ];
-    let ops = ["contains", "notContains", "is", "isNot", "startsWith", "endsWith", "isEmpty", "isNotEmpty", "bogus"];
-    let mut values: Vec<serde_json::Value> = wants.iter().map(|w| json!(w)).collect();
-    values.extend([json!(null), json!(5), json!(true), json!(["a", "b"])]);
-    let mut sources: Vec<Source> = paths.iter().map(|p| Source::File { path: (*p).into() }).collect();
-    sources.push(Source::Demo { scene: 0 });
-    for source in &sources {
-        for op in ops {
-            for value in &values {
-                assert_eq!(file_path_matches(op, source, value), file_path_old(op, source, value), "{source:?} {op} {value}");
-            }
-        }
+fn destination_is_at_the_distance_and_unwrapped() {
+    for (lat, lon, b, d) in [(48.0, 2.0, 0.0, 1000.0), (0.0, 179.9, 90.0, 50_000.0), (-60.0, -10.0, 225.0, 900_000.0), (89.0, 0.0, 180.0, 10.0)] {
+        let (la, lo) = destination(lat, lon, b, d);
+        assert!((distance_m(lat, lon, la, lo) - d).abs() < 0.01 * d.max(1.0), "{lat} {lon} {b} {d} → {la} {lo}");
     }
-}
-
-#[test]
-fn file_path_rule_through_a_rule_set_ignores_case_and_slash_direction() {
-    let mut p = photo(1);
-    p.source = Source::File { path: r"D:\Photos\Lake Como\IMG_0001.JPG".into() };
-    let r = rs(json!({"rules": [{"field": "filePath", "op": "contains", "value": "/LAKE como/"}]}));
-    assert!(r.matches(&p, &Catalog::default()));
-}
-
-/// Every piece of a long path, in both cases and both slash directions, wherever it starts
-/// (the search skips eight bytes at a time, so starts and ends at every offset matter).
-#[test]
-fn file_path_contains_finds_every_piece_of_a_long_path() {
-    let path = r"D:\Photos\Lake Como\Wedding-Day_2026\IMG_0001 (copy).JPG";
-    let source = Source::File { path: path.into() };
-    let shout = |s: &str| s.to_uppercase();
-    let swap = |s: &str| s.replace('\\', "/");
-    for from in 0..path.len() {
-        for to in from + 1..=path.len() {
-            let piece = &path[from..to];
-            for want in [piece.to_string(), shout(piece), swap(piece), piece.replace('/', r"\"), format!("{piece}x"), format!("x{piece}")] {
-                let value = json!(want);
-                for op in ["contains", "notContains"] {
-                    assert_eq!(file_path_matches(op, &source, &value), file_path_old(op, &source, &value), "{op} {want:?}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn shutter_speed_rules_match_the_shown_value() {
-    let cat = Catalog::new();
-    let mut p = photo(1);
-    let m =
-        |p: &Photo, op: &str, value: serde_json::Value| rs(json!({"rules": [{"field": "shutterSpeed", "op": op, "value": value}]})).matches(p, &cat);
-    p.meta.exposure_time = Some(1.0 / 2.8);
-    p.meta.shutter = "0.3571".into();
-    assert!(m(&p, "is", json!("0.3571")) && !m(&p, "isNot", json!("0.3571")), "1/2.8 s is the 0.3571 it shows");
-    assert!(m(&p, "lte", json!("0.3571")) && m(&p, "gte", json!("0.3571")));
-    p.meta.exposure_time = Some(3333.0 / 10000.0);
-    p.meta.shutter = "1/3".into();
-    assert!(m(&p, "is", json!("1/3")) && !m(&p, "isNot", json!("1/3")), "3333/10000 s is the 1/3 it shows");
-    assert!(m(&p, "gte", json!("1/3")) && m(&p, "lte", json!("1/3")) && !m(&p, "lt", json!("1/3")));
+    let (_, lo) = destination(0.0, 179.9, 90.0, 50_000.0);
+    assert!(lo > 180.0, "unwrapped: {lo}");
 }

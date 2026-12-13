@@ -97,9 +97,21 @@ fn box_v(@builtin(global_invocation_id) g: vec3<u32>) {
     let last = i32(h) - 1;
     let inv = 1.0 / f32(2 * r + 1);
     let y1 = min(u32(start + i32(ch)), h);
+    // Prime with the window [y0 - r, y0 + r] clamped to the image, in O(min(2r + 1, h)) reads like
+    // the CPU's `box_row`: the rows outside it count as copies of the first and last row. A copy
+    // count of 0 adds nothing (not `0 * v`, which a NaN would poison).
+    let yi = i32(y0);
+    let below = max(r - yi, 0);
+    let above = max(yi + r - last, 0);
     var acc = vec3<f32>(0.0);
-    for (var k = -r; k <= r; k++) {
-        acc += ld(u32(clamp(i32(y0) + k, 0, last)) * w + x, nc);
+    if (below > 0) {
+        acc += ld(x, nc) * f32(below);
+    }
+    for (var k = max(yi - r, 0); k <= min(yi + r, last); k++) {
+        acc += ld(u32(k) * w + x, nc);
+    }
+    if (above > 0) {
+        acc += ld(u32(last) * w + x, nc) * f32(above);
     }
     for (var y = y0; y < y1; y++) {
         st(y * w + x, nc, acc * inv);

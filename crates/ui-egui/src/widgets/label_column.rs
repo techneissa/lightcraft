@@ -117,9 +117,9 @@ pub(super) fn row(ui: &mut Ui, label: Option<&Placed>, base_h: f32, label_w: f32
         None => base_h,
     };
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let (mut name, track, value) = super::slider_columns(row.with_min_y(row.top() + line), base_h, label_w, value_w);
+    let (mut name, track, value) = super::slider::slider_columns(row.with_min_y(row.top() + line), base_h, label_w, value_w);
     if line > 0.0 {
-        let pad = super::SLIDER_PAD;
+        let pad = super::slider::SLIDER_PAD;
         name = Rect::from_min_max(pos2(row.left() + pad, row.top()), pos2(row.right() - pad, row.top() + line));
     }
     (row, name, track, value)

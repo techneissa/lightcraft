@@ -65,6 +65,8 @@ pub struct Item {
     /// The name is being edited in place: the grid leaves the text to the closure, which draws its field in
     /// [`Card::text`].
     pub editing: bool,
+    /// The closure shows its own control over the card (and names it for the control channel): the grid only draws it.
+    pub hosted: bool,
 }
 
 /// Where a card is and what the closure may draw in it.
@@ -226,13 +228,15 @@ impl Grid {
         (cw, pic_h, text_w): (f32, f32, f32),
         card: &mut impl FnMut(&mut Ui, usize, &Card),
     ) {
-        let resp = ui.interact(rect, self.salt.with(i), Sense::click());
-        crate::widgets::announce(&resp, item.name.clone());
-        crate::widgets::register(ui, item.key.clone(), rect);
+        let resp = ui.interact(rect, self.salt.with(i), if item.hosted { Sense::hover() } else { Sense::click() });
+        if !item.hosted {
+            crate::widgets::announce(&resp, item.name.clone());
+            crate::widgets::register(ui, item.key.clone(), rect);
+        }
         let painter = ui.painter().clone();
         if item.applied {
             painter.rect_filled(rect, 4.0, t.tool_active);
-        } else if resp.hovered() {
+        } else if resp.hovered() || (item.hosted && resp.contains_pointer()) {
             painter.rect_filled(rect, 4.0, t.hover.gamma_multiply(0.7));
         }
         let picture = self.pictures.then(|| Rect::from_min_size(rect.min, vec2(cw, pic_h)));

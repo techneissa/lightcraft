@@ -230,7 +230,7 @@ mod web {
     pub fn fetch(url: &str, cancel: &AtomicBool) -> Result<Vec<u8>, LookError> {
         let mut u = check_url(url)?;
         let deadline = std::time::Instant::now() + DOWNLOAD_DEADLINE;
-        let limits = Limits { connect: Duration::from_secs(10), stall: Duration::from_secs(20), cancel };
+        let limits = Limits { connect: Duration::from_secs(10), stall: Duration::from_secs(20), cancel, deadline: None };
         let net = |e: http::HttpError| match e {
             http::HttpError::Cancelled => LookError::Cancelled,
             e => LookError::Download(e.to_string()),

@@ -6,8 +6,8 @@
 use lightcraft_catalog::PhotoId;
 use serde_json::{Value, json};
 
-use super::xmp::temp_dir;
 use crate::export::{ExportOptions, export_photo};
+use crate::tests::xmp::temp_dir;
 use crate::{EngineError, Session};
 
 fn ids(s: &Session, n: usize) -> Vec<PhotoId> {
@@ -129,6 +129,13 @@ fn a_location_made_from_the_selection_holds_its_photos() {
     // a selection without positions has nothing to centre on
     s.execute("library.select", &json!({"ids": [p[3].0]})).unwrap();
     assert!(s.execute("map.location.add", &json!({"name": "Nowhere", "fromSelection": true})).is_err());
+    // photos further apart than the largest radius are refused, not left outside the circle
+    place(&mut s, p[3], 40.7484, -73.9857);
+    s.execute("library.select", &json!({"ids": [p[0].0, p[3].0]})).unwrap();
+    let before = listed(&mut s).len();
+    let e = s.execute("map.location.add", &json!({"name": "Paris and New York", "fromSelection": true})).unwrap_err();
+    assert!(e.to_string().contains("largest radius"), "{e}");
+    assert_eq!(listed(&mut s).len(), before, "nothing was saved");
 }
 
 #[test]
@@ -153,9 +160,10 @@ fn locations_are_saved_with_the_library_and_reloaded() {
     let all = listed(&mut s);
     assert_eq!(all.iter().map(|l| l["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Home", "Big Park"]);
     assert_eq!(all[0]["private"], true);
-    // a new one gets a fresh id
+    // a new one gets a fresh id: not the deleted "Gone"'s 3, even after the reopen
     let l = add(&mut s, json!({"name": "New", "lat": 0.0, "lon": 0.0}));
-    assert_eq!((l["id"].as_u64(), l["radius"].as_f64()), (Some(3), Some(1000.0)));
+    assert!(l["id"].as_u64().is_some_and(|id| id > 3), "{l}");
+    assert_eq!(l["radius"].as_f64(), Some(1000.0));
     drop(s);
     // another library has its own (none)
     let other = temp_dir("locations-other");
@@ -249,10 +257,11 @@ fn a_locations_file_that_cant_be_read_is_never_overwritten() {
     let mut s = Session::new().with_fs();
     s.open_library(&dir, false).unwrap();
     assert!(listed(&mut s).is_empty());
-    // the change stays for the session and the command says why it wasn't saved
-    let l = add(&mut s, json!({"name": "Home", "lat": 1.0, "lon": 1.0}));
-    assert!(l["notSaved"].is_string(), "{l}");
-    assert_eq!(listed(&mut s).len(), 1);
+    // a change is refused before anything changes (it could never be saved), and says why
+    let e = s.execute("map.location.add", &json!({"name": "Home", "lat": 1.0, "lon": 1.0})).unwrap_err();
+    assert!(e.to_string().contains("reopen the library"), "{e}");
+    assert!(listed(&mut s).is_empty(), "nothing lives only in memory");
+    assert!(dir.join("locations.json").is_dir(), "never overwritten");
     drop(s);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -294,4 +303,172 @@ fn photos_in_a_private_location_are_exported_without_their_location() {
     assert!(exported_gps(&mut s, p[0], &o).0.is_none());
     s.execute("map.location.remove", &json!({"id": 1})).unwrap();
     assert!(exported_gps(&mut s, p[0], &o).0.is_some());
+}
+
+/// The library's prefs.json of an older build, with `savedLocations` (string ids, `isPrivate`).
+fn old_prefs(dir: &std::path::Path) {
+    let prefs = json!({"savedLocations": [
+        {"id": "loc-1", "name": "Home", "lat": 48.86, "lon": 2.33, "radius": 200.0, "isPrivate": true},
+        {"id": "loc-2", "name": "Bad", "lat": 95.0, "lon": 2.33, "radius": 200.0, "isPrivate": false},
+        {"id": "loc-3", "name": "Office", "lat": 48.87, "lon": 2.35, "radius": 500.0, "isPrivate": false}
+    ]});
+    std::fs::write(dir.join("prefs.json"), serde_json::to_vec(&prefs).unwrap()).unwrap();
+}
+
+/// A library of an older build: its prefs.json saved locations move to locations.json once, are
+/// read back to confirm, and only then left out of prefs.json; a bad entry is reported.
+#[test]
+fn old_prefs_locations_move_to_locations_json_once() {
+    let dir = temp_dir("locations-migrate");
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    drop(s);
+    old_prefs(&dir);
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    let names: Vec<String> = listed(&mut s).iter().map(|l| l["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["Home", "Office"], "the valid ones, in order");
+    assert_eq!(listed(&mut s)[0]["private"], true, "isPrivate becomes private");
+    assert!(s.take_library_warnings().iter().any(|w| w.contains("prefs.json") && w.contains("1 saved location")), "the bad one is reported");
+    let file: Value = serde_json::from_slice(&std::fs::read(dir.join("locations.json")).unwrap()).unwrap();
+    assert_eq!(file["locations"].as_array().unwrap().len(), 2, "written to locations.json at once");
+    // confirmed: the next save of prefs.json leaves the old field out
+    s.execute("library.preferences", &json!({})).ok();
+    s.save_prefs().unwrap();
+    let prefs: Value = serde_json::from_slice(&std::fs::read(dir.join("prefs.json")).unwrap()).unwrap();
+    assert!(prefs.get("savedLocations").is_none(), "{prefs}");
+    drop(s);
+    // reopened: from locations.json, same list
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    assert_eq!(listed(&mut s).len(), 2);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Both files present: locations.json wins and the old field is not taken over again.
+#[test]
+fn locations_json_wins_over_old_prefs() {
+    let dir = temp_dir("locations-both");
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    add(&mut s, json!({"name": "New", "lat": 10.0, "lon": 10.0}));
+    drop(s);
+    old_prefs(&dir);
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    let names: Vec<String> = listed(&mut s).iter().map(|l| l["name"].as_str().unwrap().to_string()).collect();
+    assert_eq!(names, vec!["New"]);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// locations.json damaged while the old field is there too: the damaged file is set aside and the
+/// old copy is taken over as when there is no file (confirmed in a new locations.json), so a
+/// location saved later can't leave the old ones behind in a prefs.json that drops them.
+#[test]
+fn a_corrupt_locations_json_with_old_prefs_takes_the_old_copy_over() {
+    let dir = temp_dir("locations-corrupt-migrate");
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    drop(s);
+    old_prefs(&dir);
+    std::fs::write(dir.join("locations.json"), b"{ not json").unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    let names = |s: &mut Session| listed(s).iter().map(|l| l["name"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&mut s), ["Home", "Office"], "the old copy, taken over");
+    assert!(!corrupt_copies(&dir).is_empty(), "the damaged file is kept aside");
+    let file: Value = serde_json::from_slice(&std::fs::read(dir.join("locations.json")).unwrap()).unwrap();
+    assert_eq!(file["locations"].as_array().map(Vec::len), Some(2), "confirmed in a new locations.json");
+    // a location saved now keeps them, and reopening finds all three
+    s.execute("map.location.add", &serde_json::json!({"name": "New", "lat": 1.0, "lon": 2.0})).unwrap();
+    s.save_prefs().unwrap();
+    drop(s);
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    assert_eq!(names(&mut s), ["Home", "Office", "New"]);
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `locations.json` reads well twice (the open's check and parse), then fails: the copy kept aside
+/// before writing back the valid entries can't be made.
+#[derive(Clone, Default)]
+struct ReadsTwice {
+    files: lightcraft_catalog::MemStore,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl lightcraft_catalog::Store for ReadsTwice {
+    fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        if name == "locations.json" && self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 2 {
+            return Err(std::io::Error::other("locked by another process"));
+        }
+        self.files.read(name)
+    }
+    fn write_atomic(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        self.files.write_atomic(name, data)
+    }
+    fn append(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        self.files.append(name, data)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
+        self.files.truncate(name, len)
+    }
+    fn describe(&self) -> String {
+        "reads-twice".into()
+    }
+}
+
+#[test]
+fn hostile_entries_are_never_dropped_without_a_copy() {
+    let files = ReadsTwice::default();
+    let text = serde_json::to_vec(&json!({"version": 1, "locations": [
+        {"id": 1, "name": "Good", "lat": 48.0, "lon": 2.0, "radius": 100.0},
+        {"id": 2, "name": "Bad", "lat": 1e308, "lon": 2.0, "radius": 100.0},
+    ]}))
+    .unwrap();
+    files.files.set("locations.json", text.clone());
+    let mut s = Session::new();
+    let stores = crate::library::LibraryStores {
+        dir: "reads-twice".into(),
+        catalog: Box::new(lightcraft_catalog::MemStore::new()),
+        files: Box::new(files.clone()),
+        on_disk: false,
+    };
+    s.open_library_in(stores, true).unwrap();
+    assert_eq!(listed(&mut s).len(), 1);
+    let w = s.take_library_warnings();
+    assert!(w.iter().any(|w| w.contains("couldn't be set aside") && w.contains("won't overwrite")), "{w:?}");
+    assert_eq!(files.files.get("locations.json"), Some(text), "the file with the rejected entry is left as it was");
+    // and a later change is refused, saying why (the file is never overwritten)
+    let e = s.execute("map.location.add", &json!({"name": "Home", "lat": 1.0, "lon": 1.0})).unwrap_err();
+    assert!(e.to_string().contains("isn't overwritten"), "{e}");
+    assert_eq!(listed(&mut s).len(), 1, "nothing lives only in memory");
+}
+
+/// prefs.json unreadable at open is never written; a change that needs it (which photos' GPS is
+/// LightCraft's) is reported as unsaved rather than dropped silently, and closing still works
+/// (retrying can't help, so it doesn't hold the library open).
+#[test]
+fn a_change_for_an_unreadable_prefs_json_is_reported_not_silently_dropped() {
+    let dir = temp_dir("prefs-unreadable");
+    {
+        let mut s = Session::new().with_fs();
+        s.open_library(&dir, true).unwrap();
+        s.close_library().unwrap();
+    }
+    let _ = std::fs::remove_file(dir.join("prefs.json"));
+    std::fs::create_dir_all(dir.join("prefs.json")).unwrap();
+    let mut s = Session::new().with_fs();
+    s.open_library(&dir, false).unwrap();
+    let id = s.visible_cloned()[0];
+    s.execute("photo.setGps", &json!({"ids": [id.0], "lat": 1.0, "lon": 2.0})).unwrap();
+    let (_, why) = s.unsaved().expect("reported as unsaved");
+    assert!(why.contains("prefs.json"), "{why}");
+    s.close_library().unwrap();
+    assert!(dir.join("prefs.json").is_dir(), "never overwritten");
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
 }

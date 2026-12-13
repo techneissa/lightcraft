@@ -1,87 +1,220 @@
-//! Map commands: the tile source (where map tiles come from, saved with the library preferences),
-//! the tile cache, and geotagging (`photo.setGps`, `photo.removeGps`: what dropping photos on the
-//! Map view, moving a pin and Photo ▸ Remove GPS Coordinates run). See docs/map.md.
+//! Map module commands: tile sources and the tile cache, saved locations, location filtering, and
+//! GPS tagging (`photo.setGps`, `photo.removeGps`: what dropping photos on the Map view, moving a
+//! pin and Photo ▸ Remove GPS Coordinates run). The tile-source commands are ported from PR #797,
+//! the geotag commands from PR #810 (Jason Baldwin).
 
-use lightcraft_catalog::{Op, PhotoId};
+use lightcraft_catalog::Op;
+use lightcraft_catalog::rules::GpsArea;
+use lightcraft_geom::LatLon;
 use serde_json::{Value, json};
 
-use super::{CommandSpec, always, bad, cmd, has_selection, names_photos};
+use super::{CommandSpec, always, bad, cmd, f64_req, has_selection};
 use crate::locations::{LocationChange, PositionIndex, SavedLocation};
+use crate::map::{LocationFilter, TileSource, cache};
 use crate::{EngineError, Result, Session};
-use lightcraft_map::source::{OFFLINE_ID, OSM_ID, OSM_TILE_URL};
-use lightcraft_map::{TileSource, cache};
 
-const ID: &str = "map.tileSource";
+const SOURCE: &str = "map.tileSource";
 
-fn source_json(s: &TileSource) -> Value {
+/// `photo.setGps`: every target photo gets the position (lat −90…90; the longitude wrapped into
+/// −180…180, so a drop past the antimeridian lands on the same meridian), as one undo step.
+/// Photos already there are left alone (no empty undo step). A named photo the library doesn't
+/// have is an error and nothing changes: the caller (a drag of photos deleted meanwhile, an agent)
+/// learns of it instead of a silent no-op.
+fn set_gps(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "photo.setGps";
+    let lat = f64_req(p, "lat", C)?;
+    let lon = f64_req(p, "lon", C)?;
+    let Some(at) = LatLon::wrapped(lat, lon) else {
+        return Err(bad(C, format!("lat must be −90…90 and lon a finite number (got {lat}, {lon})")));
+    };
+    let pos = ((at.lat * 1e7).round() / 1e7, (at.lon * 1e7).round() / 1e7);
+    let targets = gps_targets(s, p, C)?;
+    let count = commit_gps(s, &targets, Some(pos), "Set GPS Coordinates")?;
+    Ok(json!({ "updated": count, "lat": pos.0, "lon": pos.1 }))
+}
+
+/// The photos a geotag command acts on: those named (`ids` / `id`), else the selection, each once.
+/// A named photo the library doesn't have is an error and nothing changes (a drag of photos deleted
+/// meanwhile, an agent): the caller learns of it instead of a silent no-op.
+fn gps_targets(s: &mut Session, p: &Value, c: &str) -> Result<Vec<lightcraft_catalog::PhotoId>> {
+    let mut seen = std::collections::HashSet::new();
+    let targets: Vec<_> = s
+        .targets(p)
+        .map_err(|e| match e {
+            EngineError::BadParams { msg, .. } => bad(c, msg),
+            other => other,
+        })?
+        .into_iter()
+        .filter(|id| seen.insert(*id))
+        .collect();
+    if let Some(gone) = targets.iter().find(|id| s.catalog.photo(**id).is_none()) {
+        return Err(bad(c, format!("no such photo {}", gone.0)));
+    }
+    if targets.is_empty() {
+        return Err(bad(c, "no photos selected"));
+    }
+    Ok(targets)
+}
+
+/// Set (`Some`) or clear (`None`) the GPS position of `targets` as one undo step `label`; photos
+/// already so are left alone (no empty undo step). The photos become LightCraft's for their
+/// sidecar GPS ([`Session::gps_edited`]), so clearing (or undoing) removes it from the sidecar.
+fn commit_gps(s: &mut Session, targets: &[lightcraft_catalog::PhotoId], gps: Option<(f64, f64)>, label: &str) -> Result<usize> {
+    let ops: Vec<Op> = targets
+        .iter()
+        .filter_map(|id| s.catalog.photo(*id))
+        .filter(|ph| ph.meta.gps != gps)
+        .map(|ph| {
+            let mut meta = ph.meta.clone();
+            meta.gps = gps;
+            Op::SetMeta { id: ph.id, meta: Box::new(meta) }
+        })
+        .collect();
+    let count = ops.len();
+    // only the photos the batch changes become LightCraft's (a clear that skips a photo with no
+    // catalog position must not later strip its sidecar's GPS)
+    let changed: Vec<_> = ops.iter().filter_map(|op| if let Op::SetMeta { id, .. } = op { Some(*id) } else { None }).collect();
+    if count > 0 {
+        s.commit(label, Op::Batch { ops })?;
+        // once it landed (a refused commit marks nothing): the sidecars, written after the
+        // command, follow LightCraft's position
+        s.own_gps(changed);
+    }
+    Ok(count)
+}
+
+/// `photo.removeGps` (and its older name `photo.clearGps`): clear the photos' position, one undo
+/// step "Remove GPS Coordinates".
+fn remove_gps(s: &mut Session, p: &Value) -> Result<Value> {
+    let targets = gps_targets(s, p, "photo.removeGps")?;
+    let count = commit_gps(s, &targets, None, "Remove GPS Coordinates")?;
+    Ok(json!({ "changed": count, "cleared": count }))
+}
+
+fn source_json(s: &Session) -> Value {
+    let chosen = s.map.source();
+    let used = s.map.effective_source();
     json!({
-        "id": s.id,
-        "urlTemplate": s.url_template,
-        "attribution": s.attribution,
-        "maxZoom": s.max_zoom,
-        "userAgent": s.user_agent,
-        "offline": s.is_offline(),
+        "id": used.id(),
+        "label": used.label(),
+        "urlTemplate": used.url_template(),
+        "attribution": s.map.attribution(),
+        "maxZoom": used.max_zoom(),
+        "userAgent": used.user_agent(),
+        "offline": used.is_offline(),
+        "custom": matches!(used, TileSource::Custom { .. }),
+        // what prefs.json keeps, when the map can't use it (an Esri layer without a key)
+        "saved": (*chosen != used).then(|| chosen.id().to_string()),
+        "notice": s.map.fallback_notice(),
+        // whether an ArcGIS API key is set; the key itself is never reported
+        "esriKeySet": s.map.esri_key_set(),
     })
+}
+
+/// `map.setEsriKey {key}`: set the user's ArcGIS API key (`""` or null clears it). Checked for
+/// shape only, no network call. Not journaled (a query spec), so the key never lands in the
+/// journal; the reply and every error only say whether a key is set.
+fn set_esri_key(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "map.setEsriKey";
+    let key = match p.get("key") {
+        None => return Err(bad(C, "give {key: \"<your ArcGIS API key>\"} (\"\" clears it)")),
+        Some(Value::Null) => None,
+        Some(Value::String(k)) if k.trim().is_empty() => None,
+        Some(Value::String(k)) => Some(crate::map::ApiKey::parse(k).map_err(|e| bad(C, e))?),
+        Some(_) => return Err(bad(C, "`key` must be text")),
+    };
+    s.map.set_esri_key(key).map_err(|e| EngineError::Other(format!("{C}: {e}")))?;
+    Ok(json!({"esriKeySet": s.map.esri_key_set(), "notice": s.map.fallback_notice()}))
 }
 
 fn opt_str<'a>(p: &'a Value, key: &str) -> Result<Option<&'a str>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(v)) => Ok(Some(v.as_str())),
-        Some(other) => Err(bad(ID, format!("`{key}` must be text, not {other}"))),
+        Some(other) => Err(bad(SOURCE, format!("`{key}` must be text, not {other}"))),
     }
 }
 
-/// The source `{id?, urlTemplate?, attribution?, maxZoom?, offline?}` asks for, from `cur`.
+/// The source `{id?, urlTemplate?, attribution?, maxZoom?, offline?}` asks for, from `cur`
+/// (`None`: nothing asked, report only).
 fn requested(cur: &TileSource, p: &Value) -> Result<Option<TileSource>> {
     let id = opt_str(p, "id")?.map(str::trim).filter(|v| !v.is_empty());
     let template = opt_str(p, "urlTemplate")?.map(str::trim).filter(|v| !v.is_empty());
     let attribution = opt_str(p, "attribution")?;
     let max_zoom = match p.get("maxZoom") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_u64().and_then(|z| u8::try_from(z).ok()).ok_or_else(|| bad(ID, "maxZoom must be a whole number 0–24"))?),
+        Some(v) => Some(v.as_u64().and_then(|z| u8::try_from(z).ok()).ok_or_else(|| bad(SOURCE, "maxZoom must be a whole number 0–24"))?),
     };
     let offline = match p.get("offline") {
         None | Some(Value::Null) => None,
-        Some(v) => Some(v.as_bool().ok_or_else(|| bad(ID, "offline must be true or false"))?),
+        Some(v) => Some(v.as_bool().ok_or_else(|| bad(SOURCE, "offline must be true or false"))?),
     };
     if id.is_none() && template.is_none() && attribution.is_none() && max_zoom.is_none() && offline.is_none() {
         return Ok(None);
     }
-    let check = |r: std::result::Result<TileSource, lightcraft_map::MapError>| r.map_err(|e| bad(ID, e.to_string()));
-    if offline == Some(true) || (id == Some(OFFLINE_ID) && template.is_none()) {
-        return Ok(Some(TileSource::offline()));
-    }
-    // OpenStreetMap by name (optionally with a lower max zoom)
-    if matches!(id, Some(OSM_ID) | Some("openstreetmap")) && template.is_none() && attribution.is_none() {
-        return check(TileSource::custom(None, OSM_TILE_URL, None, max_zoom)).map(Some);
+    if offline == Some(true) {
+        return Ok(Some(TileSource::Offline));
     }
     if offline == Some(false) && id.is_none() && template.is_none() && cur.is_offline() {
-        return Ok(Some(TileSource::openstreetmap()));
+        return Ok(Some(TileSource::Osm));
     }
-    // a change to the current source, or a new one
-    let changed_template = template.is_some_and(|t| t != cur.url_template);
-    let base = if changed_template { None } else { Some(cur) };
-    let Some(template) = template.or(base.map(|b| b.url_template.as_str())).filter(|t| !t.is_empty()) else {
-        return Err(bad(ID, "give urlTemplate (https://…/{z}/{x}/{y}.png) for a tile server, or {offline: true}"));
+    let check = |r: std::result::Result<TileSource, crate::map::MapError>| r.map_err(|e| bad(SOURCE, e.to_string()));
+    // a built-in source by name
+    if template.is_none()
+        && attribution.is_none()
+        && let Some(built_in) = id.and_then(TileSource::built_in)
+    {
+        if max_zoom.is_some_and(|z| z != built_in.max_zoom()) {
+            return Err(bad(SOURCE, format!("{} has a fixed max zoom of {}", built_in.label(), built_in.max_zoom())));
+        }
+        return Ok(Some(built_in));
+    }
+    // a change to the current custom source, or a new one
+    let base = match cur {
+        TileSource::Custom { url_template, .. } if template.is_none_or(|t| t == url_template) => Some(cur),
+        _ => None,
     };
-    let attribution = attribution.or(base.map(|b| b.attribution.as_str()));
-    let max_zoom = max_zoom.or(base.map(|b| b.max_zoom));
-    let id = id.or(base.map(|b| b.id.as_str()));
+    let Some(template) = template.or(base.and_then(TileSource::url_template)) else {
+        let known = TileSource::BUILT_IN.iter().map(TileSource::id).collect::<Vec<_>>().join(", ");
+        return Err(bad(
+            SOURCE,
+            format!("give id (one of {known}), urlTemplate (https://…/{{z}}/{{x}}/{{y}}.png) for a tile server, or {{offline: true}}"),
+        ));
+    };
+    let attribution = attribution.or(base.map(TileSource::attribution));
+    let max_zoom = max_zoom.or(base.map(TileSource::max_zoom));
+    let id = id.or(base.map(TileSource::id));
     check(TileSource::custom(id, template, attribution, max_zoom)).map(Some)
 }
 
 fn tile_source(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(next) = requested(s.map.source(), p)? {
         let (old, was_default) = (s.map.source().clone(), s.map.source_is_default());
-        s.map.set_source(next);
+        s.map.choose(next).map_err(|e| bad(SOURCE, e))?;
         // a source that can't be saved isn't kept: an error means nothing changed
-        if let Err(e) = s.save_prefs() {
-            s.map.restore_source(old, was_default);
-            return Err(e);
-        }
+        s.save_prefs_or_undo(|s| s.map.restore(old, was_default))?;
     }
-    Ok(source_json(s.map.source()))
+    Ok(source_json(s))
+}
+
+fn providers(s: &mut Session, _: &Value) -> Result<Value> {
+    let current = s.map.effective_source();
+    let list: Vec<Value> = s
+        .map
+        .offered()
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id(),
+                "label": p.label(),
+                "maxZoom": p.max_zoom(),
+                "attribution": p.attribution(),
+                "offline": p.is_offline(),
+                "current": *p == current,
+            })
+        })
+        .collect();
+    Ok(json!(list))
 }
 
 fn cache_info(s: &mut Session, _: &Value) -> Result<Value> {
@@ -105,81 +238,8 @@ fn clear_cache(s: &mut Session, _: &Value) -> Result<Value> {
     Ok(json!({"bytes": gone.bytes, "tiles": gone.tiles, "dir": root.to_string_lossy()}))
 }
 
-/// A coordinate parameter: a finite number (JSON has no NaN, but a huge exponent must not pass).
-fn coord(id: &str, p: &Value, key: &str) -> Result<f64> {
-    match p.get(key) {
-        Some(v) => v.as_f64().filter(|v| v.is_finite()).ok_or_else(|| bad(id, format!("`{key}` must be a number (degrees)"))),
-        None => Err(bad(id, format!("missing `{key}` (degrees)"))),
-    }
-}
-
-/// `lon` folded into −180…180 (190 is −170: the same meridian), `None` when not finite.
-pub(crate) fn wrap_lon(lon: f64) -> Option<f64> {
-    if !lon.is_finite() {
-        return None;
-    }
-    if (-180.0..=180.0).contains(&lon) {
-        return Some(lon);
-    }
-    Some((lon + 180.0).rem_euclid(360.0) - 180.0)
-}
-
-/// The photos a geotag command acts on: those named (`ids` / `id`) that exist, else the
-/// selection. Naming only photos that don't exist is an error (nothing to do, and the caller
-/// should know).
-fn gps_targets(s: &Session, p: &Value, id: &str) -> Result<Vec<PhotoId>> {
-    let named = names_photos(p);
-    if named && !p.get("ids").is_none_or(|v| v.is_null() || v.is_array()) {
-        return Err(bad(id, "`ids` is a list of photo ids"));
-    }
-    let mut seen = std::collections::HashSet::new();
-    let t: Vec<PhotoId> = s.targets(p)?.into_iter().filter(|i| s.catalog.photo(*i).is_some() && seen.insert(*i)).collect();
-    if t.is_empty() {
-        return Err(bad(id, if named { "no such photo" } else { "no photos selected" }));
-    }
-    Ok(t)
-}
-
-/// Set (`Some`) or clear (`None`) the GPS position of `targets`, one undo step `label`.
-fn commit_gps(s: &mut Session, targets: &[PhotoId], gps: Option<(f64, f64)>, label: &str) -> Result<usize> {
-    let ops: Vec<Op> = targets
-        .iter()
-        .filter_map(|id| s.catalog.photo(*id))
-        .filter(|ph| ph.meta.gps != gps)
-        .map(|ph| {
-            let mut m = ph.meta.clone();
-            m.gps = gps;
-            Op::SetMeta { id: ph.id, meta: Box::new(m) }
-        })
-        .collect();
-    let n = ops.len();
-    if n > 0 {
-        s.commit(label, Op::Batch { ops })?;
-        s.gps_edited.extend(targets.iter().copied());
-    }
-    Ok(n)
-}
-
-fn set_gps(s: &mut Session, p: &Value) -> Result<Value> {
-    const C: &str = "photo.setGps";
-    let lat = coord(C, p, "lat")?;
-    let lon = coord(C, p, "lon")?;
-    if !(-90.0..=90.0).contains(&lat) {
-        return Err(bad(C, format!("lat {lat} is outside −90…90")));
-    }
-    let lon = wrap_lon(lon).ok_or_else(|| bad(C, "`lon` must be a number (degrees)"))?;
-    let targets = gps_targets(s, p, C)?;
-    let changed = commit_gps(s, &targets, Some((lat, lon)), "Set GPS Coordinates")?;
-    Ok(json!({"changed": changed, "lat": lat, "lon": lon}))
-}
-
-fn remove_gps(s: &mut Session, p: &Value) -> Result<Value> {
-    let targets = gps_targets(s, p, "photo.removeGps")?;
-    let changed = commit_gps(s, &targets, None, "Remove GPS Coordinates")?;
-    Ok(json!({"changed": changed}))
-}
-
 // ---------------------------------------------------------------- saved locations
+// (ported from PR #906, Jason Baldwin)
 
 /// An optional number parameter (finite), `None` when absent or null.
 fn opt_num(id: &str, p: &Value, key: &str) -> Result<Option<f64>> {
@@ -232,32 +292,48 @@ fn locations(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 /// Where a new location goes when made from photos: the middle of their positions, and a radius
-/// that holds them all (10 % to spare, at least 100 m, at most 1000 km).
-fn around_photos(s: &Session, ids: &[PhotoId]) -> Option<(f64, f64, f64)> {
+/// that holds them all (10 % to spare, at least 100 m, at most 1000 km). Photos too far apart for
+/// the largest radius are refused rather than left outside it.
+fn around_photos(c: &str, s: &Session, ids: &[lightcraft_catalog::PhotoId]) -> Result<(f64, f64, f64)> {
+    use lightcraft_catalog::rules::MAX_RADIUS_M;
     let pos: Vec<(f64, f64)> =
         ids.iter().filter_map(|id| s.catalog.photo(*id)).filter_map(|p| lightcraft_catalog::rules::valid_gps(p.meta.gps)).collect();
-    let b = lightcraft_map::Bounds::of(pos.iter().copied())?;
-    let c = b.center();
-    let lon = wrap_lon(c.lon)?;
-    let far = pos.iter().map(|(la, lo)| lightcraft_catalog::rules::distance_m(c.lat, lon, *la, *lo)).filter(|d| d.is_finite()).fold(0.0, f64::max);
-    let radius = (far * 1.1).clamp(100.0, lightcraft_catalog::rules::MAX_RADIUS_M);
-    Some((c.lat, lon, radius))
+    let b = crate::map::Bounds::of(pos.iter().copied()).ok_or_else(|| bad(c, "none of the selected photos has a GPS position"))?;
+    let mid = b.center();
+    let lon = crate::map::mercator::wrap_lon(mid.lon);
+    let far = pos.iter().map(|(la, lo)| lightcraft_catalog::rules::distance_m(mid.lat, lon, *la, *lo)).filter(|d| d.is_finite()).fold(0.0, f64::max);
+    if far > MAX_RADIUS_M {
+        return Err(bad(
+            c,
+            format!(
+                "the selected photos are up to {:.0} km from their middle, more than a saved location's largest radius ({:.0} km); select photos closer together",
+                far / 1000.0,
+                MAX_RADIUS_M / 1000.0
+            ),
+        ));
+    }
+    Ok((mid.lat, lon, (far * 1.1).clamp(100.0, MAX_RADIUS_M)))
 }
 
 fn location_add(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "map.location.add";
+    // (a locations.json unreadable at open is never written: refused before anything changes)
+    s.locations_writable().map_err(|e| bad(C, e.to_string()))?;
     let name = match p.get("name") {
         Some(Value::String(n)) => n.clone(),
         _ => return Err(bad(C, "`name` is the location's name (text)")),
     };
-    let private = opt_bool(C, p, "private")?.unwrap_or(false);
+    let private = opt_bool(C, p, "private")?.or(opt_bool(C, p, "isPrivate")?).unwrap_or(false);
     let (lat, lon, radius) = (opt_num(C, p, "lat")?, opt_num(C, p, "lon")?, opt_num(C, p, "radius")?);
     let from = opt_bool(C, p, "fromSelection")?.unwrap_or(false);
     let (lat, lon, radius) = match (lat, lon) {
         (Some(lat), Some(lon)) => (lat, lon, radius.unwrap_or(1000.0)),
         (None, None) if from => {
-            let ids = s.targets(p)?;
-            let (la, lo, r) = around_photos(s, &ids).ok_or_else(|| bad(C, "none of the selected photos has a GPS position"))?;
+            let ids = s.targets(p).map_err(|e| match e {
+                EngineError::BadParams { msg, .. } => bad(C, msg),
+                other => other,
+            })?;
+            let (la, lo, r) = around_photos(C, s, &ids)?;
             (la, lo, radius.unwrap_or(r))
         }
         _ => return Err(bad(C, "give `lat` and `lon` (degrees), or `fromSelection: true`")),
@@ -276,6 +352,8 @@ fn location_add(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn location_update(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "map.location.update";
+    // (a locations.json unreadable at open is never written: refused before anything changes)
+    s.locations_writable().map_err(|e| bad(C, e.to_string()))?;
     let id = location_id(C, s, p)?;
     let name = match p.get("name") {
         None | Some(Value::Null) => None,
@@ -301,9 +379,11 @@ fn location_update(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn location_remove(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "map.location.remove";
+    // (a locations.json unreadable at open is never written: refused before anything changes)
+    s.locations_writable().map_err(|e| bad(C, e.to_string()))?;
     let id = location_id(C, s, p)?;
     let gone = s.map.locations.remove(id).ok_or_else(|| bad(C, format!("no saved location {id}")))?;
-    let mut v = json!({"removed": gone.id, "name": gone.name});
+    let mut v = json!({"removed": gone.id, "name": gone.name, "deleted": true});
     if let Err(e) = s.save_locations() {
         v["notSaved"] = json!(e.to_string());
     }
@@ -315,7 +395,7 @@ fn location_photos(s: &mut Session, p: &Value) -> Result<Value> {
     let id = location_id(C, s, p)?;
     let in_view = opt_bool(C, p, "inView")?.unwrap_or(false);
     let circle = s.map.locations.get(id).map(SavedLocation::circle).ok_or_else(|| bad(C, format!("no saved location {id}")))?;
-    let ids = if in_view {
+    let ids: Vec<u64> = if in_view {
         // in the order of the view
         let (_, view) = s.visible_base_shared();
         view.iter()
@@ -334,38 +414,35 @@ fn location_photos(s: &mut Session, p: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        CommandSpec {
-            explicit_targets: true,
-            ..cmd!(
-                "photo.setGps",
-                "Set GPS Coordinates",
-                [],
-                None,
-                "{ids?, lat, lon} — set the GPS position of the photos (default: the selection) to lat (−90…90) / lon (degrees; wrapped into −180…180), one undo step; what dropping photos on the Map view or moving a pin does → {changed, lat, lon}",
-                has_selection,
-                set_gps
-            )
-        },
-        CommandSpec {
-            explicit_targets: true,
-            ..cmd!(
-                "photo.removeGps",
-                "Remove GPS Coordinates",
-                ["Photo"],
-                None,
-                "{ids?} — clear the GPS position of the photos (default: the selection), one undo step → {changed}",
-                has_selection,
-                remove_gps
-            )
-        },
+        cmd!(query "map.providers", "Map Providers", [], None, "{} → [{id, label, maxZoom, attribution, offline, current}] — the tile sources the map offers now (the Esri layers only once an ArcGIS API key is set with map.setEsriKey: see docs/map.md); set one with map.tileSource", always, providers),
         cmd!(
             "map.tileSource",
             "Map Tile Source",
             [],
             None,
-            "{} → the map's tile source; set with {offline: true} (no network, no tiles), {id: \"osm\"} (OpenStreetMap, the default), or {urlTemplate: \"https://…/{z}/{x}/{y}.png\", attribution: text (required except for OpenStreetMap's template), maxZoom?: 0–24, id?: cache-folder name [a-z0-9._-]}; fields alone change the current source. Saved with the library preferences → {id, urlTemplate, attribution, maxZoom, userAgent, offline}",
+            "{} → the map's tile source; set with {id: \"osm\" | \"opentopomap\" | \"esri-streets\" | \"esri-topo\" | \"offline\"}, {offline: true|false}, or {urlTemplate: \"https://…/{z}/{x}/{y}.png\", attribution: text, maxZoom?: 0–24, id?: cache-folder name [a-z0-9._-]}; fields alone change the current custom source. The Esri layers need an ArcGIS API key (map.setEsriKey) and are refused without one. Saved with the library preferences → {id, label, urlTemplate, attribution, maxZoom, userAgent, offline, custom, saved, notice, esriKeySet}",
             always,
             tile_source
+        ),
+        // a query spec on purpose: not journaled, so the key never reaches the journal
+        cmd!(
+            query "map.setEsriKey",
+            "Set ArcGIS API Key",
+            [],
+            None,
+            "{key: text | \"\" | null} → {esriKeySet, notice} — the ArcGIS Location Platform API key for the Esri map layers (free at https://location.arcgis.com); \"\" or null clears it. Shape-checked only (no network call); kept in the config folder's map-keys.json; never reported back",
+            always,
+            set_esri_key
+        ),
+        cmd!(query "map.cacheInfo", "Map Cache Info", [], None, "{} → the map tile cache: {bytes, tiles, capBytes, dir (null = no disk cache)}", always, cache_info),
+        cmd!(
+            "map.clearCache",
+            "Clear Map Cache",
+            [],
+            None,
+            "{} — delete every cached map tile (all tile sources); tiles in view are fetched again → {bytes, tiles (deleted), dir}",
+            always,
+            clear_cache
         ),
         cmd!(
             "map.trackLog",
@@ -377,12 +454,22 @@ pub fn specs() -> Vec<CommandSpec> {
             crate::tracklog::track_log
         ),
         cmd!(query "map.locations", "Saved Locations", [], None, "{} → the library's saved locations: {locations: [{id, name, lat, lon, radius (metres), private, photos (in the library inside it), inView (of the photos in view)}], count, countMs}", always, locations),
+        cmd!(query "map.savedLocations.list", "List Saved Locations", [], None, "{} → the older name of map.locations (same answer)", always, locations),
         cmd!(
             "map.location.add",
             "New Saved Location",
             [],
             None,
             "{name, lat, lon, radius?: metres 1–1000000 (default 1000), private?: bool} or {name, fromSelection: true, ids?, radius?, private?} (centred on the selected (or named) photos' positions, a radius that holds them) — save a location (saved at once in locations.json; not an undo step) → the location with its counts",
+            always,
+            location_add
+        ),
+        cmd!(
+            "map.savedLocations.create",
+            "Create Saved Location",
+            [],
+            None,
+            "the older name of map.location.add (same parameters; isPrivate is taken for private)",
             always,
             location_add
         ),
@@ -400,244 +487,99 @@ pub fn specs() -> Vec<CommandSpec> {
             "Delete Saved Location",
             [],
             None,
-            "{id} — delete a saved location (not an undo step; the photos keep their positions) → {removed, name}",
+            "{id} — delete a saved location (not an undo step; the photos keep their positions) → {removed, name, deleted}",
             always,
             location_remove
         ),
+        cmd!("map.savedLocations.delete", "Remove Saved Location", [], None, "{id} — the older name of map.location.remove", always, location_remove),
         cmd!(query "map.location.photos", "Photos in Saved Location", [], None, "{id, inView?: bool} → {id, ids, count}: the library's photos inside the location (inView: only the photos in view, in their order)", always, location_photos),
-        cmd!(query "map.cacheInfo", "Map Cache Info", [], None, "{} → the map tile cache: {bytes, tiles, capBytes, dir (null = no disk cache)}", always, cache_info),
-        cmd!(
-            "map.clearCache",
-            "Clear Map Cache",
-            [],
-            None,
-            "{} — delete every cached map tile (all tile sources); tiles in view are fetched again → {bytes, tiles (deleted), dir}",
-            always,
-            clear_cache
-        ),
-    ]
-}
+        cmd!(query "map.filterPhotos", "Filter Photos for Map", [], None, "{bounds?: {minLat, maxLat, minLon, maxLon}, mode?: \"visible\"|\"tagged\"|\"untagged\"|\"none\"} → {photos: [{id, lat, lon, selected}]} — filters photos for map view; `bounds` is the area of mode \"visible\" (the other modes don't use it); minLon greater than maxLon is an area across the 180° meridian, as the Map view's Visible On Map filter reads it; a position out of range counts as untagged", always, |s, p| {
+            const C: &str = "map.filterPhotos";
+            let mode = match p.get("mode") {
+                None | Some(Value::Null) => LocationFilter::None,
+                Some(m) => m.as_str().and_then(LocationFilter::parse).ok_or_else(|| bad(C, format!("`mode` is \"visible\", \"tagged\", \"untagged\" or \"none\", not {m}")))?,
+            };
+            // the Map view's own area type, so this matches its Visible On Map filter (a view across 180° included)
+            let bounds = match p.get("bounds") {
+                None | Some(Value::Null) => None,
+                Some(b) => {
+                    let edge = |k: &str| b.get(k).cloned().unwrap_or(Value::Null);
+                    let area = json!({"south": edge("minLat"), "west": edge("minLon"), "north": edge("maxLat"), "east": edge("maxLon")});
+                    Some(GpsArea::parse(&area).map_err(|_| {
+                        bad(C, format!("`bounds` needs minLat ≤ maxLat (−90…90) and minLon, maxLon (−180…180) in degrees, not {b}"))
+                    })?)
+                }
+            };
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+            let visible_ids = s.visible().to_vec();
+            let mut out = Vec::new();
+            for id in visible_ids {
+                let Some(ph) = s.catalog.photo(id) else { continue };
+                let is_selected = s.selection.contains(id);
 
-    fn tmp(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("lightcraft-engine-map-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
-
-    #[test]
-    fn tile_source_get_and_set() {
-        let mut s = Session::new();
-        // fork: Offline until a server is chosen
-        assert_eq!(s.execute("map.tileSource", &json!({})).unwrap()["offline"], true);
-        s.execute("map.tileSource", &json!({"id": "osm"})).unwrap();
-        let r = s.execute("map.tileSource", &json!({})).unwrap();
-        assert_eq!(r["id"], "osm");
-        assert_eq!(r["urlTemplate"], "https://tile.openstreetmap.org/{z}/{x}/{y}.png");
-        assert_eq!(r["attribution"], "© OpenStreetMap contributors");
-        assert_eq!(r["maxZoom"], 19);
-        assert!(r["userAgent"].as_str().unwrap().starts_with("LightCraft/"));
-        assert_eq!(r["offline"], false);
-
-        let r = s.execute("map.tileSource", &json!({"offline": true})).unwrap();
-        assert_eq!((r["id"].as_str(), r["offline"].as_bool()), (Some("offline"), Some(true)));
-        assert!(s.map.source().is_offline());
-        // a field alone needs a server when offline
-        assert!(s.execute("map.tileSource", &json!({"maxZoom": 10})).is_err());
-        let r = s.execute("map.tileSource", &json!({"offline": false})).unwrap();
-        assert_eq!(r["id"], "osm");
-
-        let r = s
-            .execute(
-                "map.tileSource",
-                &json!({"urlTemplate": "https://tiles.example.org/{z}/{x}/{y}.png", "attribution": "© Example", "maxZoom": 17}),
+                // a position that isn't one (latitude 95, say) is untagged, as the Map view and Has GPS read it
+                match (mode, lightcraft_catalog::rules::valid_gps(ph.meta.gps)) {
+                    (LocationFilter::Untagged, None) => {
+                        out.push(json!({ "id": id.0, "selected": is_selected }));
+                    }
+                    (LocationFilter::Tagged, Some((lat, lon))) => {
+                        out.push(json!({ "id": id.0, "lat": lat, "lon": lon, "selected": is_selected }));
+                    }
+                    (LocationFilter::VisibleOnMap, Some((lat, lon))) => {
+                        if let Some(bounds) = bounds {
+                            if bounds.contains(lat, lon) {
+                                out.push(json!({ "id": id.0, "lat": lat, "lon": lon, "selected": is_selected }));
+                            }
+                        } else {
+                            out.push(json!({ "id": id.0, "lat": lat, "lon": lon, "selected": is_selected }));
+                        }
+                    }
+                    (LocationFilter::None, Some((lat, lon))) => {
+                        out.push(json!({ "id": id.0, "lat": lat, "lon": lon, "selected": is_selected }));
+                    }
+                    (LocationFilter::None, None) => {
+                        out.push(json!({ "id": id.0, "selected": is_selected }));
+                    }
+                    _ => {}
+                }
+            }
+            Ok(json!({ "photos": out }))
+        }),
+        CommandSpec {
+            explicit_targets: true,
+            ..cmd!(
+                "photo.setGps",
+                "Set GPS Coordinates",
+                [],
+                None,
+                "{ids?: [PhotoId], lat: −90…90, lon: degrees (wrapped into −180…180)} → {updated, lat, lon} — sets the GPS position of the photos (default: the selection), one undo step \"Set GPS Coordinates\"; what dropping photos on the Map view does. Unknown ids are refused",
+                has_selection,
+                set_gps
             )
-            .unwrap();
-        assert!(r["id"].as_str().unwrap().starts_with("custom-"));
-        assert_eq!(r["maxZoom"], 17);
-        // change one field of the current source
-        let r = s.execute("map.tileSource", &json!({"maxZoom": 15})).unwrap();
-        assert_eq!((r["maxZoom"].as_u64(), r["attribution"].as_str()), (Some(15), Some("© Example")));
-        // bad settings are refused and change nothing
-        for bad in [
-            json!({"urlTemplate": "http://tiles.example.org/{z}/{x}/{y}.png", "attribution": "x"}),
-            json!({"urlTemplate": "https://tiles.example.org/{z}/{x}.png", "attribution": "x"}),
-            json!({"urlTemplate": "https://other.example.org/{z}/{x}/{y}.png"}),
-            json!({"maxZoom": 99}),
-            json!({"maxZoom": -1}),
-            json!({"urlTemplate": 5}),
-            json!({"offline": "yes"}),
-            json!({"id": "../../etc"}),
-        ] {
-            assert!(matches!(s.execute("map.tileSource", &bad), Err(EngineError::BadParams { .. })), "{bad}");
-        }
-        assert_eq!(s.map.source().max_zoom, 15);
-        let r = s.execute("map.tileSource", &json!({"id": "osm"})).unwrap();
-        assert_eq!(r["urlTemplate"], OSM_TILE_URL);
-    }
-
-    #[test]
-    fn changing_the_source_restarts_the_service() {
-        let mut s = Session::new();
-        assert!(s.map.service().is_none(), "nothing starts until a map asks");
-        s.execute("map.tileSource", &json!({"id": "osm"})).unwrap();
-        assert_eq!(s.map_tiles().source().id, "osm");
-        s.execute("map.tileSource", &json!({"offline": true})).unwrap();
-        assert!(s.map.service().is_none());
-        assert!(s.map_tiles().source().is_offline());
-    }
-
-    #[test]
-    fn cache_info_and_clear() {
-        let mut s = Session::new();
-        let r = s.execute("map.cacheInfo", &json!({})).unwrap();
-        assert_eq!((r["bytes"].as_u64(), r["tiles"].as_u64(), r["dir"].is_null()), (Some(0), Some(0), true));
-        assert_eq!(s.execute("map.clearCache", &json!({})).unwrap()["tiles"], 0);
-        let root = tmp("cache");
-        s.map.cache_root = Some(root.clone());
-        let c = lightcraft_map::TileCache::new(&root, "osm", 1 << 30).unwrap();
-        for x in 0..3 {
-            c.write(lightcraft_map::TileKey::new(4, x, 1).unwrap(), &Default::default(), b"tile bytes").unwrap();
-        }
-        let r = s.execute("map.cacheInfo", &json!({})).unwrap();
-        assert_eq!(r["tiles"], 3);
-        assert!(r["bytes"].as_u64().unwrap() > 30);
-        assert_eq!(r["dir"], root.to_string_lossy().as_ref());
-        let r = s.execute("map.clearCache", &json!({})).unwrap();
-        assert_eq!(r["tiles"], 3);
-        assert_eq!(s.execute("map.cacheInfo", &json!({})).unwrap()["tiles"], 0);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    fn gps(s: &Session, id: PhotoId) -> Option<(f64, f64)> {
-        s.catalog.photo(id).and_then(|p| p.meta.gps)
-    }
-
-    #[test]
-    fn set_gps_sets_every_photo_in_one_undo_step() {
-        let mut s = Session::with_demo();
-        let ids: Vec<PhotoId> = s.catalog.photos().take(3).map(|p| p.id).collect();
-        s.execute("photo.setMeta", &json!({"ids": [ids[0].0], "gps": [10.0, 20.0]})).unwrap();
-        let r = s.execute("photo.setGps", &json!({"ids": ids.iter().map(|i| i.0).collect::<Vec<_>>(), "lat": 48.85, "lon": 2.29})).unwrap();
-        assert_eq!(r["changed"], 3, "{r}");
-        for id in &ids {
-            assert_eq!(gps(&s, *id), Some((48.85, 2.29)));
-        }
-        assert_eq!(s.undo.last().map(|u| u.label.as_str()), Some("Set GPS Coordinates"));
-        s.execute("edit.undo", &json!({})).unwrap();
-        assert_eq!(gps(&s, ids[0]), Some((10.0, 20.0)), "the old position comes back");
-        assert_eq!((gps(&s, ids[1]), gps(&s, ids[2])), (None, None), "one step undoes them all");
-        // the same position again changes nothing (no empty undo step)
-        s.execute("edit.redo", &json!({})).unwrap();
-        let steps = s.undo.len();
-        assert_eq!(s.execute("photo.setGps", &json!({"ids": [ids[1].0], "lat": 48.85, "lon": 2.29})).unwrap()["changed"], 0);
-        assert_eq!(s.undo.len(), steps);
-        // longitude wraps around the world
-        let r = s.execute("photo.setGps", &json!({"ids": [ids[1].0], "lat": -33.9, "lon": 190.0})).unwrap();
-        assert_eq!(r["lon"].as_f64(), Some(-170.0));
-        assert_eq!(gps(&s, ids[1]), Some((-33.9, -170.0)));
-    }
-
-    #[test]
-    fn set_gps_refuses_hostile_values_and_changes_nothing() {
-        let mut s = Session::with_demo();
-        let id = s.catalog.photos().next().unwrap().id;
-        s.execute("library.select", &json!({"ids": [id.0]})).unwrap();
-        let steps = s.undo.len();
-        for bad in [
-            json!({"lat": 91.0, "lon": 0.0}),
-            json!({"lat": -90.5, "lon": 0.0}),
-            json!({"lat": "north", "lon": 0.0}),
-            json!({"lat": null, "lon": 0.0}),
-            json!({"lon": 0.0}),
-            json!({"lat": 0.0}),
-            json!({"lat": 0.0, "lon": [1]}),
-            json!({"lat": 0.0, "lon": 0.0, "ids": [999_999_999]}),
-            json!({"lat": 0.0, "lon": 0.0, "ids": "1"}),
-            json!({"lat": 0.0, "lon": 0.0, "ids": [-1, "x"]}),
-        ] {
-            assert!(matches!(s.execute("photo.setGps", &bad), Err(EngineError::BadParams { .. })), "{bad}");
-        }
-        // a number too large for f64 isn't a coordinate either
-        let huge: Value = serde_json::from_str(r#"{"lat": 0, "lon": 1e400}"#).unwrap_or(json!({"lat": 0, "lon": f64::MAX}));
-        let _ = s.execute("photo.setGps", &huge);
-        assert!(s.undo.len() <= steps + 1);
-        assert!(gps(&s, id).is_none_or(|(la, lo)| la.is_finite() && lo.is_finite() && lo.abs() <= 180.0));
-        assert_eq!(wrap_lon(f64::NAN), None);
-        assert_eq!(wrap_lon(f64::INFINITY), None);
-        assert_eq!(wrap_lon(540.0), Some(-180.0));
-        assert_eq!(wrap_lon(-190.0), Some(170.0));
-        assert_eq!(wrap_lon(180.0), Some(180.0));
-    }
-
-    #[test]
-    fn remove_gps_clears_the_selection_in_one_undo_step() {
-        let mut s = Session::with_demo();
-        let ids: Vec<u64> = s.catalog.photos().take(2).map(|p| p.id.0).collect();
-        s.execute("photo.setGps", &json!({"ids": ids, "lat": 51.5, "lon": -0.12})).unwrap();
-        s.execute("library.select", &json!({"ids": ids})).unwrap();
-        let r = s.execute("photo.removeGps", &json!({})).unwrap();
-        assert_eq!(r["changed"], 2);
-        assert!(ids.iter().all(|i| gps(&s, PhotoId(*i)).is_none()));
-        assert_eq!(s.undo.last().map(|u| u.label.as_str()), Some("Remove GPS Coordinates"));
-        s.execute("edit.undo", &json!({})).unwrap();
-        assert!(ids.iter().all(|i| gps(&s, PhotoId(*i)) == Some((51.5, -0.12))));
-        assert!(s.execute("photo.removeGps", &json!({"ids": [123_456_789]})).is_err());
-        // it is in the Photo menu
-        let spec = crate::cmd::find_command("photo.removeGps").unwrap();
-        assert_eq!(spec.menu, &["Photo"]);
-    }
-
-    /// A library whose settings can't be written (a full disk, a read-only folder).
-    #[derive(Default)]
-    struct Unwritable(lightcraft_catalog::MemStore);
-
-    impl lightcraft_catalog::Store for Unwritable {
-        fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
-            self.0.read(name)
-        }
-        fn write_atomic(&mut self, _: &str, _: &[u8]) -> std::io::Result<()> {
-            Err(std::io::Error::other("disk full"))
-        }
-        fn append(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
-            self.0.append(name, data)
-        }
-        fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
-            self.0.truncate(name, len)
-        }
-        fn describe(&self) -> String {
-            "unwritable".into()
-        }
-    }
-
-    #[test]
-    fn a_tile_source_that_cant_be_saved_is_not_kept() {
-        let mut s = Session::new();
-        let stores = crate::library::LibraryStores {
-            dir: "unwritable".into(),
-            catalog: Box::new(lightcraft_catalog::MemStore::new()),
-            files: Box::new(Unwritable::default()),
-            on_disk: false,
-        };
-        s.open_library_in(stores, true).unwrap();
-        s.map.set_source(TileSource::openstreetmap());
-        assert!(s.execute("map.tileSource", &json!({"offline": true})).is_err());
-        assert_eq!(s.map.source().id, "osm", "an error means nothing changed");
-    }
-
-    #[test]
-    fn a_damaged_saved_tile_source_keeps_the_other_preferences() {
-        let lib = tmp("damaged-source");
-        std::fs::create_dir_all(&lib).unwrap();
-        std::fs::write(lib.join("prefs.json"), br#"{"cacheMb": 777, "mapSource": {"urlTemplate": 5, "maxZoom": "high"}}"#).unwrap();
-        let mut s = Session::new().with_fs();
-        s.open_library(&lib, false).unwrap();
-        assert_eq!(s.cache_mb, 777, "the rest of prefs.json is read");
-        assert_eq!(s.map.source().id, "offline", "the damaged source falls back to Offline (fork)");
-        drop(s);
-        let _ = std::fs::remove_dir_all(&lib);
-    }
+        },
+        CommandSpec {
+            explicit_targets: true,
+            ..cmd!(
+                "photo.removeGps",
+                "Remove GPS Coordinates",
+                ["Photo"],
+                None,
+                "{ids?: [PhotoId]} → {changed, cleared} — clears the GPS position of the photos (default: the selection), one undo step \"Remove GPS Coordinates\"; Photo → Remove GPS Coordinates and a map pin's right-click menu. Unknown ids are refused. Positions LightCraft set or cleared are removed from the photos' XMP sidecars too",
+                has_selection,
+                remove_gps
+            )
+        },
+        CommandSpec {
+            explicit_targets: true,
+            ..cmd!(
+                "photo.clearGps",
+                "Clear Photo GPS Coordinates",
+                [],
+                None,
+                "{ids?: [PhotoId]} → {changed, cleared} — the older name of photo.removeGps (same command)",
+                has_selection,
+                remove_gps
+            )
+        },
+    ]
 }

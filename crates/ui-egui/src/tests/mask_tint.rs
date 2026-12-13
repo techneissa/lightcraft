@@ -191,7 +191,7 @@ fn the_tint_is_the_selected_masks_alpha() {
 struct NoScreen;
 
 impl crate::render::ScreenTextures for NoScreen {
-    fn show(&mut self, _: &lightcraft_engine::media::ScreenFrame, _: Option<egui::TextureId>) -> Option<egui::TextureId> {
+    fn show(&mut self, _: &lightcraft_engine::media::ScreenFrame, _: Option<egui::TextureId>, _: egui::TextureOptions) -> Option<egui::TextureId> {
         None
     }
     fn free(&mut self, _: egui::TextureId) {}

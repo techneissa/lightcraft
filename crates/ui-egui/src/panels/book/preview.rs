@@ -269,7 +269,8 @@ pub(crate) fn handle_key(app: &mut LightcraftApp, ctx: &Context) -> bool {
     if !active(app) || app.ui.dialog.is_some() || app.ui.book.prompt.is_some() {
         return false;
     }
-    let (esc, toggle) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.modifiers.command && i.key_pressed(egui::Key::Enter)));
+    let esc = crate::widgets::escape_pressed(ctx);
+    let toggle = ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
     if esc || toggle {
         close(app);
         return true;

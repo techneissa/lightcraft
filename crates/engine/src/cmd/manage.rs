@@ -73,13 +73,15 @@ fn set_names_ops(s: &crate::Session, names: &[String; 5]) -> Vec<Op> {
 fn auto_tag_tracklog(s: &mut crate::Session, p: &Value) -> Result<Value> {
     use lightcraft_meta::{DateTime, Match, parse_gpx};
     const C: &str = "photo.autoTagTracklog";
+    // the bound this command always had; the Map view's track log (which keeps the parsed file) has less
+    const MAX_GPX_BYTES: u64 = 256 << 20;
     let from_map = bool_or(p, "loaded", false);
     // the Map view's track log (its active track and offset), or a file / text given here
     let (log, map_offset) = if from_map {
         let t = s.map.track.as_ref().ok_or_else(|| bad(C, "no track log is loaded in the Map view (map.trackLog {path})"))?;
         (t.active_log.clone(), t.offset_minutes)
     } else {
-        let (text, _) = crate::tracklog::read_gpx(C, p)?.ok_or_else(|| bad(C, "missing `path` (a .gpx file) or `gpx` (its text)"))?;
+        let (text, _) = crate::tracklog::read_gpx(C, p, MAX_GPX_BYTES)?.ok_or_else(|| bad(C, "missing `path` (a .gpx file) or `gpx` (its text)"))?;
         (std::sync::Arc::new(parse_gpx(&text).map_err(|e| bad(C, e.to_string()))?), None)
     };
     let (start, end) = log.span().ok_or_else(|| bad(C, "the track log has no timed track points"))?;
@@ -126,7 +128,18 @@ fn auto_tag_tracklog(s: &mut crate::Session, p: &Value) -> Result<Value> {
     }
     let tagged = photos.len();
     if !bool_or(p, "dryRun", false) && !ops.is_empty() {
+        // the positions are LightCraft's (as photo.setGps's): marked once the commit landed (a
+        // refused one marks nothing), before the sidecars are written after the command, so they
+        // and an undo follow them
+        let ids: Vec<_> = ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::SetMeta { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
         s.commit("Auto-Tag from Tracklog", Op::Batch { ops })?;
+        s.own_gps(ids);
     }
     let iso = |t: f64| format!("{}Z", lightcraft_catalog::dates::civil(t.floor() as i64));
     Ok(json!({
@@ -144,10 +157,10 @@ fn auto_tag_tracklog(s: &mut crate::Session, p: &Value) -> Result<Value> {
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
-        cmd!(query "photo.renameTokens", "Rename Template Tags", [], None, "{} → {tokens: [{tag, aliases, meaning, example}], dateDirectives: [{directive, meaning}], notes: [..], sample} — the file-name template tags shared by photo.rename, library.import (rename) and app.export (naming); examples are for a sample photo", always, |_, _| {
+        cmd!(read "photo.renameTokens", "Rename Template Tags", [], None, "{} → {tokens: [{tag, aliases, meaning, example}], dateDirectives: [{directive, meaning}], notes: [..], sample} — the file-name template tags shared by photo.rename, library.import (rename) and app.export (naming); examples are for a sample photo", always, |_, _| {
             Ok(crate::rename::token_help_json())
         }),
-        cmd!(query "photo.renamePreview", "Rename Preview", [], None, "{template: e.g. `{date}_{name}`, `Trip-{seq:3}` (tokens: {name} {num} {seq} {seq:N} {date} {date:%Y%m%d} {folder} {camera} {lens} {iso} {rating} {title} {creator} {ext}; photo.renameTokens explains each), start?: first sequence number (1), ids?} — renames the files on disk (sidecars too, never overwriting: collisions get -1, -2…); undoable", has_selection, |s, p| {
+        cmd!(read "photo.renamePreview", "Rename Preview", [], None, "{template: e.g. `{date}_{name}`, `Trip-{seq:3}` (tokens: {name} {num} {seq} {seq:N} {date} {date:%Y%m%d} {folder} {camera} {lens} {iso} {rating} {title} {creator} {ext}; photo.renameTokens explains each), start?: first sequence number (1), ids?} → the planned renames photo.rename would make (collisions get -1, -2…); changes nothing on disk", has_selection, |s, p| {
             let (ids, template, start) = rename_args(s, p, "photo.renamePreview")?;
             Ok(serde_json::to_value(s.plan_rename(&ids, &template, start)).unwrap_or_default())
         }),
@@ -244,7 +257,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 let n = ops.len();
                 if n > 0 {
+                    let changed: Vec<_> = ops.iter().filter_map(|op| if let Op::SetCaptured { id, .. } = op { Some(*id) } else { None }).collect();
                     s.commit("Edit Capture Time", Op::Batch { ops })?;
+                    // once it landed: the sidecars, written after the command, and an undo follow
+                    // LightCraft's capture time (Session::captured_edited)
+                    s.own_captured(changed);
                 }
                 Ok(json!({"changed": n, "captured": out, "unreadable": unreadable}))
             }
@@ -258,7 +275,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_selection,
             auto_tag_tracklog
         ),
-        cmd!(query "label.names", "Color Label Names", [], None, "{} → [{label, name, custom}]", always, |s, _| {
+        cmd!(read "label.names", "Color Label Names", [], None, "{} → [{label, name, custom}]", always, |s, _| {
             Ok(json!(ColorLabel::ALL
                 .iter()
                 .map(|l| json!({"label": format!("{l:?}").to_lowercase(), "name": s.catalog.label_name(*l), "custom": s.catalog.custom_label_name(*l)}))
@@ -289,7 +306,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"changed": n}))
             }
         ),
-        cmd!(query "label.sets", "Color Label Sets", [], None, "{} → {sets: [{name, names: [red, yellow, green, blue, purple], builtin}], current: name|null}", always, |s, _| Ok(label_sets_json(s))),
+        cmd!(read "label.sets", "Color Label Sets", [], None, "{} → {sets: [{name, names: [red, yellow, green, blue, purple], builtin}], current: name|null}", always, |s, _| Ok(label_sets_json(s))),
         cmd!("label.applySet", "Apply Color Label Set", [], None, "{name} — use a set's label names (undoable)", always, |s, p| {
             let name = str_param(p, "name").ok_or_else(|| bad("label.applySet", "missing `name`"))?;
             let set = all_label_sets(s)

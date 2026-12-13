@@ -20,12 +20,18 @@ When both sides built the same feature (techneissa, 2026-12-01):
   processes V13/V14 (`finish::upstream_slider_easing`); test `the_fork_sliders_stay_stronger_than_upstreams_v13`.
 - Process and catalog format numbers: the fork's are renumbered above official's at each merge
   (`fork_format::renumber_processes`, `fork/catalog-format.md`).
+- Process 18 (official update of 2026-12-12): its hue-preserving curves and broader parametric curve are taken; its
+  Whites is not. Whites, Contrast and Blacks stay the fork's, in the tone map, on every process.
+- Processes 15 and 16 are the same on both sides (brush Flow, a stroke's one soft edge); only the fork also feathers
+  Auto Mask strokes under 16.
+- Noise Reduction Contrast: the fork's (`nr_keep`); official's copy of the same slider is removed.
 - Sharpening: the fork's. Official's overshoot limit (#757) is not taken.
 
 **Masking**
 - Mask overlay: one on/off switch for all masks (O or the eye), on for a new or picked mask, off while a mask slider
   moves; hovering a part row or pin still shows it (official). Not taken: official's per-mask O hiding, "a mask without
   settings shows by itself", and the 0.12 s stroke-to-photo live path.
+- Number of masks: no limit. Official's cap (by image size) is not taken (2026-12-12).
 - Painting a mask: the fork's live brush preview.
 - Create New Mask: no Person / Background / Custom buttons; tiles in the order Subject, Background, People, Object,
   Sky, Describe, Brush, Linear, Radial, Luminance, Color; grey tile backgrounds, edge to edge, tight gaps; the
@@ -46,6 +52,9 @@ When both sides built the same feature (techneissa, 2026-12-01):
 - Background tasks: the fork's progress ring, not official's activity stack (`fork/activity-ring-only.md`).
 - Export: official's format dropdown plus the fork's separate animated-GIF button (`button:exportAnimatedGif`).
 - Point Color: official's place in Color Mixer (the fork's flyout is gone).
+- Filter bar ▸ Type: the fork's searchable list, as the other filters (official's is a plain menu) (2026-12-13).
+- A question or window the fork opens over Settings (a model download, LightCraft Updates) is a framework dialog
+  (`dialogs::question`): an egui window lies behind the framework's dialogs and takes no clicks.
 - No help line under a control whose label says what it does (Keep Color and Recolor lost theirs, 2026-12-02).
 
 **Library and culling**
@@ -55,5 +64,6 @@ When both sides built the same feature (techneissa, 2026-12-01):
   also stands in for photos without a camera profile.
 
 **Menus** (after the 2026-12-01 merge, to keep View and Photo within 40 rows)
+- The Map view: official's, starting Offline (`fork/map-view.md`).
 - View ▸ Clipping holds the clipping items, View ▸ Map the Map view; Command Palette is in Edit, Book Preview in File;
   Update AI Masks, Remove Reflections and Learn My Edits are in Photo ▸ AI Tools.

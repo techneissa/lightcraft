@@ -193,7 +193,7 @@ impl LayersPlan {
                 cancelled |= !go;
                 go
             };
-            run_batch(self.items, &self.opts, &to, &mut w, &|f| Path::new(f).exists(), true, &mut p)
+            run_batch(self.items, &self.opts, &to, &mut w, crate::export::Disk::native(), true, &mut p)
         };
         let outcome = result.and_then(|files| {
             let paths: Vec<String> = files.iter().filter_map(|f| f["path"].as_str().map(str::to_string)).collect();

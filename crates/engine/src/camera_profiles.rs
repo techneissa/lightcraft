@@ -34,6 +34,9 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("ILCE-7M4", include_str!("../../../assets/camera-profiles/ILCE-7M4.json")),
     ("ILCE-7RM5", include_str!("../../../assets/camera-profiles/ILCE-7RM5.json")),
     ("NIKON D5300", include_str!("../../../assets/camera-profiles/NIKON_D5300.json")),
+    ("NIKON D750", include_str!("../../../assets/camera-profiles/NIKON_D750.json")),
+    ("NIKON D780", include_str!("../../../assets/camera-profiles/NIKON_D780.json")),
+    ("NIKON D90", include_str!("../../../assets/camera-profiles/NIKON_D90.json")),
     ("NIKON Z 6_2", include_str!("../../../assets/camera-profiles/NIKON_Z_6_2.json")),
     ("NIKON Z 8", include_str!("../../../assets/camera-profiles/NIKON_Z_8.json")),
     ("X-H2S", include_str!("../../../assets/camera-profiles/X-H2S.json")),
@@ -83,9 +86,12 @@ impl CameraProfile {
         Mat3(self.matrix)
     }
 
-    /// Whether the data is usable (bounded matrix, table shape matching its data).
+    /// Whether the data is usable (bounded matrix that a fit would keep, table shape matching its
+    /// data). A profile saved before the fit refused implausible matrices (#3973) may hold one.
     fn valid(&self) -> bool {
-        let matrix = self.matrix.iter().flatten().all(|v| v.is_finite() && v.abs() < 8.0) && Mat3(self.matrix).inverse().is_some();
+        let matrix = self.matrix.iter().flatten().all(|v| v.is_finite() && v.abs() < 8.0)
+            && Mat3(self.matrix).inverse().is_some()
+            && crate::camera_preview::plausible_matrix(&Mat3(self.matrix));
         let table = self.hue_sat.as_ref().is_none_or(|t| {
             let dims = (1..=4096).contains(&t.hue_divisions) && (2..=4096).contains(&t.sat_divisions) && (1..=4096).contains(&t.val_divisions);
             let len = t.hue_divisions.checked_mul(t.sat_divisions).and_then(|n| n.checked_mul(t.val_divisions));
@@ -549,7 +555,7 @@ fn thinned<T>(items: Vec<T>) -> impl Iterator<Item = T> {
 impl Pool {
     /// Add one raw file's colour pairs and tone samples. A photo too dark or colourless for colour pairs still gives
     /// its tone samples (the shadows the pooled curve needs) without counting toward the profile's photos. `Ok(None)`
-    /// when the file can't contribute (not an ARW, NEF or RAF without colour matrices, no usable or a black-and-white
+    /// when the file can't contribute (not a supported RAW without colour matrices, no usable or a black-and-white
     /// camera JPEG).
     pub fn add(&mut self, bytes: &[u8]) -> Result<Option<Added>, String> {
         let mut raw = lightcraft_raw::decode(bytes).map_err(|e| e.to_string())?;

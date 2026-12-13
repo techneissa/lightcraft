@@ -169,7 +169,8 @@ fn a_letter_typed_over_an_open_menu_runs_no_shortcut() {
     let mut h = edit_view();
     assert_eq!(h.app.ui.view, ViewMode::Detail);
     open(&mut h, "dropdown:zoom");
-    assert!(crate::widgets::dropdown_search::list_open(&h.view.ctx), "the open Zoom menu owns the keyboard");
+    // (the Zoom menu is the official framework's)
+    assert!(crate::dialogs::popup_open(&h.view.ctx), "the open Zoom menu owns the keyboard");
     press(&mut h, "g");
     assert_eq!(h.app.ui.view, ViewMode::Detail, "G (Grid) did not run over the open Zoom menu");
     press(&mut h, "escape");
@@ -177,7 +178,7 @@ fn a_letter_typed_over_an_open_menu_runs_no_shortcut() {
     h.step();
     h.step();
     h.step();
-    assert!(!crate::widgets::dropdown_search::list_open(&h.view.ctx));
+    assert!(!crate::dialogs::popup_open(&h.view.ctx));
     press(&mut h, "g");
     assert_ne!(h.app.ui.view, ViewMode::Detail, "G works once the menu is closed");
 }

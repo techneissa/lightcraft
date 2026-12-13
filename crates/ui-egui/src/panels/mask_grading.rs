@@ -171,6 +171,7 @@ fn mask_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, g: &ColorGrading, i: u
             rad,
             readout,
             hidden: !enabled,
+            input: enabled,
         },
     );
     if !enabled {

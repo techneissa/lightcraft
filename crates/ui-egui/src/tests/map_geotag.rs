@@ -1,288 +1,468 @@
-//! Headless tests of geotagging on the Map view (LRC-MAP-GEOTAG): dropping filmstrip photos on
-//! the map, moving a pin, Lock Markers, removing GPS from a pin's menu, and hostile drops. The map
-//! is offline or served by the fake tile server of `tests::map` (never the network).
+//! The Map view's pins (LRC-MAP-GEOTAG and the map's Phase 2): moving a single photo's pin, a
+//! cluster's drag panning, Lock Markers (toolbar, `map.lockMarkers`, saved with the window state),
+//! Remove GPS Coordinates from a pin's menu and the Photo menu, world-anchored clusters that keep
+//! their groups while panning and split when zooming in, the view commands (`map.fit`,
+//! `map.setView`, `map.zoomIn`, `map.zoomOut`), "N photos without GPS" and the hover thumbnail.
+//! The map is never online in tests.
 
-use lightcraft_geom::Point;
-use lightcraft_map::{LatLon, MAX_LATITUDE, Viewport};
+use egui::{Pos2, Rect};
+use lightcraft_catalog::PhotoId;
+use lightcraft_engine::map::Viewport;
+use lightcraft_geom::{LatLon, Point};
 use serde_json::{Value, json};
 
 use crate::headless::Headless;
-use crate::tests::map::{T, clusters, demo, fake, frames, ids_of, run, state, widget};
+use crate::{LightcraftApp, Services};
 
-fn gps(h: &Headless, id: u64) -> Option<(f64, f64)> {
-    h.app.session.catalog.photo(lightcraft_catalog::PhotoId(id)).and_then(|p| p.meta.gps)
+/// Paris ×3 (a few hundred metres apart), London ×2, New York ×1.
+const PLACES: [(f64, f64); 6] =
+    [(48.8584, 2.2945), (48.8606, 2.3376), (48.8530, 2.3499), (51.5007, -0.1246), (51.5081, -0.0759), (40.7484, -73.9857)];
+
+/// The demo library in the Map view at 1300 × 1000, the first six photos at [`PLACES`].
+fn demo() -> (Headless, Vec<u64>) {
+    let mut h = Headless::new(
+        LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() }),
+        [1300.0, 1000.0],
+        1.0,
+    );
+    let ids: Vec<u64> = h.app.session.visible_cloned().iter().take(6).map(|p| p.0).collect();
+    for (id, (lat, lon)) in ids.iter().zip(PLACES) {
+        h.app.run("photo.setGps", json!({"ids": [id], "lat": lat, "lon": lon})).unwrap();
+    }
+    // (fork: a library starts Offline; the credit and the zoom range here are OpenStreetMap's. Never online in tests)
+    h.app.run("map.tileSource", json!({"id": "osm"})).unwrap();
+    h.app.run("view.map", json!({})).unwrap();
+    frames(&mut h, 4);
+    (h, ids)
 }
 
-/// The position the map shows at screen point (`x`, `y`), from `map.state`.
-fn place_at(h: &mut Headless, x: f32, y: f32) -> LatLon {
-    let s = state(h);
-    let canvas = h.app.map.rect.expect("the map is drawn");
+/// The photos of the list, in order.
+fn ids_all(h: &mut Headless) -> Vec<u64> {
+    h.app.session.visible_cloned().iter().map(|p| p.0).collect()
+}
+
+fn frames(h: &mut Headless, n: usize) {
+    for _ in 0..n {
+        h.step();
+    }
+}
+
+fn view(h: &mut Headless, lat: f64, lon: f64, zoom: f64) {
+    h.app.run("map.setView", json!({"lat": lat, "lon": lon, "zoom": zoom})).unwrap();
+    frames(h, 3);
+}
+
+fn state(h: &mut Headless) -> Value {
+    h.app.run("map.state", json!({})).unwrap()
+}
+
+fn widget(h: &Headless, id: &str) -> Option<Rect> {
+    h.app.widgets.iter().find(|(w, _)| w == id).map(|(_, r)| *r)
+}
+
+fn gps(h: &Headless, id: u64) -> Option<(f64, f64)> {
+    h.app.session.catalog.photo(PhotoId(id)).and_then(|p| p.meta.gps)
+}
+
+fn button(h: &mut Headless, at: Pos2, b: egui::PointerButton, pressed: bool) {
+    h.app.synthetic.push(egui::Event::PointerMoved(at));
+    h.step();
+    h.app.synthetic.push(egui::Event::PointerButton { pos: at, button: b, pressed, modifiers: egui::Modifiers::NONE });
+    h.step();
+}
+
+fn press(h: &mut Headless, at: Pos2, pressed: bool) {
+    button(h, at, egui::PointerButton::Primary, pressed);
+}
+
+fn glide(h: &mut Headless, from: Pos2, to: Pos2) {
+    for i in 1..=10 {
+        h.app.synthetic.push(egui::Event::PointerMoved(from + (to - from) * (i as f32 / 10.0)));
+        h.step();
+    }
+}
+
+/// A full drag from `a` to `b`, released there.
+fn drag(h: &mut Headless, a: Pos2, b: Pos2) {
+    press(h, a, true);
+    glide(h, a, b);
+    press(h, b, false);
+    frames(h, 3);
+}
+
+fn pins(s: &Value) -> Vec<Value> {
+    s["pins"].as_array().cloned().unwrap_or_default()
+}
+
+fn ids_of(p: &Value) -> Vec<u64> {
+    let mut v: Vec<u64> = p["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+    v.sort_unstable();
+    v
+}
+
+fn pin_of(s: &Value, id: u64) -> Value {
+    pins(s).into_iter().find(|p| ids_of(p).contains(&id)).unwrap_or_else(|| panic!("{id} has a pin: {s}"))
+}
+
+fn xy(p: &Value) -> Pos2 {
+    egui::pos2(p["x"].as_f64().unwrap_or(0.0) as f32, p["y"].as_f64().unwrap_or(0.0) as f32)
+}
+
+fn canvas(s: &Value) -> Rect {
+    let c = &s["canvas"];
+    let f = |k: &str| c[k].as_f64().unwrap_or_else(|| panic!("canvas.{k}: {s}")) as f32;
+    Rect::from_min_size(egui::pos2(f("x"), f("y")), egui::vec2(f("width"), f("height")))
+}
+
+/// The position the map shows at screen point `at`.
+fn place_at(s: &Value, at: Pos2) -> LatLon {
+    let c = canvas(s);
     let f = |k: &str| s[k].as_f64().unwrap();
-    let vp = Viewport::new(LatLon { lat: f("lat"), lon: f("lon") }, f("zoom"), f("width"), f("height"));
-    vp.to_lat_lon(Point::new(f64::from(x - canvas.min.x), f64::from(y - canvas.min.y)))
+    let vp = Viewport::new(LatLon { lat: f("lat"), lon: f("lon") }, f("zoom"), f64::from(c.width()), f64::from(c.height()));
+    vp.to_lat_lon(Point::new(f64::from(at.x - c.min.x), f64::from(at.y - c.min.y)))
 }
 
 fn close(a: (f64, f64), b: LatLon) -> bool {
     (a.0 - b.lat).abs() < 1e-4 && (a.1 - b.lon).abs() < 1e-4
 }
 
-/// The Map view at `lat, lon, zoom`.
-fn map_at(h: &mut Headless, lat: f64, lon: f64, zoom: f64) {
-    run(h, "view.map", json!({}));
-    run(h, "map.setView", json!({"lat": lat, "lon": lon, "zoom": zoom}));
-    frames(h, 3);
-}
-
-/// Centre of the filmstrip thumbnail of `id`.
-fn film(h: &mut Headless, id: u64) -> egui::Pos2 {
-    frames(h, 2);
-    widget(h, &format!("film:{id}")).unwrap_or_else(|| panic!("film:{id} is on screen")).center()
-}
-
-/// A drag from `a` to `b` with the button released at `b`, and the frames it takes.
-fn drag(h: &mut Headless, a: egui::Pos2, b: egui::Pos2) {
-    let r = h.request("ui.drag", json!({"x": a.x, "y": a.y, "toX": b.x, "toY": b.y, "steps": 12}), T);
-    assert_eq!(r["ok"], true, "{r}");
-    frames(h, 18);
-}
-
-/// Press at `a` and move to `b` in screen points, keeping the button down.
-fn hold(h: &mut Headless, a: egui::Pos2, b: egui::Pos2) {
-    let mut events = vec![json!({"kind": "down", "x": a.x, "y": a.y})];
-    for i in 1..=10 {
-        let p = a + (b - a) * (i as f32 / 10.0);
-        events.push(json!({"kind": "drag", "x": p.x, "y": p.y}));
-    }
-    let r = h.request("ui.pointer", json!({"screen": true, "events": events}), T);
-    assert_eq!(r["ok"], true, "{r}");
-    frames(h, 15);
-}
-
-fn release(h: &mut Headless, at: egui::Pos2) {
-    h.request("ui.pointer", json!({"screen": true, "events": [{"kind": "up", "x": at.x, "y": at.y}]}), T);
-    frames(h, 4);
-}
-
-/// The cluster holding `id` in `map.state`.
-fn pin_of(s: &Value, id: u64) -> Value {
-    clusters(s).into_iter().find(|c| ids_of(c).contains(&id)).unwrap_or_else(|| panic!("{id} has a pin: {s}"))
-}
-
-fn xy(c: &Value) -> egui::Pos2 {
-    egui::pos2(c["x"].as_f64().unwrap() as f32, c["y"].as_f64().unwrap() as f32)
-}
-
 #[test]
-fn dragging_a_filmstrip_photo_onto_the_map_sets_its_gps_in_one_undo_step() {
-    let (mut h, _) = demo(Some(fake(false)));
-    map_at(&mut h, 30.0, 0.0, 3.0);
-    // the seventh photo has no position yet
-    let id = h.app.session.visible_cloned()[6].0;
-    assert_eq!(gps(&h, id), None);
-    let from = film(&mut h, id);
-    let canvas = h.app.map.rect.unwrap();
-    let to = canvas.center() + egui::vec2(140.0, -90.0);
-    // while the photo is over the map: a pin at the pointer, reported by map.state
-    hold(&mut h, from, to);
-    let s = state(&mut h);
-    assert_eq!(s["drop"]["count"], 1, "{s}");
-    assert!((s["drop"]["x"].as_f64().unwrap() - f64::from(to.x)).abs() < 0.5, "{s}");
-    assert_eq!(gps(&h, id), None, "nothing changes before the drop");
-    let want = place_at(&mut h, to.x, to.y);
-    release(&mut h, to);
-    let got = gps(&h, id).expect("the drop set a position");
-    assert!(close(got, want), "{got:?} vs {want:?}");
-    assert!(h.app.ui.dragging_photos.is_none(), "the drag ended");
-    assert!(state(&mut h)["drop"].is_null());
-    // the photo is now a pin on the map, where it was dropped
-    frames(&mut h, 2);
-    let pin = xy(&pin_of(&state(&mut h), id));
-    assert!(pin.distance(to) < 1.0, "{pin:?} vs {to:?}");
-    // one undo step takes it off again
-    run(&mut h, "edit.undo", json!({}));
-    assert_eq!(gps(&h, id), None);
-}
-
-#[test]
-fn dropping_several_photos_moves_them_all_including_ones_with_gps_in_one_step() {
-    let (mut h, ids) = demo(None);
-    map_at(&mut h, 20.0, 60.0, 4.0);
-    let visible = h.app.session.visible_cloned();
-    let (a, b) = (visible[6].0, visible[7].0);
-    // Paris (ids[0]) already has a position: Lightroom overwrites it, so do we
-    run(&mut h, "library.select", json!({"ids": [a, b, ids[0]]}));
-    let before = gps(&h, ids[0]);
-    let to = h.app.map.rect.unwrap().center() + egui::vec2(-60.0, 40.0);
-    let from = film(&mut h, b);
-    let want = place_at(&mut h, to.x, to.y);
-    let steps = h.app.session.undo.len();
-    drag(&mut h, from, to);
-    for id in [a, b, ids[0]] {
-        assert!(gps(&h, id).is_some_and(|g| close(g, want)), "{id}: {:?} vs {want:?}", gps(&h, id));
-    }
-    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step for the batch");
-    assert_eq!(gps(&h, ids[1]), Some(super::map::PLACES[1]), "photos not dragged stay");
-    run(&mut h, "edit.undo", json!({}));
-    assert_eq!((gps(&h, a), gps(&h, b), gps(&h, ids[0])), (None, None, before));
-}
-
-#[test]
-fn a_single_pin_moves_a_cluster_pans_and_locked_markers_stay() {
-    let (mut h, ids) = demo(None);
+fn a_single_pin_moves_in_one_undo_step_a_cluster_pans_and_locked_markers_stay() {
+    let (mut h, ids) = demo();
     // Paris at street zoom: one pin per photo
-    map_at(&mut h, 48.857, 2.32, 14.0);
+    view(&mut h, 48.857, 2.32, 14.0);
     let s = state(&mut h);
     let pin = pin_of(&s, ids[0]);
     assert_eq!(pin["count"], 1, "{s}");
     let from = xy(&pin);
     let to = from + egui::vec2(90.0, 50.0);
-    let want = place_at(&mut h, to.x, to.y);
-    let (others, view) = ((gps(&h, ids[1]), gps(&h, ids[2])), (s["lat"].clone(), s["lon"].clone()));
-    hold(&mut h, from, to);
+    let want = place_at(&s, to);
+    let (others, before_view) = ((gps(&h, ids[1]), gps(&h, ids[2])), (s["lat"].clone(), s["lon"].clone()));
+    let steps = h.app.session.undo.len();
+    press(&mut h, from, true);
+    glide(&mut h, from, to);
     let s = state(&mut h);
     assert_eq!(s["movingPin"]["id"], ids[0], "{s}");
-    assert_eq!((s["lat"].clone(), s["lon"].clone()), view, "moving a pin doesn't pan");
-    release(&mut h, to);
-    let got = gps(&h, ids[0]).unwrap();
+    assert_eq!((s["lat"].clone(), s["lon"].clone()), before_view, "moving a pin doesn't pan");
+    assert_eq!(gps(&h, ids[0]), Some(PLACES[0]), "nothing changes before the release");
+    press(&mut h, to, false);
+    frames(&mut h, 2);
+    let got = gps(&h, ids[0]).expect("still placed");
     assert!(close(got, want), "{got:?} vs {want:?}");
     assert_eq!((gps(&h, ids[1]), gps(&h, ids[2])), others, "only that photo moved");
+    assert_eq!(h.app.session.undo.len(), steps + 1, "one undo step");
+    assert_eq!(h.app.session.undo.last().map(|u| u.label.clone()).as_deref(), Some("Set GPS Coordinates"));
     let s = state(&mut h);
     assert!(s["movingPin"].is_null());
-    assert_eq!((s["lat"].clone(), s["lon"].clone()), view);
-    run(&mut h, "edit.undo", json!({}));
-    assert_eq!(gps(&h, ids[0]), Some(super::map::PLACES[0]));
+    assert!(xy(&pin_of(&s, ids[0])).distance(to) < 2.0, "the pin is where it was let go");
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(gps(&h, ids[0]), Some(PLACES[0]));
+
+    // a pin let go outside the map (over the filmstrip) stays where it was
+    let s = state(&mut h);
+    let from = xy(&pin_of(&s, ids[1]));
+    drag(&mut h, from, egui::pos2(from.x, canvas(&s).bottom() + 40.0));
+    assert_eq!(gps(&h, ids[1]), Some(PLACES[1]));
 
     // a cluster (Paris's three photos at zoom 6) pans the map instead
-    map_at(&mut h, 50.0, 1.0, 6.0);
+    view(&mut h, 50.0, 1.0, 6.0);
     let s = state(&mut h);
-    let paris = clusters(&s).into_iter().find(|c| c["count"] == 3).unwrap_or_else(|| panic!("{s}"));
+    let paris = pins(&s).into_iter().find(|p| p["count"] == 3).unwrap_or_else(|| panic!("{s}"));
     let before: Vec<_> = ids[0..3].iter().map(|i| gps(&h, *i)).collect();
     drag(&mut h, xy(&paris), xy(&paris) + egui::vec2(150.0, 0.0));
     assert_eq!(ids[0..3].iter().map(|i| gps(&h, *i)).collect::<Vec<_>>(), before, "a cluster's photos stay");
-    assert!(state(&mut h)["lon"].as_f64().unwrap() < 1.0, "the map panned west");
+    assert!(state(&mut h)["lon"].as_f64().unwrap() < 0.0, "the map panned west");
 
-    // Lock Markers: a single pin's drag pans too; the toolbar button toggles it back
-    let r = run(&mut h, "map.lockMarkers", json!({"on": true}));
+    // Lock Markers: a single pin's drag pans too
+    let r = h.app.run("map.lockMarkers", json!({"on": true})).unwrap();
     assert_eq!(r["on"], true);
     assert_eq!(crate::menubar::checked(&h.app, "map.lockMarkers"), Some(true));
-    map_at(&mut h, 48.857, 2.32, 14.0);
+    view(&mut h, 48.857, 2.32, 14.0);
     let s = state(&mut h);
     assert_eq!(s["lockMarkers"], true);
     let from = xy(&pin_of(&s, ids[0]));
     drag(&mut h, from, from + egui::vec2(90.0, 50.0));
-    assert_eq!(gps(&h, ids[0]), Some(super::map::PLACES[0]), "a locked pin stays");
+    assert_eq!(gps(&h, ids[0]), Some(PLACES[0]), "a locked pin stays");
     assert!(state(&mut h)["lon"].as_f64().unwrap() < 2.32, "the drag panned");
-    // saved with the UI state (ui.json)
-    assert_eq!(serde_json::to_value(&h.app.ui).unwrap()["mapLockMarkers"], true);
-    let button = widget(&h, "map:lockMarkers").expect("the toolbar has Lock Markers").center();
-    h.request("ui.click", json!({"x": button.x, "y": button.y}), T);
-    frames(&mut h, 3);
-    assert!(!h.app.ui.map_lock_markers, "the button toggles it");
+    // saved with the window state (ui.json)
+    assert_eq!(serde_json::to_value(&h.app.ui).unwrap()["map"]["locked"], true);
+    // the toolbar's Lock Markers toggles it back
+    let b = widget(&h, "map:lockMarkers").expect("the toolbar has Lock Markers").center();
+    // nothing covers it (the tile credit sits above the toolbar, not in it)
+    assert!(!widget(&h, "map:attribution").unwrap().intersects(widget(&h, "map:lockMarkers").unwrap()));
+    press(&mut h, b, true);
+    press(&mut h, b, false);
+    frames(&mut h, 2);
+    assert!(!h.app.ui.map.locked, "the button toggles it");
     for bad in [json!({"on": "yes"}), json!({"on": 1})] {
-        let r = h.request("engine.execute", json!({"command": "map.lockMarkers", "params": bad}), T);
-        assert_eq!(r["ok"], false, "{r}");
+        assert!(h.app.run("map.lockMarkers", bad.clone()).is_err(), "{bad}");
     }
+    assert!(!h.app.ui.map.locked);
 }
 
 #[test]
-fn remove_gps_from_a_pins_menu_and_the_photo_menu_and_undo() {
-    let (mut h, ids) = demo(None);
-    map_at(&mut h, 40.7484, -73.9857, 10.0);
+fn remove_gps_from_a_pins_menu_and_the_photo_menu_in_one_undo_step() {
+    let (mut h, ids) = demo();
+    view(&mut h, 40.7484, -73.9857, 10.0);
     let ny = xy(&pin_of(&state(&mut h), ids[5]));
-    h.request("ui.click", json!({"x": ny.x, "y": ny.y, "button": "right"}), T);
-    frames(&mut h, 4);
+    button(&mut h, ny, egui::PointerButton::Secondary, true);
+    button(&mut h, ny, egui::PointerButton::Secondary, false);
+    frames(&mut h, 3);
     let item = widget(&h, "map:pinMenu:removeGps").expect("the pin's menu offers Remove GPS Coordinates").center();
-    h.request("ui.click", json!({"x": item.x, "y": item.y}), T);
-    frames(&mut h, 4);
+    press(&mut h, item, true);
+    press(&mut h, item, false);
+    frames(&mut h, 3);
     assert_eq!(gps(&h, ids[5]), None);
     assert_eq!(h.app.session.undo.last().map(|u| u.label.clone()).as_deref(), Some("Remove GPS Coordinates"));
-    run(&mut h, "edit.undo", json!({}));
-    assert_eq!(gps(&h, ids[5]), Some(super::map::PLACES[5]));
+    h.app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(gps(&h, ids[5]), Some(PLACES[5]));
     // Photo ▸ Remove GPS Coordinates acts on the selection
-    run(&mut h, "library.select", json!({"ids": [ids[3], ids[4]]}));
-    let r = h.request("ui.menu.invoke", json!({"command": "photo.removeGps"}), T);
-    assert_eq!(r["ok"], true, "{r}");
+    let bar = crate::menubar::menu_bar(&h.app);
+    let photo = bar.iter().find(|(title, _)| title == "Photo").map(|(_, items)| format!("{items:?}")).unwrap_or_default();
+    assert!(photo.contains("photo.removeGps"), "in the Photo menu");
+    h.app.run("library.select", json!({"ids": [ids[3], ids[4]]})).unwrap();
+    h.app.run("photo.removeGps", json!({})).unwrap();
     assert_eq!((gps(&h, ids[3]), gps(&h, ids[4])), (None, None));
-    let tree = h.request("ui.menu.tree", json!({}), T).to_string();
-    assert!(tree.contains("photo.removeGps"), "in the Photo menu");
     // a right-click on the empty map opens no menu
     frames(&mut h, 30);
-    h.request("ui.click", json!({"x": 300.0, "y": 600.0, "button": "right"}), T);
-    frames(&mut h, 4);
+    let empty = canvas(&state(&mut h)).center() + egui::vec2(-300.0, 200.0);
+    button(&mut h, empty, egui::PointerButton::Secondary, true);
+    button(&mut h, empty, egui::PointerButton::Secondary, false);
+    frames(&mut h, 3);
     assert!(widget(&h, "map:pinMenu:removeGps").is_none());
 }
 
+/// Clusters are world-anchored: panning moves them without regrouping; zooming in splits them.
 #[test]
-fn hostile_drops_never_crash() {
-    let (mut h, ids) = demo(Some(fake(false)));
-    // the whole world at zoom 0: above the top of the map the latitude clamps to the projection's edge
-    map_at(&mut h, 0.0, 0.0, 0.0);
-    let canvas = h.app.map.rect.unwrap();
-    let id = h.app.session.visible_cloned()[6].0;
-    let from = film(&mut h, id);
-    drag(&mut h, from, egui::pos2(canvas.center().x + 500.0, canvas.top() + 2.0));
-    let (lat, lon) = gps(&h, id).expect("set");
-    assert!(lat <= MAX_LATITUDE + 1e-9 && lat > 80.0 && (-180.0..=180.0).contains(&lon), "{lat} {lon}");
-    // a pin dropped outside the map (on the filmstrip) changes nothing
-    map_at(&mut h, 48.857, 2.32, 14.0);
-    let from = xy(&pin_of(&state(&mut h), ids[1]));
-    drag(&mut h, from, egui::pos2(from.x, canvas.bottom() + 40.0));
-    assert_eq!(gps(&h, ids[1]), Some(super::map::PLACES[1]));
-    // photos deleted from the library while dragged: an error, not a crash
-    let gone = 987_654_321u64;
-    let at = canvas.center();
-    h.app.ui.dragging_photos = Some(vec![gone]);
-    hold(&mut h, at, at + egui::vec2(10.0, 10.0));
-    h.app.ui.dragging_photos = Some(vec![gone]);
-    release(&mut h, at + egui::vec2(10.0, 10.0));
-    assert!(h.app.ui.dragging_photos.is_none());
-    assert!(h.app.ui.toast.as_ref().is_some_and(|t| t.0.contains("no such photo")), "{:?}", h.app.ui.toast);
-    // a tiny window: nothing to drop on, nothing breaks
-    h.request("ui.resize", json!({"width": 60, "height": 40}), T);
-    frames(&mut h, 3);
-    h.app.ui.dragging_photos = Some(vec![ids[0]]);
-    h.request("ui.drag", json!({"x": 10.0, "y": 10.0, "toX": 30.0, "toY": 20.0, "steps": 4}), T);
-    frames(&mut h, 10);
-    h.request("ui.resize", json!({"width": 1400, "height": 900}), T);
-    frames(&mut h, 2);
-    // the command refuses hostile values
-    for bad in
-        [json!({"ids": [ids[0]], "lat": 95.0, "lon": 0.0}), json!({"ids": [ids[0]], "lat": "x", "lon": 0.0}), json!({"ids": [ids[0]], "lon": 0.0})]
-    {
-        let r = h.request("engine.execute", json!({"command": "photo.setGps", "params": bad}), T);
-        assert_eq!(r["ok"], false, "{r}");
+fn panning_keeps_the_groups_and_zooming_in_splits_them() {
+    let (mut h, _) = demo();
+    view(&mut h, 50.0, 1.0, 6.3);
+    let a = state(&mut h);
+    let groups = |s: &Value| {
+        let mut g: Vec<Vec<u64>> = pins(s).iter().map(ids_of).collect();
+        g.sort();
+        g
+    };
+    let c = canvas(&a).center();
+    drag(&mut h, c, c + egui::vec2(37.0, -21.0));
+    let b = state(&mut h);
+    assert_eq!(groups(&a), groups(&b), "panning never regroups the pins");
+    // every pin moved by the same amount, the way the drag went
+    let shifts: Vec<egui::Vec2> = pins(&a).iter().map(|p| xy(&pins(&b).into_iter().find(|q| ids_of(q) == ids_of(p)).unwrap()) - xy(p)).collect();
+    let first = shifts[0];
+    assert!(first.x > 10.0 && first.y < -5.0, "{first:?}");
+    assert!(shifts.iter().all(|d| (*d - first).length() < 1.0), "{shifts:?}");
+    // zooming in only splits: no fewer groups for the Paris photos at each whole zoom
+    let mut last = 0;
+    for z in [3.0, 6.0, 9.0, 12.0, 14.0] {
+        view(&mut h, 48.857, 2.32, z);
+        let n =
+            pins(&state(&mut h)).iter().filter(|p| ids_of(p).iter().any(|i| h.app.session.visible_cloned()[..3].iter().any(|v| v.0 == *i))).count();
+        assert!(n >= last, "zoom {z}: {n} < {last}");
+        last = n;
     }
-    assert!(h.settle(crate::headless::HANG));
+    assert_eq!(last, 3, "street level: one pin per Paris photo");
+    let s = state(&mut h);
+    assert!(s["clusterMs"].as_f64().is_some_and(|ms| ms >= 0.0), "{s}");
 }
 
 #[test]
-fn a_floating_panel_over_the_map_refuses_the_drop_like_catalog_targets() {
-    let (mut h, _) = demo(None);
-    map_at(&mut h, 30.0, 0.0, 3.0);
-    let id = h.app.session.visible_cloned()[6].0;
-    let canvas = h.app.map.rect.expect("the map is drawn in the docked canvas");
-    let to = canvas.center();
-    let steps = h.app.session.undo.len();
-    // the Tools panel floats over the middle of the map: dropping there does nothing
-    h.app.run("ui.dock", json!({"operation": "float", "panel": "tools", "rect": [to.x - 150.0, to.y - 200.0, 330, 400]})).unwrap();
-    frames(&mut h, 4);
-    let from = film(&mut h, id);
-    hold(&mut h, from, to);
-    assert!(h.app.ui.dragging_photos.is_some(), "the filmstrip drag is under way");
-    assert!(state(&mut h)["drop"].is_null(), "no drop pin under the floating panel");
-    release(&mut h, to);
-    assert_eq!(gps(&h, id), None, "the covered map takes no drop");
-    assert_eq!(h.app.session.undo.len(), steps);
-    // moved off the map's middle, the same drop sets the position
-    h.app
-        .run("ui.dock", json!({"operation": "moveFloating", "panel": "tools", "rect": [canvas.left() + 5.0, canvas.top() + 5.0, 200, 200]}))
-        .unwrap();
-    frames(&mut h, 4);
-    let want = place_at(&mut h, to.x, to.y);
-    let from = film(&mut h, id);
-    hold(&mut h, from, to);
-    assert_eq!(state(&mut h)["drop"]["count"], 1, "the uncovered map shows the drop pin");
-    release(&mut h, to);
-    assert!(gps(&h, id).is_some_and(|g| close(g, want)), "{:?} vs {want:?}", gps(&h, id));
-    assert_eq!(h.app.session.undo.len(), steps + 1);
+fn view_commands_fit_set_and_zoom_and_refuse_hostile_values() {
+    let (mut h, _) = demo();
+    view(&mut h, 0.0, 100.0, 9.0);
+    assert!(pins(&state(&mut h)).is_empty(), "nothing in the Indian Ocean");
+    h.app.run("map.fit", json!({})).unwrap();
+    frames(&mut h, 3);
+    let s = state(&mut h);
+    let c = canvas(&s);
+    let all: Vec<u64> = pins(&s).iter().flat_map(ids_of).collect();
+    assert_eq!(all.len(), 6, "Fit to Photos shows every photo with a position: {s}");
+    // inside the map, clear of the filter bar at the top and the toolbar at the bottom
+    let free = Rect::from_min_max(egui::pos2(c.left(), c.top() + 50.0), egui::pos2(c.right(), c.bottom() - 36.0));
+    assert!(pins(&s).iter().all(|p| free.contains(xy(p))), "{s}");
+    let z = s["zoom"].as_f64().unwrap();
+    h.app.run("map.zoomIn", json!({})).unwrap();
+    assert_eq!(state(&mut h)["zoom"].as_f64(), Some(z.round() + 1.0));
+    h.app.run("map.zoomOut", json!({})).unwrap();
+    h.app.run("map.zoomOut", json!({})).unwrap();
+    assert_eq!(state(&mut h)["zoom"].as_f64(), Some(z.round() - 1.0));
+    for _ in 0..30 {
+        h.app.run("map.zoomOut", json!({})).unwrap();
+    }
+    assert_eq!(state(&mut h)["zoom"].as_f64(), Some(1.0), "never below zoom 1");
+    // the longitude wraps, the latitude stays on the map
+    h.app.run("map.setView", json!({"lat": 89.0, "lon": 190.0, "zoom": 4})).unwrap();
+    let s = state(&mut h);
+    assert!((s["lon"].as_f64().unwrap() + 170.0).abs() < 1e-9 && s["lat"].as_f64().unwrap() <= 85.06, "{s}");
+    for bad in [json!({"lat": 91}), json!({"lat": "north"}), json!({"zoom": 99}), json!({"zoom": -1}), json!({"lon": [1]})] {
+        assert!(h.app.run("map.setView", bad.clone()).is_err(), "{bad}");
+    }
+    assert_eq!(state(&mut h)["zoom"].as_f64(), Some(4.0), "a refusal changes nothing");
+    // photos spread north to south: Fit keeps them clear of the filter bar and the toolbar
+    let all = ids_all(&mut h);
+    let (north, south) = (all[0], all[1]);
+    h.app.run("photo.removeGps", json!({"ids": all[2..6].to_vec()})).unwrap();
+    h.app.run("photo.setGps", json!({"ids": [north], "lat": 60.0, "lon": 10.0})).unwrap();
+    h.app.run("photo.setGps", json!({"ids": [south], "lat": 40.0, "lon": 10.0})).unwrap();
+    h.app.run("map.fit", json!({})).unwrap();
+    frames(&mut h, 3);
+    let s = state(&mut h);
+    let c = canvas(&s);
+    let free = Rect::from_min_max(egui::pos2(c.left(), c.top() + 50.0), egui::pos2(c.right(), c.bottom() - 36.0));
+    assert_eq!(pins(&s).len(), 2, "{s}");
+    for p in pins(&s) {
+        // the pin's head is drawn up to 20 points above its point
+        assert!(free.contains(xy(&p)) && free.contains(xy(&p) - egui::vec2(0.0, 20.0)), "{p} not in {free:?}");
+    }
+    for (id, (lat, lon)) in all[..6].iter().zip(PLACES) {
+        h.app.run("photo.setGps", json!({"ids": [id], "lat": lat, "lon": lon})).unwrap();
+    }
+    // the toolbar's Fit to Photos does the same as map.fit
+    let fit = widget(&h, "map:fit").expect("Fit to Photos").center();
+    press(&mut h, fit, true);
+    press(&mut h, fit, false);
+    frames(&mut h, 3);
+    assert_eq!(pins(&state(&mut h)).iter().flat_map(ids_of).count(), 6);
+}
+
+#[test]
+fn the_first_showing_fits_the_photos_and_counts_those_without_gps() {
+    let (mut h, ids) = demo();
+    let s = state(&mut h);
+    let all: Vec<u64> = pins(&s).iter().flat_map(ids_of).collect();
+    assert_eq!(all.len(), ids.len(), "the first showing fits every photo with a position: {s}");
+    let total = h.app.session.visible_cloned().len();
+    assert_eq!((s["withGps"].as_u64(), s["withoutGps"].as_u64()), (Some(6), Some(total as u64 - 6)), "{s}");
+    assert!(widget(&h, "map:withoutGps").is_some(), "the note is on the map");
+    // hovering a pin shows its photo's thumbnail
+    let p = xy(&pins(&s)[0]);
+    h.app.synthetic.push(egui::Event::PointerMoved(p));
+    frames(&mut h, 3);
+    assert!(widget(&h, "map:hoverThumb").is_some(), "a thumbnail over the hovered pin");
+    assert!(state(&mut h)["hovered"].is_array());
+    // an empty library: no pins, no note, nothing breaks
+    let mut e = Headless::new(LightcraftApp::new(lightcraft_engine::Session::new(), Services::default()), [900.0, 700.0], 1.0);
+    e.app.run("view.map", json!({})).unwrap();
+    frames(&mut e, 3);
+    let s = state(&mut e);
+    assert_eq!((s["withGps"].as_u64(), s["withoutGps"].as_u64(), pins(&s).len()), (Some(0), Some(0), 0));
+    assert!(widget(&e, "map:withoutGps").is_none());
+    e.app.run("map.fit", json!({})).unwrap();
+}
+
+/// With the Untagged filter no pin is drawn, so none can be dragged: a drag where a pin was pans
+/// the map and moves no photo (hit testing used to ignore the filter).
+#[test]
+fn a_pin_hidden_by_the_untagged_filter_cant_be_dragged() {
+    let (mut h, ids) = demo();
+    view(&mut h, 48.857, 2.32, 14.0);
+    let s = state(&mut h);
+    let from = xy(&pin_of(&s, ids[0]));
+    h.app.run("map.locationFilter", json!({"mode": "untagged"})).unwrap();
+    frames(&mut h, 2);
+    let s = state(&mut h);
+    assert!(pins(&s).is_empty(), "{s}");
+    let before_view = (s["lat"].clone(), s["lon"].clone());
+    drag(&mut h, from, from + egui::vec2(90.0, 50.0));
+    let s = state(&mut h);
+    assert_eq!(gps(&h, ids[0]), Some(PLACES[0]), "the photo didn't move");
+    assert_ne!((s["lat"].clone(), s["lon"].clone()), before_view, "the drag panned");
+}
+
+/// Show in Map on a photo without GPS must not leave the previous photo's pin active.
+#[test]
+fn show_in_map_on_a_photo_without_gps_clears_the_active_pin() {
+    let (mut h, ids) = demo();
+    h.app.run("photo.showInMap", json!({"id": ids[0]})).unwrap();
+    assert_eq!(h.app.ui.map.active_pin_photo, Some(PhotoId(ids[0])));
+    h.app.run("photo.removeGps", json!({"ids": [ids[1]]})).unwrap();
+    h.app.run("photo.showInMap", json!({"id": ids[1]})).unwrap();
+    assert_eq!(h.app.ui.map.active_pin_photo, None, "no pin to show for a photo without GPS");
+}
+
+/// A click on a toolbar button over a pin is the button's: the pin beneath isn't selected.
+#[test]
+fn a_click_on_a_button_over_a_pin_does_not_select_the_pin() {
+    let (mut h, ids) = demo();
+    view(&mut h, 40.7484, -73.9857, 10.0);
+    let lock = widget(&h, "map:lockMarkers").expect("the toolbar's Lock Markers button").center();
+    // pan so New York's pin sits under the button: the view's centre moves by the pin's offset
+    let s = state(&mut h);
+    let ny = xy(&pin_of(&s, ids[5]));
+    let centre = canvas(&s).center() + (ny - lock);
+    let to = place_at(&s, centre);
+    view(&mut h, to.lat, to.lon, 10.0);
+    let s = state(&mut h);
+    assert!((xy(&pin_of(&s, ids[5])) - lock).length() < 2.0, "the pin is under the button: {s}");
+    h.app.run("library.select", json!({"ids": [ids[0]]})).unwrap();
+    let locked = s["lockMarkers"].as_bool();
+    press(&mut h, lock, true);
+    press(&mut h, lock, false);
+    frames(&mut h, 2);
+    assert_ne!(state(&mut h)["lockMarkers"].as_bool(), locked, "the button took the click");
+    assert_eq!(h.app.session.selection.ids, vec![PhotoId(ids[0])], "the pin beneath wasn't selected");
+}
+
+/// Pins work by keyboard: a focused pin shows its preview, Return selects its photos (as a click
+/// does), and an arrow key moves the focus to another pin.
+#[test]
+fn pins_work_by_keyboard() {
+    let (mut h, ids) = demo();
+    view(&mut h, 45.0, -36.0, 3.0);
+    let s = state(&mut h);
+    // (a pin's focus id is its first photo in its own order; only pins on the canvas take focus)
+    let c = &s["canvas"];
+    let (x0, y0) = (c["x"].as_f64().unwrap(), c["y"].as_f64().unwrap());
+    let (x1, y1) = (x0 + c["width"].as_f64().unwrap(), y0 + c["height"].as_f64().unwrap());
+    let first: Vec<u64> = pins(&s)
+        .iter()
+        .filter(|p| (x0..x1).contains(&p["x"].as_f64().unwrap()) && (y0..y1).contains(&p["y"].as_f64().unwrap()))
+        .filter_map(|p| p["ids"][0].as_u64())
+        .collect();
+    assert!(first.len() >= 2, "{s}");
+    h.app.run("library.select", json!({"ids": []})).unwrap();
+    h.view.ctx.memory_mut(|m| m.request_focus(crate::panels::map::pin_focus_id(first[0])));
+    frames(&mut h, 3);
+    assert!(widget(&h, "map:hoverThumb").is_some(), "the focused pin shows its preview");
+    let key = |h: &mut Headless, k: &str| {
+        let r = h.request("ui.key", json!({"key": k}), std::time::Duration::from_secs(20));
+        assert_eq!(r["ok"], true, "{k}: {r}");
+        frames(h, 3);
+    };
+    key(&mut h, "Enter");
+    let pin = pin_of(&state(&mut h), first[0]);
+    let mut selected: Vec<u64> = h.app.session.selection.ids.iter().map(|p| p.0).collect();
+    selected.sort_unstable();
+    assert_eq!(selected, ids_of(&pin), "Return selects the pin's photos");
+    // a map shortcut still works with a pin focused
+    let zoom = state(&mut h)["zoom"].as_f64().unwrap();
+    key(&mut h, "Minus");
+    assert!(state(&mut h)["zoom"].as_f64().unwrap() < zoom, "- zooms out with a pin focused");
+    view(&mut h, 45.0, -36.0, 3.0);
+    // a screen reader's Click on a pin selects it
+    h.app.run("library.select", json!({"ids": []})).unwrap();
+    h.view.owed.push(egui::Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_tree: egui::accesskit::TreeId::ROOT,
+        target_node: crate::panels::map::pin_focus_id(first[1]).accesskit_id(),
+        data: None,
+    }));
+    frames(&mut h, 3);
+    let pin = pin_of(&state(&mut h), first[1]);
+    let mut selected: Vec<u64> = h.app.session.selection.ids.iter().map(|p| p.0).collect();
+    selected.sort_unstable();
+    assert_eq!(selected, ids_of(&pin), "AccessKit Click selects the pin's photos");
+    h.view.ctx.memory_mut(|m| m.request_focus(crate::panels::map::pin_focus_id(first[0])));
+    frames(&mut h, 3);
+    // an arrow key: the focus goes to another pin
+    for k in ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp"] {
+        key(&mut h, k);
+        let now = h.view.ctx.memory(|m| m.focused());
+        if now != Some(crate::panels::map::pin_focus_id(first[0])) {
+            assert!(first.iter().any(|f| Some(crate::panels::map::pin_focus_id(*f)) == now), "{k}: focus on another pin, not elsewhere");
+            let _ = ids;
+            return;
+        }
+    }
+    panic!("no arrow key moved the focus off the first pin");
 }

@@ -19,7 +19,7 @@ pub fn load_bytes(bytes: &[u8], max_edge: usize) -> Result<(Rgb32f, SourceInfo),
 /// [`load_bytes`] with the photo's settings the decode depends on, developing a raw file with an imported camera
 /// profile (`dcp`) in place of its own colour model.
 pub fn load_bytes_with(bytes: &[u8], max_edge: usize, options: LoadOptions, dcp: Option<&DcpProfile>) -> Result<(Rgb32f, SourceInfo), String> {
-    load_bytes_decoded(bytes, max_edge, options, RawDecode { dcp, outliers: false })
+    load_bytes_decoded(bytes, max_edge, options, RawDecode { dcp, ..RawDecode::default() })
 }
 
 /// [`load_bytes`] with the photo's settings the decode depends on, decoding a raw file as `with` says.
@@ -186,7 +186,7 @@ pub(super) fn load_bytes_now(
         // (the limit read once: the replacement and the kept fit's key below use the same value)
         let outliers = with.outliers.then(super::hot_pixel_limit);
         if let Some(limit) = outliers {
-            let t = std::time::Instant::now();
+            let t = web_time::Instant::now();
             let n = raw.suppress_hot_pixels_with(limit);
             if lightcraft_pipeline::profiling() {
                 eprintln!("[profile] raw outliers: {n} photosites replaced in {:.1} ms", t.elapsed().as_secs_f64() * 1e3);
@@ -197,6 +197,14 @@ pub(super) fn load_bytes_now(
         let info = raw.info();
         let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
         let macos_offered = macos_note.is_none() && macos::offered(&bytes, &info, backend);
+        // the camera look is fitted with the profile the render applies: one chosen by hand over one looked up here, as a
+        // looked-up one would be (the share its camera JPEG shows); a file's own correction is what that JPEG shows, so
+        // it stays (issue #1049)
+        let fitted = match (lens, with.lens) {
+            (Some(own), _) if own.source == lightcraft_develop::LensSource::File => Some(own),
+            (_, Some(chosen)) => Some(*chosen),
+            (lens, None) => lens,
+        };
         // (the camera look still pairs the sensor with the camera JPEG through the warp the camera applied to it)
         let lens_geometry = crate::camera_preview::lens_geometry(&raw.opcodes.list3);
         // A DNG's preview already has its lens opcodes applied. Keep them for its single tone fit,
@@ -211,14 +219,16 @@ pub(super) fn load_bytes_now(
         // The fit of the starting colour to the camera JPEG is kept for the session under the file and what else it
         // reads, so the photo's next decode (another size, the full size) reuses it (#220). Only a raw that is fitted
         // is keyed: one with colour matrices and a tone curve of its own is not.
-        let fit_key = fitted_at_all(&raw).then(|| super::look_cache::key(&bytes, options, outliers, used_reduced, lens.as_ref()));
+        let fit_key = fitted_at_all(&raw).then(|| super::look_cache::key(&bytes, options, outliers, used_reduced, fitted.as_ref()));
         let kept_tone = match dcp {
             Some(p) if p.color.profile.tone_curve.is_none() => raw.color.profile.tone_curve.as_ref().and_then(dng_tone_curve).or_else(|| {
                 let own = raw.color.clone();
                 // the same proxy as the starting colour's fit below: the DNG's lens opcodes back in, no embedded lens
-                // (and the file's own colour, so the same fit as a decode without the profile: one key)
-                let tone = super::look_cache::fitted(&mut raw, fit_key, |raw| {
-                    with_dng_lens_ops(raw, dng_lens_ops.as_ref(), lens.as_ref(), list3, |raw, embedded| {
+                // (and the file's own colour. Fitted with the file's baseline exposure on, as this profile's render keeps
+                // it: `applied_to` adds it. So another fit than a decode without the profile: a key of its own)
+                let tone_key = fit_key.map(|k| k ^ 1);
+                let tone = super::look_cache::fitted(&mut raw, tone_key, |raw| {
+                    with_dng_lens_ops(raw, dng_lens_ops.as_ref(), fitted.as_ref(), list3, |raw, embedded| {
                         crate::camera_preview::starting_colour_choice(
                             raw,
                             &bytes,
@@ -226,6 +236,7 @@ pub(super) fn load_bytes_now(
                             embedded,
                             options.colour,
                             options.profile_key,
+                            true,
                         )
                     })
                 })
@@ -260,7 +271,7 @@ pub(super) fn load_bytes_now(
         let ((xy, t, camera_look, local), mattes) = rayon::join(
             || {
                 super::look_cache::fitted(&mut raw, fit_key.filter(|_| dcp.is_none()), |raw| {
-                    with_dng_lens_ops(raw, dng_lens_ops.as_ref(), lens.as_ref(), list3, |raw, embedded| {
+                    with_dng_lens_ops(raw, dng_lens_ops.as_ref(), fitted.as_ref(), list3, |raw, embedded| {
                         crate::camera_preview::starting_colour_choice(
                             raw,
                             &bytes,
@@ -268,6 +279,7 @@ pub(super) fn load_bytes_now(
                             embedded,
                             options.colour,
                             options.profile_key,
+                            false,
                         )
                     })
                 })
@@ -388,6 +400,10 @@ pub(super) fn load_bytes_now(
             raw.color.profile.tone_curve.as_ref().and_then(dng_tone_curve),
             kept_tone,
         );
+        // Apple ProRAW's own profile curve renders in Lightroom's chain from process V17, whose
+        // Contrast adapts to the image as decoded (at its own exposure, before any edit)
+        let proraw =
+            (dcp.is_none() && camera_look.is_none()).then(|| proraw_tone(&raw, t.baseline_exposure as f32, &img.data)).flatten().map(Arc::new);
         let local_tone = local_tone(&raw);
         let (temp, tint) = scale.as_shot(xy);
         return Ok((
@@ -404,6 +420,7 @@ pub(super) fn load_bytes_now(
                 camera_tone,
                 mattes,
                 local_tone,
+                proraw,
                 // (the catalog knows the original's size: `media::source_info`)
                 native_long: None,
                 retouch: None,
@@ -418,9 +435,10 @@ pub(super) fn load_bytes_now(
     }
     let d = lightcraft_codecs::decode(&bytes, fit_box(max_edge)).map_err(|e| e.to_string())?;
     drop(bytes);
-    let img = d.to_working();
+    let orientation = d.orientation;
+    let img = d.into_working();
     let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Mitchell) } else { img };
-    Ok((img.into_oriented(Orientation::from_exif(d.orientation)), None, SourceInfo::default(), false))
+    Ok((img.into_oriented(Orientation::from_exif(orientation)), None, SourceInfo::default(), false))
 }
 
 /// Why a macOS Colour source was not made, and the raw's bytes when they are still here (`None` after the decoder read
@@ -624,6 +642,36 @@ pub(crate) fn dng_tone_curve(curve: &lightcraft_raw::profile::ToneCurve) -> Opti
 fn fitted_at_all(raw: &lightcraft_raw::RawImage) -> bool {
     let t = lightcraft_raw::color::camera_transform(raw, lightcraft_raw::color::as_shot_white_xy(raw));
     t.matrix_is_fallback || crate::camera_preview::dng_tone_eligible(raw, &t)
+}
+
+/// Apple ProRAW: a DNG whose EXIF `Make` is Apple and that carries a `ProfileToneCurve`, the one
+/// camera Lightroom's tone operators were measured on (`lightcraft_pipeline::proraw`).
+pub(crate) fn is_apple_proraw(raw: &lightcraft_raw::RawImage) -> bool {
+    raw.format == lightcraft_raw::RawFormat::Dng
+        && raw.color.profile.tone_curve.is_some()
+        && raw.metadata.make.as_deref().is_some_and(|m| m.trim().eq_ignore_ascii_case("apple"))
+}
+
+/// Apple ProRAW's `ProfileToneCurve` for Lightroom's tone chain: [`PRORAW_TONE_KNOTS`] knots
+/// (within 0.03 L* of its 257-point curve), log-spaced over 12 stops below white, with the file's
+/// BaselineExposure `baseline_ev` and the Contrast key of its decoded `pixels` (scene-linear, with
+/// that exposure in them). `None` for any other raw.
+///
+/// [`PRORAW_TONE_KNOTS`]: lightcraft_pipeline::proraw::PRORAW_TONE_KNOTS
+pub(crate) fn proraw_tone(raw: &lightcraft_raw::RawImage, baseline_ev: f32, pixels: &[[f32; 3]]) -> Option<lightcraft_pipeline::proraw::ProRawTone> {
+    use lightcraft_pipeline::proraw::{PRORAW_TONE_KNOTS, ProRawTone, lr_key};
+    use lightcraft_raw::profile::ToneCurveEval;
+    let curve = raw.color.profile.tone_curve.as_ref().filter(|_| is_apple_proraw(raw))?;
+    let last = (PRORAW_TONE_KNOTS - 1) as f32;
+    let knots = (0..PRORAW_TONE_KNOTS)
+        .map(|i| {
+            let x = 2f32.powf(-12.0 + 12.0 * i as f32 / last);
+            [x, curve.eval(x).min(0.9995)]
+        })
+        .collect();
+    let tone = ProRawTone::new(knots, baseline_ev, None)?;
+    let key = lr_key(pixels, tone.baseline_exposure());
+    Some(tone.with_key(key))
 }
 
 /// A raw's `OpcodeList3`.

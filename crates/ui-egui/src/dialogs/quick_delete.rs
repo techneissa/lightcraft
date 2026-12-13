@@ -15,6 +15,10 @@ pub(crate) fn run_item(app: &mut LightcraftApp, id: &str) -> Option<Result<Value
     if id != "photo.delete" || app.session.source != lightcraft_engine::LibrarySource::RecentlyDeleted {
         return None;
     }
+    // (with a photo of the library selected too, nothing is deleted for good: Delete moves that one, as anywhere else)
+    if app.session.selected().iter().any(|id| app.session.catalog.photo(*id).is_some_and(|p| !p.deleted)) {
+        return None;
+    }
     Some(crate::menubar::run_item(app, "photo.deletePermanently", json!({})))
 }
 

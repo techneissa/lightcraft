@@ -678,7 +678,7 @@ impl GpsArea {
     /// Whether the position `lat`, `lon` (degrees) is inside, edges included. Longitude ±180 is
     /// one meridian: a box reaching either side of it holds both.
     pub fn contains(&self, lat: f64, lon: f64) -> bool {
-        if !(lat >= self.south && lat <= self.north && lon.is_finite()) {
+        if !(lat >= self.south && lat <= self.north) || !lon.is_finite() {
             return false;
         }
         let within = |lon: f64| if self.west <= self.east { lon >= self.west && lon <= self.east } else { lon >= self.west || lon <= self.east };

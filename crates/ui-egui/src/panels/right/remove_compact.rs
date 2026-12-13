@@ -3,11 +3,12 @@
 //! (never under 9 pt); "Content-Aware" wraps to two lines in its tile. When four tool tiles no longer fit a row at
 //! 9 pt (a long translation), the tools go to two rows of two.
 
-use egui::{Align2, CornerRadius, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, CornerRadius, Stroke, StrokeKind, pos2, vec2};
 
 use crate::icons::Icon;
+use crate::panels::detail::host;
 
-use super::{LightcraftApp, Tokens, register};
+use super::{LightcraftApp, Tokens};
 
 const GAP: f32 = 4.0;
 const PAD: f32 = 6.0;
@@ -64,12 +65,16 @@ pub(crate) fn tile_row(ui: &mut egui::Ui, items: &[(&str, &str, &str, bool, bool
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = GAP;
         for (i, (id, label, hover, active, enabled)) in items.iter().enumerate() {
-            let sense = if *enabled { Sense::click() } else { Sense::hover() };
-            let (r, resp) = ui.allocate_exact_size(vec2(each, TILE_HEIGHT), sense);
-            let resp = resp.on_hover_text(crate::i18n::tr(hover));
+            let (_, r) = ui.allocate_space(vec2(each, TILE_HEIGHT));
             let name = crate::i18n::tr(label);
-            crate::widgets::announce_selected(&resp, name.to_string(), *active);
-            register(ui, format!("button:{id}"), r);
+            let target = host::Target::new(name).tooltip(crate::i18n::tr(hover)).selected(*active);
+            // (the face goes under the control, so its focus ring stays visible)
+            let face = craft::ui::primitives::PaintSlot::reserve(ui.painter());
+            let resp = host::target(ui, ("tile", *id), r, if *enabled { target } else { target.hover_only() });
+            if host::live(ui) {
+                crate::widgets::register_response(format!("button:{id}"), r, &resp);
+            }
+            let painted = craft::ui::primitives::PaintSlot::reserve(ui.painter());
             let fill = if *active {
                 t.pressed
             } else if *enabled && resp.hovered() {
@@ -93,6 +98,7 @@ pub(crate) fn tile_row(ui: &mut egui::Ui, items: &[(&str, &str, &str, bool, bool
             for (k, line) in lines.iter().enumerate() {
                 p.text(pos2(r.center().x, first + line_h * k as f32), Align2::CENTER_CENTER, *line, t.semibold(size), ink);
             }
+            face.extend(ui.ctx(), painted.take_after(ui.ctx()));
             if *enabled && resp.clicked() {
                 clicked = Some(i);
             }

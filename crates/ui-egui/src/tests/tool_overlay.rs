@@ -261,7 +261,12 @@ fn tool_overlay_is_saved_and_old_settings_open_in_auto() {
 }
 
 fn has_radial_guide(h: &Headless) -> bool {
-    h.view.painted_shapes().iter().any(|s| matches!(s, egui::epaint::Shape::Path(p) if p.closed && p.points.len() == 64))
+    // (a mask's outline is a line whose last point is its first; the areas' rings are closed)
+    let ring = |p: &egui::epaint::PathShape| match p.points.as_slice() {
+        [first, .., last] if p.points.len() >= 64 => p.closed || first.distance(*last) < 0.5,
+        _ => false,
+    };
+    h.view.painted_shapes().iter().any(|s| matches!(s, egui::epaint::Shape::Path(p) if ring(p)))
 }
 
 fn has_linear_guide(h: &Headless) -> bool {

@@ -1,7 +1,11 @@
+use craft::ui::buttons::IconButton;
+use craft::ui::contract::{Props as _, Show as _};
+use craft::ui::primitives::{Glyph, IconSpec};
+use craft::ui::style::UiTokens;
+
 use super::sliders::control;
 use super::{
-    Align2, Color32, DevelopSettings, Icon, LightcraftApp, Mesh, PhotoId, Pos2, Rect, Sense, Stroke, Tokens, Vertex, json, paint, pos2, register,
-    vec2,
+    Align2, Color32, DevelopSettings, Icon, LightcraftApp, Mesh, PhotoId, Pos2, Rect, Sense, Stroke, Tokens, Vertex, json, paint, pos2, vec2,
 };
 
 // ------------------------------------------------------------------------------ colour grading
@@ -28,6 +32,8 @@ pub(crate) struct WheelCfg<'a> {
     pub rad: f32,
     pub readout: bool,
     pub hidden: bool,
+    /// The wheel takes the pointer (`false` while a control over it holds the press).
+    pub input: bool,
 }
 
 /// Interaction output from [`interactive_wheel`].
@@ -39,7 +45,6 @@ pub(crate) struct WheelOut {
     pub value: Option<(f64, f64)>,
     pub key_reset: bool,
     pub hovering: bool,
-    pub rect: Rect,
 }
 
 /// Keyboard adjustment for a focused colour wheel: Left/Right adjust hue, Up/Down adjust saturation,
@@ -94,18 +99,31 @@ pub(crate) fn interactive_wheel(ui: &mut egui::Ui, cfg: &WheelCfg<'_>) -> WheelO
     let (c, rad, wh) = (cfg.center, cfg.rad, cfg.wheel);
     let r = Rect::from_center_size(c, vec2(rad * 2.0, rad * 2.0));
     let hovering = ui.rect_contains_pointer(r.expand(10.0));
-    let resp = ui.interact(r, egui::Id::unique(("wheel", cfg.id_salt)), Sense::click_and_drag());
-    crate::widgets::announce(&resp, &cfg.announce_name);
-    let resp = resp.on_hover_text(crate::i18n::tr(
-        "Drag to set hue and saturation. Hold Shift to keep the hue, Cmd/Ctrl to keep the saturation, Alt/Option to fine-adjust. Double-click to reset.",
-    ));
-    register(ui, cfg.widget_id, r);
+    let wheel_input = cfg.input && !eye_measuring(ui) && ui.is_enabled();
+    // The panel paints the wheel; the framework senses it (press, drag, double-click, its node and tooltip). A
+    // measuring run senses nothing.
+    let target = crate::panels::detail::host::live(ui).then(|| {
+        crate::panels::detail::host::target(
+            ui,
+            ("wheel", cfg.id_salt),
+            r,
+            crate::panels::detail::host::Target::new(cfg.announce_name.clone())
+                .tooltip(crate::i18n::tr(
+                    "Drag to set hue and saturation. Hold Shift to keep the hue, Cmd/Ctrl to keep the saturation, Alt/Option to fine-adjust. Double-click to reset.",
+                ))
+                .drag(),
+        )
+    });
+    let resp = target.as_ref().map_or_else(|| ui.response(), |target| target.response.clone());
+    let double_clicked = target.as_ref().is_some_and(crate::panels::detail::host::HostOutput::double_clicked);
+    // the release of a drag (the framework's response reports no drag_stopped on that pass)
+    let drag_ended = resp.drag_stopped() || target.as_ref().is_some_and(crate::panels::detail::host::HostOutput::drag_ended);
+    if let Some(target) = &target {
+        crate::widgets::register_response(cfg.widget_id, r, &target.response);
+    }
     paint_wheel(ui.painter(), c, rad);
     if cfg.hidden {
         ui.painter().circle_filled(c, rad, Color32::from_black_alpha(150));
-    }
-    if resp.has_focus() {
-        crate::widgets::focus_ring(ui.painter(), r.expand(2.0), &t);
     }
     // the large single wheel: dashed rings at 25 / 50 / 75 % saturation to judge strength by eye
     if !cfg.readout {
@@ -123,7 +141,7 @@ pub(crate) fn interactive_wheel(ui: &mut egui::Ui, cfg: &WheelCfg<'_>) -> WheelO
     // puck as it is at that moment.
     let grab_id = egui::Id::unique(("wheelGrab", cfg.id_salt));
     let mods = ui.input(|i| WheelMods::from_modifiers(i.modifiers));
-    let pointer = wheel_pointer(ui, &resp);
+    let pointer = if wheel_input { wheel_pointer(ui, &resp) } else { None };
     let grab = match pointer {
         Some(q) if resp.dragged() || resp.clicked() => {
             let held = ui.data(|m| m.get_temp::<WheelGrab>(grab_id)).filter(|g| g.mods == mods && !resp.drag_started());
@@ -135,7 +153,10 @@ pub(crate) fn interactive_wheel(ui: &mut egui::Ui, cfg: &WheelCfg<'_>) -> WheelO
             }))
         }
         _ => {
-            ui.data_mut(|m| m.remove::<WheelGrab>(grab_id));
+            // (a measuring run of the wheel senses nothing: it leaves the grab of a drag under way alone)
+            if target.is_some() {
+                ui.data_mut(|m| m.remove::<WheelGrab>(grab_id));
+            }
             None
         }
     };
@@ -156,7 +177,8 @@ pub(crate) fn interactive_wheel(ui: &mut egui::Ui, cfg: &WheelCfg<'_>) -> WheelO
     ui.painter().circle_stroke(dot, 5.0, Stroke::new(1.0, Color32::BLACK));
     ui.painter().text(pos2(c.x, c.y + rad + 12.0), Align2::CENTER_CENTER, crate::i18n::tr(cfg.label), t.font(12.0), t.text_label);
 
-    let mut value = if (resp.dragged() || resp.clicked())
+    let mut value = if wheel_input
+        && (resp.dragged() || resp.clicked())
         && let Some(q) = pointer
     {
         let (hue, sat) = grab.map_or_else(|| wheel_pick(q - c, rad, None), |g| g.pick(q - c, rad));
@@ -165,13 +187,13 @@ pub(crate) fn interactive_wheel(ui: &mut egui::Ui, cfg: &WheelCfg<'_>) -> WheelO
         None
     };
     let mut key_reset = false;
-    if resp.has_focus() && value.is_none() {
+    if wheel_input && resp.has_focus() && value.is_none() {
         let (kv, kr) = wheel_key_edit(ui, wh);
         value = kv;
         key_reset = kr;
     }
     // released, or Esc (egui ends a drag on it)
-    if resp.drag_stopped()
+    if drag_ended
         && let Some(held) = ui.ctx().data_mut(|m| m.remove_temp::<WheelCapture>(egui::Id::unique(WHEEL_CAPTURE)))
         && !held.dropped
     {
@@ -188,14 +210,79 @@ pub(crate) fn interactive_wheel(ui: &mut egui::Ui, cfg: &WheelCfg<'_>) -> WheelO
         );
     }
     WheelOut {
-        drag_started: resp.drag_started(),
-        drag_stopped: resp.drag_stopped(),
-        clicked: resp.clicked(),
-        double_clicked: resp.double_clicked(),
+        drag_started: wheel_input && resp.drag_started(),
+        drag_stopped: wheel_input && drag_ended,
+        clicked: wheel_input && resp.clicked(),
+        double_clicked: wheel_input && double_clicked,
         value,
         key_reset,
         hovering,
-        rect: r,
+    }
+}
+
+fn eye_measuring(ui: &egui::Ui) -> bool {
+    ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
+}
+
+/// Only the original drawing is local. The public IconButton owns sensing, Tab,
+/// focus indication, primary-release activation, cancellation and accessibility.
+#[derive(craft::ui::contract::MemoProps)]
+struct WheelEyeGlyph {
+    id: egui::Id,
+    visible: bool,
+    hidden: bool,
+}
+
+impl Glyph for WheelEyeGlyph {
+    fn paint(&self, painter: &egui::Painter, _: &UiTokens, rect: Rect, color: Color32, _: bool) {
+        // Keep the always-mounted Tab stop quiet at rest, but reveal its eye in
+        // the very pass keyboard focus arrives, without needing a prior hover.
+        if self.visible || painter.ctx().memory(|memory| memory.has_focus(self.id)) {
+            paint(painter, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), if self.hidden { Icon::EyeOff } else { Icon::Eye }, color);
+        }
+    }
+}
+
+/// Keep an eye-origin press out of the overlapping native wheel, including its
+/// release frame (egui clears press_origin on release) and cancellation frames.
+fn eye_owns_pointer(ui: &egui::Ui, key: &str, eye: Rect) -> bool {
+    if eye_measuring(ui) {
+        return false;
+    }
+    let id = egui::Id::unique(("wheelEyePress", key));
+    let began = ui.input(|input| {
+        input.events.iter().any(|event| {
+            matches!(event,
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, .. } if eye.contains(*pos)
+            )
+        })
+    });
+    let owned = began || ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(false);
+    let down = ui.input(|input| input.pointer.primary_down());
+    ui.data_mut(|data| data.insert_temp(id, owned && down));
+    owned
+}
+
+fn wheel_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, i: usize, key: &str, eye: Rect, visible: bool) {
+    let hidden = app.ui.grading_hidden_for(photo).get(i).copied().unwrap_or(false);
+    // A press started for one photo must not activate an eye after switching photos.
+    let id = egui::Id::unique(("wheelEye", photo.0, key));
+    let glyph = WheelEyeGlyph { id, visible: visible || hidden, hidden };
+    let tooltip = crate::i18n::tr(if hidden { "Show this wheel's effect" } else { "Hide this wheel's effect" });
+    let shown = IconButton::new(IconSpec::glyph(&glyph))
+        .id(id)
+        .label(crate::i18n::tr("Show / hide"))
+        .description(format!("{}: {}", crate::i18n::tr(GRADING_WHEELS[i].1), tooltip))
+        .tooltip(tooltip)
+        .selected(hidden)
+        .enabled(ui.is_enabled())
+        .show_at(ui, eye);
+    if eye_measuring(ui) {
+        return;
+    }
+    crate::widgets::register_response(format!("wheelEye:{key}"), eye, &shown.response);
+    if ui.is_enabled() && shown.clicked() {
+        app.ui.set_grading_hidden(photo, i, !hidden);
     }
 }
 
@@ -249,7 +336,6 @@ pub(super) fn grading(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
 /// hovered (3-Way); otherwise the wheel is the large one and gets saturation guide rings.
 #[allow(clippy::too_many_arguments)]
 fn grading_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, photo: PhotoId, i: usize, c: Pos2, rad: f32, readout: bool) {
-    let t = Tokens::get(ui.ctx());
     let Some(&(key, label)) = GRADING_WHEELS.get(i) else { return };
     let wh = match key {
         "shadows" => d.grading.shadows,
@@ -257,6 +343,8 @@ fn grading_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings
         _ => d.grading.highlights,
     };
     let hidden = app.ui.grading_hidden_for(photo).get(i).copied().unwrap_or(false);
+    let eye = Rect::from_center_size(c + vec2(2.0 - rad, rad - 2.0), vec2(16.0, 16.0));
+    let input = !eye_owns_pointer(ui, key, eye);
     let out = interactive_wheel(
         ui,
         &WheelCfg {
@@ -269,6 +357,7 @@ fn grading_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings
             rad,
             readout,
             hidden,
+            input,
         },
     );
     if out.drag_started {
@@ -283,18 +372,9 @@ fn grading_wheel(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings
     if out.double_clicked || out.key_reset {
         let _ = app.run("develop.set", json!({"values": {format!("grading.{key}.hue"): 0, format!("grading.{key}.sat"): 0}}));
     }
-    // the eye: on top of the wheel, shown while hovering or while the wheel is hidden
-    if out.hovering || hidden {
-        let eye = Rect::from_center_size(out.rect.left_bottom() + vec2(2.0, -2.0), vec2(16.0, 16.0));
-        let er = ui.interact(eye, egui::Id::unique(("wheelEye", key)), Sense::click());
-        crate::widgets::announce(&er, crate::i18n::tr("Show / hide"));
-        register(ui, format!("wheelEye:{key}"), eye);
-        paint(ui.painter(), eye, if hidden { Icon::EyeOff } else { Icon::Eye }, if hidden { t.text_disabled } else { t.icon });
-        let er = er.on_hover_text(crate::i18n::tr(if hidden { "Show this wheel's effect" } else { "Hide this wheel's effect" }));
-        if er.clicked() {
-            app.ui.set_grading_hidden(photo, i, !hidden);
-        }
-    }
+    // Always mounted for natural Tab reach; the glyph reveals on hover, hidden
+    // preview state, or focus. No native eye click owner remains underneath it.
+    wheel_eye(app, ui, photo, i, key, eye, out.hovering);
 }
 
 /// A wheel's modifier state. Shift keeps the hue, Cmd/Ctrl the saturation (Shift wins when both
@@ -528,3 +608,7 @@ pub(crate) fn wheel_mesh(c: Pos2, rad: f32) -> Mesh {
     }
     mesh
 }
+
+#[cfg(test)]
+#[path = "grading_wheel_eye_port_tests.rs"]
+mod grading_wheel_eye_port_tests;

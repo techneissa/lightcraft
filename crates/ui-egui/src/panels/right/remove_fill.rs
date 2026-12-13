@@ -9,7 +9,7 @@ use lightcraft_develop::SpotFill;
 use lightcraft_engine::lama_fill::{DOWNLOAD_BYTES, Download};
 use serde_json::Value;
 
-use super::{LightcraftApp, Tokens, json, register, text_button};
+use super::{LightcraftApp, Tokens, json, register};
 
 /// The memory flag of the "Download LaMa?" question.
 fn ask_id() -> egui::Id {
@@ -100,10 +100,15 @@ fn ask(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
     let t = Tokens::get(ctx);
     let folder = app.session.lama.dir().map(|d| d.display().to_string()).unwrap_or_default();
-    let modal = egui::Modal::new(egui::Id::unique("lc-lama-ask-modal")).show(ctx, |ui| {
-        ui.set_width(380.0);
-        ui.label(egui::RichText::new(crate::i18n::tr("Download LaMa?")).font(t.semibold(15.0)).color(t.text));
-        ui.add_space(8.0);
+    let button = |name: &str, label: &str, primary| crate::dialogs::FooterSpec {
+        label: crate::i18n::tr(label).to_owned(),
+        name: format!("button:{name}"),
+        enabled: true,
+        primary,
+    };
+    let buttons = [button("lamaCancel", "Cancel", false), button("lamaDownload", "Download", true)];
+    let title = crate::i18n::tr("Download LaMa?").to_owned();
+    let answer = crate::dialogs::question(ctx, "lc-lama-ask", title, 380.0, &buttons, |ui| {
         ui.label(crate::i18n::tr("LaMa rebuilds large removed areas, and busy backgrounds, better than the Classic fill."));
         ui.add_space(4.0);
         ui.label(crate::i18n::tr_format!(
@@ -113,20 +118,9 @@ fn ask(app: &mut LightcraftApp, ctx: &egui::Context) {
         ui.label(egui::RichText::new(&folder).font(t.font(11.5)).color(t.text_dim));
         ui.add_space(4.0);
         ui.label(egui::RichText::new(crate::i18n::tr("Or copy big-lama.pt into that folder yourself.")).font(t.font(11.5)).color(t.text_dim));
-        ui.add_space(10.0);
-        let mut choice = None;
-        ui.horizontal(|ui| {
-            if text_button(ui, "lamaDownload", crate::i18n::tr("Download"), true).clicked() {
-                choice = Some(true);
-            }
-            if text_button(ui, "lamaCancel", crate::i18n::tr("Cancel"), false).clicked() {
-                choice = Some(false);
-            }
-        });
-        choice
     });
-    let choice = modal.inner.or(modal.should_close().then_some(false));
-    if let Some(download) = choice {
+    if let Some(answer) = answer {
+        let download = answer == crate::dialogs::Answer::Button(1);
         ctx.data_mut(|d| d.insert_temp(ask_id(), false));
         if download {
             match app.run("lama.download", json!({"confirm": true})) {

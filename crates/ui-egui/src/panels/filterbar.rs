@@ -2,7 +2,21 @@
 //! edited state and camera / lens / keyword pickers — every control drives `library.filter`.
 //! "Save as Smart Album…" keeps the current view as a live album; "Clear" resets the filter.
 
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, vec2};
+#[cfg(test)]
+#[path = "filterbar_actions_external155_tests.rs"]
+mod actions_external155_tests;
+#[cfg(test)]
+mod sdk_tests;
+#[cfg(test)]
+mod tests;
+
+use craft::ui::buttons::{Button, ToggleButton};
+use craft::ui::contract::{Bind, Props as _, Show as _};
+use craft::ui::controls::disclosure::DisclosureGlyph;
+use craft::ui::display::{Shade, Text};
+use craft::ui::primitives::IconSpec;
+use craft::ui::style::TypeRole;
+use egui::{Color32, Rect, Sense, Stroke, vec2};
 use lightcraft_catalog::{ColorLabel, Flag, MediaKind, RatingOp};
 use serde_json::{Value, json};
 
@@ -22,69 +36,204 @@ fn filter(app: &mut LightcraftApp, patch: Value) {
     let _ = app.run("library.filter", patch);
 }
 
-/// A small label before a group of controls.
-fn caption(ui: &mut egui::Ui, text: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(egui::RichText::new(crate::i18n::tr(text)).font(t.font(12.0)).color(t.text_dim));
+/// Whether this pass draws nothing the user can reach: a sizing or measuring run publishes no
+/// automation names and runs no command.
+fn measuring(ui: &egui::Ui) -> bool {
+    ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
 }
 
-/// A square toggle with an icon or a colour swatch.
-fn toggle(ui: &mut egui::Ui, id: &str, on: bool, tip: &str, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> egui::Response {
-    let t = Tokens::get(ui.ctx());
-    let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-    crate::widgets::announce_selected(&resp, crate::i18n::tr(tip), on);
-    register(ui, format!("filter:{id}"), r);
-    let p = ui.painter();
-    if on {
-        p.rect_filled(r, 5.0, t.tool_active);
-        p.rect_stroke(r, 5.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
-    } else if resp.hovered() {
-        p.rect_filled(r, 5.0, t.hover);
+/// A small label before a group of controls.
+fn caption(ui: &mut egui::Ui, text: &str) {
+    Text::new(crate::i18n::tr(text).to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+}
+
+/// What a filter toggle shows: one of the app's icons (in its own ink when `tint` is not
+/// transparent, else the framework button's), or a colour-label swatch.
+#[derive(craft::ui::contract::MemoProps)]
+enum FilterGlyph {
+    Icon { icon: Icon, tint: Color32 },
+    Swatch(Color32),
+}
+
+impl craft::ui::primitives::Glyph for FilterGlyph {
+    fn paint(&self, painter: &egui::Painter, _: &craft::ui::style::UiTokens, rect: Rect, color: Color32, _: bool) {
+        match self {
+            FilterGlyph::Icon { icon, tint } => {
+                let ink = if *tint == Color32::TRANSPARENT { color } else { *tint };
+                paint(painter, Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), *icon, ink);
+            }
+            FilterGlyph::Swatch(swatch) => {
+                painter.circle_filled(rect.center(), 5.5, *swatch);
+            }
+        }
     }
-    draw(
-        p,
-        r.shrink(5.0),
-        if on {
-            t.text
-        } else if resp.hovered() {
-            t.text_label
-        } else {
-            t.icon
-        },
-    );
-    resp.on_hover_text(crate::i18n::tr(tip))
+}
+
+/// A square toggle with an icon or a colour swatch: the framework's icon-only toggle button,
+/// published as `filter:<id>`. True when this pass switched it.
+fn toggle(ui: &mut egui::Ui, id: &str, on: bool, tip: &str, glyph: FilterGlyph) -> bool {
+    let label = crate::i18n::tr(tip).to_owned();
+    let out = ToggleButton::new(label.clone(), Bind::given(on))
+        .id(egui::Id::unique(("filter-toggle", id)))
+        .icon(IconSpec::glyph(&glyph))
+        .icon_only()
+        .tooltip(label)
+        .show(ui);
+    if measuring(ui) {
+        return false;
+    }
+    crate::widgets::register_response(format!("filter:{id}"), out.response.rect, &out.response);
+    ui.is_enabled() && out.events.committed().is_some()
+}
+
+/// A dropdown face: the framework push button showing `text` and the menu chevron, lit while its
+/// filter `active`, published as `dropdown:<id>`. The caller hangs a framework menu from the
+/// returned response.
+fn dropdown_face(ui: &mut egui::Ui, id: &str, text: &str, active: bool) -> egui::Response {
+    let shown = Button::new(text.to_owned())
+        .id(egui::Id::unique(("filter-dropdown", id)))
+        .size(craft::theme::ControlSize::Sm)
+        .variant(craft::theme::Variant::GHOST)
+        .selected(active)
+        .trailing_icon(DisclosureGlyph::dropdown())
+        .show(ui);
+    if !measuring(ui) {
+        crate::widgets::register_response(format!("dropdown:{id}"), shown.response.rect, &shown.response);
+    }
+    shown.response
 }
 
 /// A dropdown showing `current`; `items` are (label, filter patch, selected).
 fn picker(app: &mut LightcraftApp, ui: &mut egui::Ui, id: &str, current: &str, active: bool, items: Vec<(String, Value, bool)>) {
-    let t = Tokens::get(ui.ctx());
-    let r = crate::widgets::dropdown(
-        ui,
-        &format!("filter-{id}"),
-        if active && matches!(id, "camera" | "lens" | "keyword") { current } else { crate::i18n::tr(current) },
-        t.font(12.5),
-        if active { t.text } else { t.text_label },
-    );
-    if active {
-        ui.painter().rect_stroke(r.rect.expand(2.0), 4.0, Stroke::new(1.0, t.accent.gamma_multiply(0.7)), StrokeKind::Outside);
-    }
+    let user_names = matches!(id, "camera" | "lens" | "keyword");
+    let shown = if active && user_names { current.to_owned() } else { crate::i18n::tr(current).to_owned() };
+    let face = dropdown_face(ui, &format!("filter-{id}"), &shown, active);
     let mut chosen = None;
-    let shown = |(label, patch, _): &(String, Value, bool)| -> String {
-        if matches!(id, "camera" | "lens" | "keyword") && patch.get(id).is_some_and(|value| !value.is_null()) {
-            label.clone()
-        } else {
-            crate::i18n::tr(label).to_string()
-        }
+    // a sizing or measuring run shows no layer
+    if measuring(ui) {
+        return;
+    }
+    // a camera, lens or keyword the library names is data; the "Any …" row is a built-in label
+    let caption = |(label, patch, _): &(String, Value, bool)| -> String {
+        if user_names && patch.get(id).is_some_and(|value| !value.is_null()) { label.clone() } else { crate::i18n::tr(label).to_owned() }
     };
-    let find = crate::widgets::dropdown_search::before_menu(ui, &r, || items.iter().map(shown).collect());
-    crate::widgets::dropdown_search::menu(&r, &find, |ui| {
+    let find = crate::widgets::dropdown_search::before_menu(ui, &face, || items.iter().map(caption).collect());
+    crate::widgets::dropdown_search::menu(&face, &find, |ui| {
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-            chosen = find.list(ui, &items, |(_, _, sel)| *sel, shown).and_then(|i| items.get(i)).map(|(_, patch, _)| patch.clone());
+            chosen = find.list(ui, &items, |(_, _, sel)| *sel, caption).and_then(|i| items.get(i)).map(|(_, patch, _)| patch.clone());
         });
     });
     if let Some(p) = chosen {
         filter(app, p);
     }
+}
+
+/// The media-kind dropdown, its rows registered as `filter:kind-<value>`.
+fn kind_picker(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+    let choices = [
+        ("all", "All types"),
+        ("image", "Photos"),
+        ("raw", "Raw"),
+        ("video", "Videos"),
+        ("hdr", "HDR"),
+        ("panorama", "Panoramas"),
+        ("hdrPanorama", "HDR Panoramas"),
+    ];
+    let f = &app.session.filter;
+    let current = f.merged.clone().unwrap_or_else(|| {
+        match f.kind {
+            None => "all",
+            Some(MediaKind::Image) => "image",
+            Some(MediaKind::Raw) => "raw",
+            Some(MediaKind::Video) => "video",
+        }
+        .to_string()
+    });
+    let shown = choices.iter().find(|(value, _)| *value == current).map_or("Merged", |(_, label)| *label);
+    let active = f.kind.is_some() || f.merged.is_some();
+    let opener = dropdown_face(ui, "filter-kind", crate::i18n::tr(shown), active);
+    if measuring(ui) {
+        return;
+    }
+    // (fork: the list is searched by typing, as every dropdown of the filter bar)
+    let chosen = crate::widgets::dropdown_search::menu_pick_with(
+        ui,
+        &opener,
+        &choices,
+        |(value, _)| *value == current,
+        |(_, label)| crate::i18n::tr(label).to_owned(),
+        |_, (value, _), row| crate::widgets::register_response(format!("filter:kind-{value}"), row.rect, row),
+    )
+    .and_then(|i| choices.get(i))
+    .map(|(value, _)| *value);
+    if !measuring(ui)
+        && ui.is_enabled()
+        && let Some(value) = chosen
+    {
+        let patch = match value {
+            "all" => json!({"kind": null, "merged": null}),
+            "image" | "raw" | "video" => json!({"kind": value, "merged": null}),
+            "hdr" | "panorama" | "hdrPanorama" => json!({"kind": null, "merged": value}),
+            _ => return,
+        };
+        filter(app, patch);
+    }
+}
+
+/// Framework buttons own both pointer and keyboard activation; sizing must not publish targets or run actions.
+fn filter_action(ui: &mut egui::Ui, widget: &str, label: &str, enabled: bool) -> bool {
+    let enabled = enabled && ui.is_enabled();
+    let shown =
+        Button::new(crate::i18n::tr(label).to_owned()).id(egui::Id::unique(widget)).size(craft::theme::ControlSize::Sm).enabled(enabled).show(ui);
+    if measuring(ui) {
+        return false;
+    }
+    crate::widgets::register_response(widget, shown.response.rect, &shown.response);
+    enabled && shown.clicked()
+}
+
+/// The saved filters: find and apply one (right-click deletes it) or save the current filter.
+fn presets_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, filtering: bool) {
+    let t = Tokens::get(ui.ctx());
+    let face = dropdown_face(ui, "filterPresets", crate::i18n::tr("Presets"), false);
+    if measuring(ui) {
+        return;
+    }
+    register(ui, "button:filterPresets", face.rect);
+    let names: Vec<String> = app.session.filter_presets.iter().map(|f| f.name.clone()).collect();
+    let find = crate::widgets::dropdown_search::before_menu(ui, &face, || names.clone());
+    crate::widgets::dropdown_search::menu(&face, &find, |ui| {
+        if let Some(n) = find.picked(ui).and_then(|i| names.get(i)) {
+            let _ = app.run("filter.applyPreset", json!({"name": n}));
+            ui.close();
+        }
+        let all: Vec<usize> = (0..names.len()).collect();
+        for n in find.options(&all).iter().filter_map(|&i| names.get(i)) {
+            let r = ui.button(n);
+            find.row(ui, &r);
+            if r.clicked() {
+                let _ = app.run("filter.applyPreset", json!({"name": n}));
+                ui.close();
+            }
+            crate::widgets::context_menu(&r, |ui| {
+                if ui.button(crate::i18n::tr("Delete Preset")).clicked() {
+                    let _ = app.run("filter.deletePreset", json!({"name": n}));
+                }
+            });
+        }
+        if names.is_empty() {
+            ui.label(egui::RichText::new(crate::i18n::tr("No filter presets yet")).color(t.text_dim));
+        }
+        find.no_match(ui);
+        // saving is not a preset: it waits until the search is cleared
+        if find.filtering() {
+            return;
+        }
+        ui.separator();
+        if ui.add_enabled(filtering, egui::Button::new(crate::i18n::tr("Save Current Filter as Preset…"))).clicked() {
+            crate::panels::dialogs::prompt(app, "Save Filter Preset", "Preset name", "", "filter.savePreset", json!({}), "name");
+        }
+    });
 }
 
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
@@ -147,8 +296,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             _ => Color32::TRANSPARENT,
         };
         let icon = if on && flag == Flag::Pick { Icon::FlagPickFilled } else { icon };
-        let resp = toggle(ui, id, on, tip, |p, r, c| paint(p, r, icon, if color == Color32::TRANSPARENT { c } else { color }));
-        if resp.clicked() {
+        if toggle(ui, id, on, tip, FilterGlyph::Icon { icon, tint: color }) {
             filter(app, f.toggle_flag_patch(flag));
         }
     }
@@ -162,10 +310,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         let on = chosen.contains(&l);
         let name = format!("{l:?}").to_lowercase();
         let tip = crate::i18n::tr_format!("{} label (click more labels to show any of them)", crate::i18n::color_label(&app.session.catalog, l));
-        let resp = toggle(ui, &format!("label-{name}"), on, &tip, |p, r, _| {
-            p.circle_filled(r.center(), 5.5, label_color(l));
-        });
-        if resp.clicked() {
+        if toggle(ui, &format!("label-{name}"), on, &tip, FilterGlyph::Swatch(label_color(l))) {
             let mut next = chosen.clone();
             if on {
                 next.retain(|x| *x != l);
@@ -174,46 +319,25 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             }
             next.sort();
             let names: Vec<String> = next.iter().map(|x| format!("{x:?}").to_lowercase()).collect();
-            filter(app, json!({"label": Value::Null, "labels": names}));
+            filter(app, json!({"label": Value::Null, "labels": names, "unlabeled": f.unlabeled_shown()}));
         }
+    }
+    // the photos without a label, one more choice of the same multi-select (#5028)
+    let none_on = f.unlabeled_shown();
+    if toggle(
+        ui,
+        "label-none",
+        none_on,
+        "No label (click labels too to show any of them)",
+        FilterGlyph::Icon { icon: Icon::Circle, tint: Color32::TRANSPARENT },
+    ) {
+        let names: Vec<String> = chosen.iter().map(|x| format!("{x:?}").to_lowercase()).collect();
+        filter(app, json!({"label": Value::Null, "labels": names, "unlabeled": !none_on}));
     }
     ui.add_space(14.0);
 
-    // kind + edited
-    let kind_label = match f.kind {
-        None => "All types",
-        Some(MediaKind::Image) => "Photos",
-        Some(MediaKind::Raw) => "Raw",
-        Some(MediaKind::Video) => "Videos",
-    };
-    let kind_label = match f.merged.as_deref() {
-        Some("hdr") => "HDR",
-        Some("panorama") => "Panoramas",
-        Some("hdrPanorama") => "HDR Panoramas",
-        Some(_) => "Merged",
-        None => kind_label,
-    };
-    picker(
-        app,
-        ui,
-        "kind",
-        kind_label,
-        f.kind.is_some() || f.merged.is_some(),
-        [
-            ("All types", Value::Null, None),
-            ("Photos", json!("image"), Some(MediaKind::Image)),
-            ("Raw", json!("raw"), Some(MediaKind::Raw)),
-            ("Videos", json!("video"), Some(MediaKind::Video)),
-        ]
-        .into_iter()
-        .map(|(l, v, k)| (l.to_string(), json!({"kind": v, "merged": null}), f.kind == k && f.merged.is_none()))
-        .chain(
-            [("HDR", "hdr"), ("Panoramas", "panorama"), ("HDR Panoramas", "hdrPanorama")]
-                .into_iter()
-                .map(|(l, m)| (l.to_string(), json!({"kind": null, "merged": m}), f.merged.as_deref() == Some(m))),
-        )
-        .collect(),
-    );
+    // The media-kind flow uses the SDK; all other filter controls keep their existing paths.
+    kind_picker(app, ui);
     let edited_label = match f.edited {
         None => "Edited or not",
         Some(true) => "Edited",
@@ -228,6 +352,23 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         [("Edited or not", Value::Null, None), ("Edited", json!(true), Some(true)), ("Unedited", json!(false), Some(false))]
             .into_iter()
             .map(|(l, v, e)| (l.to_string(), json!({"edited": v}), f.edited == e))
+            .collect(),
+    );
+    // originals and their virtual copies, apart from the file type so the two combine (#5029)
+    let copy_label = match f.virtual_copy {
+        None => "Originals and copies",
+        Some(false) => "Originals",
+        Some(true) => "Virtual copies",
+    };
+    picker(
+        app,
+        ui,
+        "virtualCopy",
+        copy_label,
+        f.virtual_copy.is_some(),
+        [("Originals and copies", Value::Null, None), ("Originals", json!(false), Some(false)), ("Virtual copies", json!(true), Some(true))]
+            .into_iter()
+            .map(|(l, v, c)| (l.to_string(), json!({"virtualCopy": v}), f.virtual_copy == c))
             .collect(),
     );
 
@@ -250,52 +391,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // save / clear
     ui.add_space(14.0);
     let filtering = app.session.filter != Default::default();
-    let save = ui.add_enabled(filtering, egui::Button::new(egui::RichText::new(crate::i18n::tr("Save as Smart Album…")).font(t.font(12.5))));
-    register(ui, "button:filterSave", save.rect);
-    if save.clicked() {
+    if filter_action(ui, "button:filterSave", "Save as Smart Album…", filtering) {
         let _ = app.run("dialog.newSmartAlbum", json!({}));
     }
-    let clear = ui.add_enabled(filtering, egui::Button::new(egui::RichText::new(crate::i18n::tr("Clear")).font(t.font(12.5))));
-    register(ui, "button:filterClear", clear.rect);
-    if clear.clicked() {
+    if filter_action(ui, "button:filterClear", "Clear", filtering) {
         app.ui.search.clear();
         let _ = app.run("library.clearFilter", json!({}));
     }
     // filter presets: apply one, save the current filter, delete
-    let presets = crate::widgets::dropdown(ui, "filterPresets", crate::i18n::tr("Presets"), t.font(12.5), t.text);
-    register(ui, "button:filterPresets", presets.rect);
-    let names: Vec<String> = app.session.filter_presets.iter().map(|f| f.name.clone()).collect();
-    let find = crate::widgets::dropdown_search::before_menu(ui, &presets, || names.clone());
-    crate::widgets::dropdown_search::menu(&presets, &find, |ui| {
-        if let Some(n) = find.picked(ui).and_then(|i| names.get(i)) {
-            let _ = app.run("filter.applyPreset", json!({"name": n}));
-            ui.close();
-        }
-        let all: Vec<usize> = (0..names.len()).collect();
-        for n in find.options(&all).iter().filter_map(|&i| names.get(i)) {
-            let r = ui.button(n);
-            find.row(ui, &r);
-            if r.clicked() {
-                let _ = app.run("filter.applyPreset", json!({"name": n}));
-                ui.close();
-            }
-            crate::widgets::context_menu(&r, |ui| {
-                if ui.button(crate::i18n::tr("Delete Preset")).clicked() {
-                    let _ = app.run("filter.deletePreset", json!({"name": n}));
-                }
-            });
-        }
-        if names.is_empty() {
-            ui.label(egui::RichText::new(crate::i18n::tr("No filter presets yet")).color(t.text_dim));
-        }
-        find.no_match(ui);
-        // saving is not a preset: it waits until the search is cleared
-        if find.filtering() {
-            return;
-        }
-        ui.separator();
-        if ui.add_enabled(filtering, egui::Button::new(crate::i18n::tr("Save Current Filter as Preset…"))).clicked() {
-            crate::panels::dialogs::prompt(app, "Save Filter Preset", "Preset name", "", "filter.savePreset", json!({}), "name");
-        }
-    });
+    presets_menu(app, ui, filtering);
 }

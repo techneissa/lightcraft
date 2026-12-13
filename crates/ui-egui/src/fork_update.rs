@@ -214,7 +214,7 @@ fn http_get(url: &str) -> Result<Reply, String> {
     const UNREACHABLE: &str = "Can't Reach GitHub";
     let url = Url::parse(url).map_err(|_| UNREACHABLE.to_string())?;
     let cancel = AtomicBool::new(false);
-    let limits = Limits { connect: Duration::from_secs(10), stall: Duration::from_secs(15), cancel: &cancel };
+    let limits = Limits { connect: Duration::from_secs(10), stall: Duration::from_secs(15), cancel: &cancel, deadline: None };
     let headers = [
         ("Accept", "application/vnd.github+json".to_string()),
         ("User-Agent", "LightCraft-fork-update".to_string()),
@@ -419,37 +419,27 @@ pub fn window(app: &mut LightcraftApp, ctx: &egui::Context) {
     if !app.updates_rt.fork.window_open {
         return;
     }
-    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-    let mut again = false;
-    let mut install = false;
     let status = app.updates_rt.fork.status.clone();
-    let shown = egui::Window::new(crate::i18n::tr("LightCraft Updates"))
-        .order(egui::Order::Foreground)
-        .collapsible(false)
-        .resizable(false)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(ctx.content_rect().center())
-        .show(ctx, |ui| {
-            let r = ui.label(status.text());
-            crate::widgets::register(ui, "label:updateStatus", r.rect);
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if status.can_update() {
-                    let r = ui.button(crate::i18n::tr("Update"));
-                    crate::widgets::register(ui, "button:updateInstall", r.rect);
-                    install |= r.clicked();
-                }
-                let r = ui.add_enabled(status != Status::Checking, egui::Button::new(crate::i18n::tr("Check Again")));
-                crate::widgets::register(ui, "button:updateCheckAgain", r.rect);
-                again |= r.clicked();
-                let r = ui.button(crate::i18n::tr("Close"));
-                crate::widgets::register(ui, "button:updateClose", r.rect);
-                close |= r.clicked();
-            });
-        });
-    if let Some(w) = &shown {
-        crate::widgets::announce_dialog(ctx, &w.response, crate::widgets::Modal::Window);
+    let button = |name: &str, label: &str, enabled, primary| crate::dialogs::FooterSpec {
+        label: crate::i18n::tr(label).to_owned(),
+        name: format!("button:{name}"),
+        enabled,
+        primary,
+    };
+    let ready = status.can_update();
+    let mut buttons = vec![button("updateClose", "Close", true, false), button("updateCheckAgain", "Check Again", status != Status::Checking, false)];
+    if ready {
+        buttons.push(button("updateInstall", "Update", true, true));
     }
+    let title = crate::i18n::tr("LightCraft Updates").to_owned();
+    let answer = crate::dialogs::question(ctx, "lc-fork-updates", title, 320.0, &buttons, |ui| {
+        let r = ui.label(status.text());
+        crate::widgets::register(ui, "label:updateStatus", r.rect);
+    });
+    use crate::dialogs::Answer;
+    let close = matches!(answer, Some(Answer::Closed | Answer::Button(0)));
+    let again = answer == Some(Answer::Button(1));
+    let install = answer == Some(Answer::Button(2));
     if install {
         update(app);
     }

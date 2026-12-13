@@ -462,8 +462,8 @@ fn the_residual_look_is_off_by_default_and_empty_for_the_same_look() {
 #[test]
 fn the_residual_look_carries_a_cast_the_sliders_leave() {
     let src = scene(Kind::Canyon, 17);
-    // a look no slider makes: a green cast in the highlights only, and bluer shadows
-    let look = lightcraft_develop::ResidualLook { cast: [[0.0, -0.03], [0.0, 0.0], [-0.03, 0.0]], ..Default::default() };
+    // a look no slider makes: a green cast in the highlights only, and redder, bluer shadows
+    let look = lightcraft_develop::ResidualLook { cast: [[0.03, -0.03], [0.0, 0.0], [-0.03, 0.03]], ..Default::default() };
     let reference = render(&src, &edited(|d| d.look = look.clone()));
     let off = MatchOptions { grading: false, ..MatchOptions::default() };
     let without = fit_with(&src, &DevelopSettings::default(), &reference, &off);

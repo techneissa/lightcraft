@@ -314,8 +314,8 @@ pub fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: Tool) {
 /// icons were drawn this frame.
 pub fn drag(app: &mut LightcraftApp, ui: &mut egui::Ui, placed: &[(Tool, Rect)]) {
     let Some(dragged) = app.ui.dragging_tool else { return };
-    let (down, released, pos, esc) =
-        ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos(), i.key_pressed(egui::Key::Escape)));
+    let (down, released, pos) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos()));
+    let esc = crate::widgets::escape_pressed(ui.ctx());
     if esc {
         crate::widgets::take_escape(ui.ctx());
         app.ui.dragging_tool = None;

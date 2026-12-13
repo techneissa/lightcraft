@@ -35,6 +35,13 @@ fn targets(app: &LightcraftApp, id: &str, params: &Value) -> Vec<PhotoId> {
     }
 }
 
+/// The photos of Recently Deleted, as Empty Recently Deleted asks about them.
+fn asked_about(app: &LightcraftApp) -> Vec<PhotoId> {
+    let mut ids = targets(app, EMPTY, &Value::Null);
+    ids.sort_unstable_by_key(|id| id.0);
+    ids
+}
+
 /// A menu, context-menu or key run of Delete Permanently / Empty Recently Deleted: with Ask Each
 /// Time it opens the dialog (nothing runs yet), else it runs with the setting's choice and says
 /// what happened. `None`: not one of these commands, or `files` was given: run as usual.
@@ -49,6 +56,7 @@ pub(crate) fn run_item(app: &mut LightcraftApp, id: &str, params: &mut Value) ->
     }
     let local = ids.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| p.local)).count();
     let Some(files) = app.ui.settings.delete_files.param() else {
+        app.ui.empty_asked = (id == EMPTY).then(|| (app.session.library_generation(), asked_about(app)));
         app.ui.dialog = Some(Dialog::DeletePermanently { count: n, local, empty: id == EMPTY, files: "trash".into() });
         return Some(Ok(Value::Null));
     };
@@ -165,31 +173,21 @@ pub(crate) fn body(ui: &mut egui::Ui, t: &Tokens, dlg: &Dialog) {
     }
 }
 
-/// The second button: Keep Files, left of the confirm. It confirms with the files kept (Local
-/// photos' files still go to the Trash: the engine does that).
-fn extra(kind: std::mem::Discriminant<Dialog>) -> crate::button::Button<'static> {
-    crate::button::Button::new(crate::i18n::tr("Keep Files")).widget("button:dialogKeepFiles").id_salt(kind).min_width(72.0)
+/// The second button of a set with library photos in it, which have files to keep: Keep Files, between Cancel and the
+/// confirm.
+pub(super) fn extra_button(dlg: &Dialog) -> Option<super::FooterSpec> {
+    matches!(dlg, Dialog::DeletePermanently { count, local, .. } if local < count).then(|| super::FooterSpec {
+        label: crate::i18n::tr("Keep Files").to_string(),
+        name: "button:dialogKeepFiles".into(),
+        enabled: true,
+        primary: false,
+    })
 }
 
-/// The room the second button takes in the button row (with the gap before it).
-pub(crate) fn extra_width(ui: &egui::Ui, dlg: &Dialog) -> f32 {
-    if has_extra(dlg) { extra(std::mem::discriminant(dlg)).desired_size(ui).x + ui.spacing().item_spacing.x } else { 0.0 }
-}
-
-/// Only a set with library photos in it has files to keep.
-fn has_extra(dlg: &Dialog) -> bool {
-    matches!(dlg, Dialog::DeletePermanently { count, local, .. } if local < count)
-}
-
-pub(crate) fn extra_button(ui: &mut egui::Ui, dlg: &mut Dialog, confirm: &mut bool) {
-    if !has_extra(dlg) {
-        return;
-    }
-    let b = extra(std::mem::discriminant(&*dlg));
-    let Dialog::DeletePermanently { files, .. } = dlg else { return };
-    if b.show(ui).clicked() {
+/// Keep Files was chosen: the confirm leaves the files on disk.
+pub(super) fn keep_files(dlg: &mut Dialog) {
+    if let Dialog::DeletePermanently { files, .. } = dlg {
         *files = "keep".into();
-        *confirm = true;
     }
 }
 
@@ -197,6 +195,19 @@ pub(crate) fn extra_button(ui: &mut egui::Ui, dlg: &mut Dialog, confirm: &mut bo
 pub(crate) fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     let Dialog::DeletePermanently { empty, files, .. } = dlg else { return Ok(Value::Null) };
     let id = if *empty { EMPTY } else { DELETE };
+    if let Some((library, asked)) = app.ui.empty_asked.take().filter(|_| *empty) {
+        // another library opened, or photos trashed or restored meanwhile (an agent, a command):
+        // the question no longer says what would be removed (#4894)
+        if library != app.session.library_generation() {
+            return Err(crate::i18n::tr("Another library was opened since you were asked: nothing was removed").to_string());
+        }
+        if asked_about(app) != asked {
+            return Err(crate::i18n::tr(
+                "Recently Deleted changed since you were asked: nothing was removed. Choose Empty Recently Deleted again to see what it holds now.",
+            )
+            .to_string());
+        }
+    }
     // (the error is told in the toast: the dialog closes either way)
     let _ = run(app, id, json!({}), files);
     Ok(Value::Null)

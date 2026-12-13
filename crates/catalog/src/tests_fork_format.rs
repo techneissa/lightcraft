@@ -244,7 +244,9 @@ fn assert_untouched(m: &MemStore, newer: bool) {
 #[test]
 fn what_this_build_cannot_read_is_refused_untouched() {
     let c = Catalog::new();
-    for (format, version, newer) in [(FORK_FORMAT, VERSION + 1, true), (OFFICIAL_FORMAT, 15, true), ("lightcraft-catalog-other", 1, false)] {
+    for (format, version, newer) in
+        [(FORK_FORMAT, VERSION + 1, true), (OFFICIAL_FORMAT, OFFICIAL_VERSION + 1, true), ("lightcraft-catalog-other", 1, false)]
+    {
         let m = MemStore::new();
         m.set(SNAPSHOT, snapshot(format, version, 0, &c.to_snapshot()));
         assert_untouched(&m, newer);

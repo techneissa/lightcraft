@@ -20,7 +20,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::LightcraftApp;
-use crate::widgets::register;
 
 pub mod drag;
 #[cfg(test)]
@@ -42,12 +41,13 @@ pub enum EditSection {
     LensBlur,
     /// Fork (issue #288, `fork/relight.md`).
     Relight,
+    ChannelMixer,
     Calibration,
 }
 
 impl EditSection {
     /// Every section, in the order the panel starts with.
-    pub const ALL: [EditSection; 10] = [
+    pub const ALL: [EditSection; 11] = [
         EditSection::Light,
         EditSection::Color,
         EditSection::ColorSwap,
@@ -57,6 +57,7 @@ impl EditSection {
         EditSection::Optics,
         EditSection::LensBlur,
         EditSection::Relight,
+        EditSection::ChannelMixer,
         EditSection::Calibration,
     ];
 
@@ -72,6 +73,7 @@ impl EditSection {
             EditSection::Optics => "optics",
             EditSection::LensBlur => "lensBlur",
             EditSection::Relight => "relight",
+            EditSection::ChannelMixer => "channelMixer",
             EditSection::Calibration => "calibration",
         }
     }
@@ -88,6 +90,7 @@ impl EditSection {
             EditSection::Optics => "Optics",
             EditSection::LensBlur => "Lens Blur",
             EditSection::Relight => "Relight",
+            EditSection::ChannelMixer => "Channel Mixer",
             EditSection::Calibration => "Calibration",
         }
     }
@@ -363,47 +366,41 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
 /// show or hide any, show all, reset. Widgets `editSectionMenu:moveUp`, `:moveDown`, `:hide`,
 /// `:section:<id>`, `:showAll` and `:reset`.
 pub fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, on: &str) {
+    use crate::widgets::{menu_divider, menu_row};
     let mut run = None;
     if let Some(section) = EditSection::from_id(on) {
-        ui.separator();
+        menu_divider(ui);
         for (up, label, widget) in [(true, "Move Up", "editSectionMenu:moveUp"), (false, "Move Down", "editSectionMenu:moveDown")] {
-            let item = ui.add_enabled(app.ui.edit_sections.can_move(section, up), egui::Button::new(crate::i18n::tr(label)));
-            register(ui, widget, item.rect);
-            if item.clicked() {
+            let can_move = app.ui.edit_sections.can_move(section, up);
+            if menu_row(ui, widget, Some(widget), crate::i18n::tr(label), None, false, can_move) {
                 run = Some(("view.editSectionMove", json!({"section": section.id(), "direction": if up { "up" } else { "down" }})));
             }
         }
         let can_hide = app.ui.edit_sections.shown().len() > 1;
-        let hide = ui.add_enabled(can_hide, egui::Button::new(crate::i18n::tr("Hide This Section")));
-        register(ui, "editSectionMenu:hide", hide.rect);
-        if hide.clicked() {
+        if menu_row(ui, "editSectionMenu:hide", Some("editSectionMenu:hide"), crate::i18n::tr("Hide This Section"), None, false, can_hide) {
             run = Some(("view.editSectionShow", json!({"section": section.id(), "show": false})));
         }
     }
-    ui.separator();
+    menu_divider(ui);
     for s in app.ui.edit_sections.sections() {
-        let item = ui.selectable_label(!s.hidden, crate::i18n::tr(s.id.title()));
-        register(ui, format!("editSectionMenu:section:{}", s.id.id()), item.rect);
-        if item.clicked() {
+        let widget = format!("editSectionMenu:section:{}", s.id.id());
+        if menu_row(ui, widget.as_str(), Some(widget.as_str()), crate::i18n::tr(s.id.title()), None, !s.hidden, true) {
             run = Some(("view.editSectionShow", json!({"section": s.id.id(), "show": s.hidden})));
         }
     }
-    ui.separator();
-    let show_all = ui.add_enabled(app.ui.edit_sections.any_hidden(), egui::Button::new(crate::i18n::tr("Show All Sections")));
-    register(ui, "editSectionMenu:showAll", show_all.rect);
-    if show_all.clicked() {
+    menu_divider(ui);
+    let any_hidden = app.ui.edit_sections.any_hidden();
+    if menu_row(ui, "editSectionMenu:showAll", Some("editSectionMenu:showAll"), crate::i18n::tr("Show All Sections"), None, false, any_hidden) {
         let order = app.ui.edit_sections.to_json()["order"].clone();
         run = Some(("view.editSections", json!({"order": order, "hidden": []})));
     }
-    let reset = ui.add_enabled(!app.ui.edit_sections.is_default(), egui::Button::new(crate::i18n::tr("Reset to Default")));
-    register(ui, "editSectionMenu:reset", reset.rect);
-    if reset.clicked() {
+    let changed = !app.ui.edit_sections.is_default();
+    if menu_row(ui, "editSectionMenu:reset", Some("editSectionMenu:reset"), crate::i18n::tr("Reset to Default"), None, false, changed) {
         run = Some(("view.editSectionsReset", json!({})));
     }
-    if let Some((id, params)) = run {
-        if let Err(e) = app.run(id, params) {
-            app.toast(ui.ctx(), e);
-        }
-        ui.close();
+    if let Some((id, params)) = run
+        && let Err(e) = app.run(id, params)
+    {
+        app.toast(ui.ctx(), e);
     }
 }

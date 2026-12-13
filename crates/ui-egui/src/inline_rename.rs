@@ -191,7 +191,7 @@ fn edit_styled(
             child.spacing_mut().interact_size.y = 0.0;
             field.font(font).margin(egui::Margin::symmetric(LABEL_PAD as i8, 1)).show(&mut child)
         }
-        None => field.show(&mut child),
+        None => field.compact().show(&mut child),
     };
     memo.frames = memo.frames.saturating_add(1);
     memo.text = text.clone();

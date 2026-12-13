@@ -121,6 +121,7 @@ mod tests {
             denoise: None,
             camera_profile: None,
             outliers: false,
+            lens: None,
             reduced: None,
             options: Default::default(),
         };

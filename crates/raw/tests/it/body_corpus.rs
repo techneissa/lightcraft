@@ -15,6 +15,8 @@ fn corpus() -> PathBuf {
 }
 
 /// Green of the decoded mosaic against the camera's embedded JPEG on a `gw × gh` grid of the active area.
+/// The JPEG keeps its stored orientation, as the mosaic does: turned upright, a portrait shot (the X100VI's
+/// preview is rotated 270°) no longer lines up with the sensor grid.
 fn green_vs_camera_jpeg(raw: &lightcraft_raw::RawImage, jpeg: &[u8], gw: usize, gh: usize) -> f64 {
     // the mosaic is in sensor order, so the JPEG stays so too: a camera that stores a portrait shot as a rotated
     // landscape file (the X100VI) would otherwise come back turned upright and match nothing

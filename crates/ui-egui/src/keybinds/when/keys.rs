@@ -252,7 +252,8 @@ impl Context {
         c.set_flag(GRID_VIEW, crate::shortcuts::library_grid(app));
         c.set(
             TOOL,
-            match app.ui.right {
+            // (a tool panel outlives its view in `ui.right`: elsewhere it is not on screen, and no tool is)
+            match crate::shortcuts::shown_panel(app) {
                 RightPanel::None => 0,
                 RightPanel::Edit | RightPanel::Profiles => 1,
                 RightPanel::Crop => 2,
@@ -268,7 +269,7 @@ impl Context {
             },
         );
         c.set_flag(BRUSH, app.ui.tool == "brush");
-        c.set_flag(TEXT_FOCUS, app.text_focus || ctx.egui_wants_keyboard_input());
+        c.set_flag(TEXT_FOCUS, app.text_focus || crate::text_field::typing(ctx));
         c.set_flag(DIALOG_OPEN, app.ui.dialog.is_some());
         c.set_flag(PALETTE_OPEN, app.ui.palette.is_some());
         c.set_flag(HAS_PHOTO, app.session.active().is_some());

@@ -86,26 +86,20 @@ fn ask(app: &mut LightcraftApp, ctx: &egui::Context, sets: &[Value]) {
     let label = set["label"].as_str().unwrap_or("").to_string();
     let mb = set["missingBytes"].as_u64().unwrap_or(0).div_ceil(1_000_000);
     let folder = app.session.parsing.models_dir().map(|d| d.display().to_string()).unwrap_or_default();
-    let modal = egui::Modal::new(egui::Id::unique("lc-parsing-ask-modal")).show(ctx, |ui| {
-        ui.set_width(400.0);
-        ui.label(RichText::new(crate::i18n::tr_format!("Download the {} Models?", label)).font(t.semibold(15.0)).color(t.text));
-        ui.add_space(8.0);
+    let button = |name: &str, label: &str, primary| crate::dialogs::FooterSpec {
+        label: crate::i18n::tr(label).to_owned(),
+        name: format!("button:{name}"),
+        enabled: true,
+        primary,
+    };
+    let buttons = [button("parsingCancel", "Cancel", false), button("parsingDownload", "Download", true)];
+    let title = crate::i18n::tr_format!("Download the {} Models?", label);
+    let answer = crate::dialogs::question(ctx, "lc-parsing-ask", title, 400.0, &buttons, |ui| {
         ui.label(crate::i18n::tr_format!("They are a {} MB download from huggingface.co, kept in the folder LightCraft shares with PhotoCraft:", mb));
         ui.label(RichText::new(&folder).font(t.font(11.5)).color(t.text_dim));
-        ui.add_space(10.0);
-        let mut choice = None;
-        ui.horizontal(|ui| {
-            if text_button(ui, "parsingDownload", "Download", true).clicked() {
-                choice = Some(true);
-            }
-            if text_button(ui, "parsingCancel", "Cancel", false).clicked() {
-                choice = Some(false);
-            }
-        });
-        choice
     });
-    let choice = modal.inner.or(modal.should_close().then_some(false));
-    if let Some(download) = choice {
+    if let Some(answer) = answer {
+        let download = answer == crate::dialogs::Answer::Button(1);
         ctx.data_mut(|d| d.remove::<String>(ask_id()));
         if download {
             // the set is used once its download has finished; a download that stops or fails changes nothing

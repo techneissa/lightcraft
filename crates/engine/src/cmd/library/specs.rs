@@ -114,6 +114,21 @@ fn folder_paths(v: &Value, c: &str) -> Result<Vec<String>> {
     Ok(out)
 }
 
+/// The photos in Recently Deleted and how many distinct files on disk they use (virtual copies share
+/// their original's file; photos without a file count none). One count for Empty Recently Deleted and
+/// the question it asks first, so the two cannot differ.
+pub fn recently_deleted_files(catalog: &lightcraft_catalog::Catalog) -> (Vec<PhotoId>, usize) {
+    let mut ids = Vec::new();
+    let mut files = std::collections::HashSet::new();
+    for p in catalog.photos().filter(|p| p.in_recently_deleted()) {
+        ids.push(p.id);
+        if let lightcraft_catalog::Source::File { path } = &p.source {
+            files.insert(path.as_str());
+        }
+    }
+    (ids, files.len())
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         // ---- view source / filter / sort
@@ -172,7 +187,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Filter",
             [],
             None,
-            "partial Filter: {text?, rating?, ratingOp?: atLeast|exactly|atMost, ratings?: [0..5] (any of these star ratings, 0 = unrated; the bottom bar's stars dropdown), flag?: pick|reject|none|null, flags?: [pick|reject|none] (any of these; the bottom bar's flag buttons; setting one of rating/ratings or flag/flags clears the other so the filter bar and the quick filters show one state), label?, kind?, merged?: hdr|panorama|hdrPanorama|any, edited?, date?, libraryFolder?: a path from library.folders, keyword?, person?, camera?}",
+            "partial Filter: {text?, rating?, ratingOp?: atLeast|exactly|atMost, ratings?: [0..5] (any of these star ratings, 0 = unrated; the bottom bar's stars dropdown), flag?: pick|reject|none|null, flags?: [pick|reject|none] (any of these; the bottom bar's flag buttons; setting one of rating/ratings or flag/flags clears the other so the filter bar and the quick filters show one state), label?, labels?: [red|yellow|green|blue|purple] (any of them; [] = no constraint), unlabeled?: bool (the photos without a label, one more choice of `labels`), kind?, merged?: hdr|panorama|hdrPanorama|any, edited?, virtualCopy?: bool (true: only virtual copies, false: only originals), date?, libraryFolder?: a path from library.folders, keyword?, person?, camera?}",
             always,
             |s, p| {
                 let mut v = serde_json::to_value(&s.filter).unwrap_or_default();
@@ -405,11 +420,8 @@ pub fn specs() -> Vec<CommandSpec> {
                 if on != s.hold_view {
                     let was = s.hold_view;
                     s.hold_view = on;
-                    if let Err(e) = s.save_prefs() {
-                        // not kept: not changed either, so asking again does what was asked
-                        s.hold_view = was;
-                        return Err(e);
-                    }
+                    // not kept: not changed either, so asking again does what was asked
+                    s.save_prefs_or_undo(|s| s.hold_view = was)?;
                     s.refresh_view();
                 }
                 Ok(json!({"hold": s.hold_view}))
@@ -502,7 +514,7 @@ pub fn specs() -> Vec<CommandSpec> {
             s.selection = Selection { active: s.selection.active.filter(|a| vis.contains(a)).or(vis.first().copied()), ids: vis };
             Ok(json!({"selected": s.selection.ids.len()}))
         }),
-        cmd!(query "library.devices", "Cameras and Cards", [], None, "{} → [{name, path (its DCIM folder), root}] — mounted volumes with a DCIM folder", always, |_, _| {
+        cmd!(read "library.devices", "Cameras and Cards", [], None, "{} → [{name, path (its DCIM folder), root}] — mounted volumes with a DCIM folder", always, |_, _| {
             Ok(serde_json::to_value(crate::devices::devices_now()).unwrap_or_default())
         }),
         cmd!(query "photo.copyMetadata", "Copy Metadata", ["Photo", "Metadata"], Some("Cmd+Alt+Shift+C"), "{} — title, caption, copyright (notice, status, usage terms, info URL), creator, location and keywords of the active photo", has_active, |s, _| {
@@ -795,16 +807,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "Empty Recently Deleted",
             ["Photo"],
             None,
-            "{files?: \"keep\" | \"trash\"} → {deleted, trashed: [path], failed: [[path, error]], note?} — removes every photo in Recently Deleted from the library; files: \"keep\" (default) leaves the files of library photos on disk, \"trash\" moves them and their XMP sidecars to the system Trash; the files of Local photos (browsed from a folder, never in the library) always go to the Trash, either way (not a file another photo in the library still uses; a photo whose file can't be moved stays; undo brings back the photos, not the files)",
+            "{files?: \"keep\" | \"trash\"} → {deleted, filesKept, trashed: [path], failed: [[path, error]], note?} — removes every photo in Recently Deleted from the library; files: \"keep\" (default) leaves the files of library photos on disk, \"trash\" moves them and their XMP sidecars to the system Trash; the files of Local photos (browsed from a folder, never in the library) always go to the Trash, either way (not a file another photo in the library still uses; a photo whose file can't be moved stays; undo brings back the photos, not the files; filesKept counts the files that stay on disk)",
             always,
             |s, p| {
                 let files = crate::file_trash::FilesChoice::from_params(p, "library.emptyRecentlyDeleted")?;
-                let ids: Vec<PhotoId> = s.catalog.photos().filter(|p| p.in_recently_deleted()).map(|p| p.id).collect();
+                let (ids, _) = recently_deleted_files(&s.catalog);
+                let on_disk: std::collections::HashSet<String> = ids
+                    .iter()
+                    .filter_map(|id| match s.catalog.photo(*id).map(|p| &p.source) {
+                        Some(lightcraft_catalog::Source::File { path }) => Some(path.clone()),
+                        _ => None,
+                    })
+                    .collect();
                 if ids.is_empty() {
-                    return Ok(json!({"deleted": 0, "trashed": [], "failed": []}));
+                    return Ok(json!({"deleted": 0, "filesKept": 0, "trashed": [], "failed": []}));
                 }
-                let r = s.delete_permanently_with(&ids, files, "Empty Recently Deleted")?;
+                let mut r = s.delete_permanently_with(&ids, files, "Empty Recently Deleted")?;
                 s.selection = Selection::default();
+                let trashed: std::collections::HashSet<&str> = r["trashed"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                let files_kept = on_disk.iter().filter(|p| !trashed.contains(p.as_str())).count();
+                drop(trashed);
+                r["filesKept"] = json!(files_kept);
                 Ok(r)
             }
         ),
@@ -871,11 +894,14 @@ pub fn specs() -> Vec<CommandSpec> {
                 // photos whose lens cannot give the focal length or aperture asked for: the call changes none of them
                 let mut refused: Vec<(String, String)> = Vec::new();
                 let total = targets.len();
+                let mut owned = Vec::new();
                 for id in targets {
                     let Some(ph) = s.catalog.photo(id) else { continue };
                     let mut m = ph.meta.clone();
                     if let Some(g) = gps {
                         m.gps = g;
+                        // the position typed in is LightCraft's: its sidecar follows it, cleared too
+                        owned.push(id);
                     }
                     if let Some(st) = status {
                         m.copyright_status = st;
@@ -938,14 +964,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     return Err(crate::cmd::exif_edit::refused_error("photo.setMeta", &refused, total));
                 }
                 let n = ops.len();
-                let gps_targets: Vec<PhotoId> = if gps.is_some() {
-                    ops.iter().filter_map(|o| if let Op::SetMeta { id, .. } = o { Some(*id) } else { None }).collect()
-                } else {
-                    vec![]
-                };
                 s.commit("Edit Info", Op::Batch { ops })?;
-                // the position typed in is LightCraft's: its sidecar follows it, cleared too
-                s.gps_edited.extend(gps_targets);
+                // marked once the commit landed (a refused one marks nothing)
+                s.own_gps(owned);
                 // keywords just added become the Recent Keywords set
                 let added: Vec<String> = strs("addKeywords").unwrap_or_default().into_iter().chain(strs("keywords").unwrap_or_default()).collect();
                 if n > 0 && !added.is_empty() {
@@ -984,7 +1005,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "New Smart Album…",
             [],
             None,
-            "{name, rules?: partial Filter (rating, ratingOp, flag, flags, label, labels, kind, edited, keyword, camera, lens, dateFrom, dateTo, date, text, album, ruleSet: {match: all|any|none, rules: [{field, op, value} | {group: ruleSet}]} — see album.ruleFields), parent?: folderId} — without `rules`, saves the current view (source + filter)",
+            "{name, rules?: partial Filter (rating, ratingOp, flag, flags, label, labels, unlabeled, kind, edited, virtualCopy?: bool (true: only virtual copies, false: only originals), keyword, camera, lens, dateFrom, dateTo, date, text, album, ruleSet: {match: all|any|none, rules: [{field, op, value} | {group: ruleSet}]} — see album.ruleFields), parent?: folderId} — without `rules`, saves the current view (source + filter)",
             always,
             |s, p| {
                 let name = str_param(p, "name").unwrap_or("Smart Album").trim().to_string();
@@ -1002,7 +1023,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 Ok(json!({"id": id.0, "count": s.catalog.album_count(id)}))
             }
         ),
-        cmd!(query "album.ruleFields", "Smart Album Rule Fields", [], None, "{} → [{field, label, kind (text|keywords|number|date|choice|bool|album: an album id|area: {south, west, north, east} in degrees, east < west wraps across ±180°|circle: {lat, lon, radius} in degrees and metres, 1 m–1000 km), group (field-menu submenu, null at the top level), ops: [{op, label}], choices? (ids), choiceLabels? ({id: label})}] for ruleSet rules, in menu order", always, |_, _| {
+        cmd!(read "album.ruleFields", "Smart Album Rule Fields", [], None, "{} → [{field, label, kind (text|keywords|number|date|choice|bool|album: an album id|area: {south, west, north, east} in degrees, east < west wraps across ±180°|circle: {lat, lon, radius} in degrees and metres, 1 m–1000 km), group (field-menu submenu, null at the top level), ops: [{op, label}], choices? (ids), choiceLabels? ({id: label})}] for ruleSet rules, in menu order", always, |_, _| {
             use lightcraft_catalog::rules::{FIELDS, Kind, field_group, ops_for};
             Ok(json!(FIELDS
                 .iter()
@@ -1547,7 +1568,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Review Import",
             [],
             None,
-            "{paths: [file or folder (recursive)]} → {candidates: [{path, name, format, kind, width, height, fileSize, captured, duplicate?: path|content, existing?, error?, previewOnly?: why a raw can only be shown from its embedded preview}], duplicates, scanned, scanLimited: bool (the folder walk stopped at its scan limit: there may be more photos), skipped: {unreadable (folders that could not be listed), unsupported (files in the folders that are not a supported photo type, XMP sidecars not counted; a file named in paths is always tried)}} — nothing is added",
+            "{paths: [file or folder (recursive)]} → {candidates: [{path, name, format, kind, width, height, fileSize, captured, duplicate?: path|content, existing?, error?, previewOnly?: why a raw can only be shown from its embedded preview}], duplicates, scanned, scanLimited: bool (the folder walk stopped at its scan limit: there may be more photos), skipped: {unreadable (folders that could not be listed), unsupported (files in the folders that are not a supported photo type, XMP sidecars not counted; a file named in paths is always tried)}} — nothing is added. Folder scans skip the library's managed folders; explicitly selected files are still attempted.",
             always,
             |s, p| {
                 let paths = strs(p, "paths");
@@ -1570,7 +1591,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Photos",
             ["File"],
             Some("Cmd+Shift+I"),
-            "{paths: [file or folder (recursive)], mode?: add|copy|move (add = reference the files in place; copy = into the library's Originals/YYYY/YYYY-MM-DD/; move = as copy, then each original and its XMP sidecars are removed from the source — only after the copy is verified (a hard link on the same volume, else copied, synced and compared byte for byte) and its catalog record is saved; failed, duplicate and unchecked files keep their sources; a taken name gets -1, -2…; undo removes the photos from the library but leaves the files at the destination), destination?: folder for copies / moves, organize?: date (YYYY/YYYY-MM-DD) | month (YYYY/YYYY-MM) | flat | a folder template, e.g. `{date:%Y}/{date:%Y%m%d}` → 2026/20260114 (the template's `/` make the folders, each level expanded with the rename tokens and made a safe folder name: never outside the destination; must be relative, no `..`; a level with missing metadata is `unknown`) — dated by capture time, else the import time, rename?: file-name template for copies, original extension added (tokens: {name} {num} {seq} {seq:N} {date} {date:%Y%m%d} {folder} {camera} {lens} {iso} {rating} {title} {creator} {ext}; photo.renameTokens explains each; blank = keep names), renameStart?: 1 (must fit this platform; later files are reported failed if the sequence runs out), metadataPreset?: name, dng?: bool (copy raws as DNG; copy only), local?: bool (browsing: the photos stay out of the library, like library.browse; not with move), album?: albumId, albumName?: new album, preset?: presetId, recipe?: [{id: a plain develop control (develop.controls; no white balance, geometry or crop), value}] (a batch-edit recipe: each control is set to its value, clamped to the control's range, on every photo this import adds, after its sidecar, camera default and preset, as one extra History step named Import adjustments; a photo the library already has — a duplicate, one restored from Recently Deleted, one joined from a browsed folder — is not changed; a control a recipe may not name is refused before anything is imported; preset.saveRecipe keeps a recipe for reuse), keywords?: [..], onDeleted?: restore|skip|fresh (a file that is in Recently Deleted: restore (default) = bring the photo back with its edits — relinked to the file when its own is gone, skip = leave it there and say so, fresh = delete the trashed record and import the file as new)} → {imported, duplicates: [{path, existing, reason, existingDeleted?}], restored?: [photoId], failed, skipped: {unreadable, unsupported} (what the folder walk left out, as library.importPreview counts it; a file named in paths is always tried, so it is never counted here), warnings?: [{path, code: cameraProfile|uprightGeometry|unmappedXmp, profile?, mode?: off|auto|level|vertical|full|guided|unknown, fields?}], moved?: [{from, to, sidecars?}], kept?: [{path, reason}] (move: sources left in place and why), album?}",
+            "{paths: [file or folder (recursive)], mode?: add|copy|move (add = reference the files in place; copy = into the library's Originals/YYYY/YYYY-MM-DD/; move = as copy, then each original and its XMP sidecars are removed from the source — only after the copy is verified (a hard link on the same volume, else copied, synced and compared byte for byte) and its catalog record is saved; failed, duplicate and unchecked files keep their sources; a taken name gets -1, -2…; undo removes the photos from the library but leaves the files at the destination), destination?: folder for copies / moves, organize?: date (YYYY/YYYY-MM-DD) | month (YYYY/YYYY-MM) | flat | a folder template, e.g. `{date:%Y}/{date:%Y%m%d}` → 2026/20260114 (the template's `/` make the folders, each level expanded with the rename tokens and made a safe folder name: never outside the destination; must be relative, no `..`; a level with missing metadata is `unknown`) — dated by capture time, else the import time, rename?: file-name template for copies, original extension added (tokens: {name} {num} {seq} {seq:N} {date} {date:%Y%m%d} {folder} {camera} {lens} {iso} {rating} {title} {creator} {ext}; photo.renameTokens explains each; blank = keep names), renameStart?: 1 (must fit this platform; later files are reported failed if the sequence runs out), metadataPreset?: name, dng?: bool (copy raws as DNG; copy only), backup?: folder (copy or move: each file the import copies or moves is also copied here, under the same folders and name as in the destination — a mirror of it — and verified like the main copy; a bad backup copy is removed and reported, a different file already at its place is left alone and reported; must be outside the destination and not contain it; a move keeps the original of a photo with no backup copy), local?: bool (browsing: the photos stay out of the library, like library.browse; not with move), album?: albumId, albumName?: new album, preset?: presetId, recipe?: [{id: a plain develop control (develop.controls; no white balance, geometry or crop), value}] (a batch-edit recipe: each control is set to its value, clamped to the control's range, on every photo this import adds, after its sidecar, camera default and preset, as one extra History step named Import adjustments; a photo the library already has — a duplicate, one restored from Recently Deleted, one joined from a browsed folder — is not changed; a control a recipe may not name is refused before anything is imported; preset.saveRecipe keeps a recipe for reuse), keywords?: [..], onDeleted?: restore|skip|fresh (a file that is in Recently Deleted: restore (default) = bring the photo back with its edits — relinked to the file when its own is gone, skip = leave it there and say so, fresh = delete the trashed record and import the file as new)} → {imported, duplicates: [{path, existing, reason, existingDeleted?}], restored?: [photoId], failed, skipped: {unreadable, unsupported} (what the folder walk left out, as library.importPreview counts it; a file named in paths is always tried, so it is never counted here), warnings?: [{path, code: cameraProfile|uprightGeometry|unmappedXmp, profile?, mode?: off|auto|level|vertical|full|guided|unknown, fields?}], moved?: [{from, to, sidecars?}], kept?: [{path, reason}] (move: sources left in place and why), backups?: [{path, to}] (backup: the copy in the destination and its backup), backupFailed?: [{path, reason}] (backup: imported photos with no backup copy, and why), album?}. Folder scans skip the library's managed folders; explicitly selected files are still attempted.",
             always,
             |s, p| {
                 let req = import_params(s, p)?;

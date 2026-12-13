@@ -205,6 +205,29 @@ pub fn radial_falloff(r: f32, f: f32) -> f32 {
     1.0 - smooth(1.0 - f.max(0.01), 1.0, r)
 }
 
+/// How many masks a render evaluates: all of them (fork). Official builds leave every mask past a 2 GiB budget of
+/// full-size alpha planes out of the render (about 16 masks on a 33 MP export). The fork's alphas hold only the rows a
+/// mask covers and its exports draw band by band (`fork/mask-bands.md`), so no photo loses a mask in the preview, the
+/// zoom or the export. The limit stays a parameter where the official code passes one.
+pub(crate) fn cap_for(_w: usize, _h: usize) -> usize {
+    usize::MAX
+}
+
+/// [`cap_for`] a `w` × `h` render of `frame`.
+pub fn max_masks(_frame: &Frame, w: usize, h: usize) -> usize {
+    cap_for(w, h)
+}
+
+/// The masks a render draws ([`Mask::renders`]), in order.
+pub fn evaluated<'a>(masks: &'a [Mask], frame: &Frame, w: usize, h: usize) -> impl Iterator<Item = &'a Mask> + use<'a> {
+    evaluated_up_to(masks, max_masks(frame, w, h))
+}
+
+/// The first `limit` masks a render draws ([`Mask::renders`]).
+pub(crate) fn evaluated_up_to(masks: &[Mask], limit: usize) -> impl Iterator<Item = &Mask> {
+    masks.iter().filter(|m| m.renders()).take(limit)
+}
+
 /// The visible masks with components, evaluated in order (`mattes`: the source's, see [`Mattes`]).
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate(masks: &[Mask], frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Vec<Evaluated> {
@@ -816,24 +839,25 @@ pub struct BrushDabs {
     pub auto: bool,
     /// Pen pressure (0..1) of each dab, parallel to `dabs`; empty when the stroke has no pressure data (full pressure).
     pub pressure: Vec<f32>,
-    /// What each dab adds under process V9 ([`travel_flow`], pressure applied), parallel to `dabs`;
-    /// empty before V9, where every dab adds the stroke's flow.
+    /// What each dab adds under process V15 ([`travel_flow`], pressure applied), parallel to `dabs`;
+    /// empty before V15, where every dab adds the stroke's flow.
     pub flows: Vec<f32>,
-    /// The stroke's edge is feathered as one dab's is (process V10, [`stroke_feather`]). An Auto Mask
-    /// stroke too: its dabs' colour weights go into the edge (the falloff times the weight), so the
-    /// stroke still stops at the photo's edges while Feather softens its outer edge where colours match.
+    /// The stroke's edge is feathered as one dab's is (process V16, [`stroke_feather`]). An Auto Mask
+    /// stroke too (fork; official builds leave those on V15's accumulation): its dabs' colour weights go into the edge
+    /// (the falloff times the weight), so the stroke still stops at the photo's edges while Feather softens its outer
+    /// edge where colours match.
     pub feather_by_stroke: bool,
 }
 
 impl BrushDabs {
     /// Radius, hard core and flow of dab `i`, pen pressure applied ([`pressure_radius`], [`pressure_flow`]);
-    /// under process V9 the flow is what the dab adds for the distance it travelled ([`travel_flow`]).
+    /// under process V15 the flow is what the dab adds for the distance it travelled ([`travel_flow`]).
     pub fn dab(&self, i: usize) -> (f64, f64, f32) {
         let (r, hard, flow) = self.pressed(i);
         (r, hard, self.flows.get(i).copied().unwrap_or(flow))
     }
 
-    /// [`Self::dab`] with the stroke's flow for every dab, as before process V9.
+    /// [`Self::dab`] with the stroke's flow for every dab, as before process V15.
     fn pressed(&self, i: usize) -> (f64, f64, f32) {
         match self.pressure.get(i) {
             Some(&p) => {
@@ -844,7 +868,7 @@ impl BrushDabs {
         }
     }
 
-    /// Give every dab what it adds for the distance it travelled ([`travel_flow`], process V9).
+    /// Give every dab what it adds for the distance it travelled ([`travel_flow`], process V15).
     fn flow_by_travel(mut self) -> BrushDabs {
         let flows = (0..self.dabs.len())
             .map(|i| {
@@ -862,7 +886,7 @@ impl BrushDabs {
     }
 }
 
-/// Whether a brush stroke's edge is feathered as one dab's is (process V16 on, the fork's; 10 before the official update of 2026-12-01): its coverage is
+/// Whether a brush stroke's edge is feathered as one dab's is (process V16 on): its coverage is
 /// [`stroke_coverage`] of its Flow build-up and its dabs' highest falloff, not every dab's falloff
 /// accumulated ([`accumulate`]), which piles the soft edges of overlapping dabs up into a hard one.
 pub fn stroke_feather(s: &lightcraft_develop::DevelopSettings) -> bool {
@@ -892,14 +916,14 @@ pub fn stroke_coverage(build: f32, edge: f32, density: f32) -> f32 {
     (build * edge).min(density)
 }
 
-/// Whether brush Flow is the coverage a stroke adds per brush radius it travels (process V15 on, the fork's; 9 before the official update of 2026-12-01), as
+/// Whether brush Flow is the coverage a stroke adds per brush radius it travels (process V15 on), as
 /// in Lightroom, rather than what every dab adds whatever the spacing of the dabs.
 pub fn flow_per_radius(s: &lightcraft_develop::DevelopSettings) -> bool {
     s.process.process() >= lightcraft_develop::Process::V15
 }
 
 /// What one dab adds to a stroke's coverage when Flow is coverage per brush radius travelled
-/// (process V9): `1 − (1 − flow)^(dist / r)` for a dab `dist` past the previous one, brush radius
+/// (process V15): `1 − (1 − flow)^(dist / r)` for a dab `dist` past the previous one, brush radius
 /// `r`. A stroke then covers a point it passes over for a length `L` by `1 − (1 − flow)^(L / r)`
 /// however densely its dabs lie: a straight stroke's centre (`L` = 2 r) by 44 % at Flow 25, 75 % at
 /// Flow 50 and fully at 100, as Lightroom Classic's strokes measure on a grey card (storytold/lightcraft#4045).

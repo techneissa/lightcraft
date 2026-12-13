@@ -203,18 +203,17 @@ fn measure(
     let mut planes = crate::local::Planes::default();
     let mut alphas = crate::masks::AlphaCache::default();
     let keys = crate::masks::AlphaKeys { geo: 0, image: 0, depth: info.relight.as_ref().map_or(0, |d| d.key) };
-    let p = crate::local::prepare(
-        Arc::new(img),
+    let from = crate::local::PrepareFrom {
         s,
         frame,
         px_per_long,
         detail_scale,
-        Quality::Full,
-        &mut planes,
-        info.mattes.as_ref(),
-        info.relight.as_ref().map(|d| d.field.as_ref()),
-        (&mut alphas, keys),
-    );
+        lr_tone: crate::proraw::active(s, info).is_some(),
+        frame_context: None,
+        mattes: info.mattes.as_ref(),
+        depth: info.relight.as_ref().map(|d| d.field.as_ref()),
+    };
+    let p = crate::local::prepare(Arc::new(img), &from, Quality::Full, &mut planes, (&mut alphas, keys));
     let fp =
         FinishParams::new(FinishParamsInput { settings: s, frame, info, image_size: (pw, ph), px_per_long, air_pre: p.air, space, draft: false });
     let terms = crate::finish::scaled_terms(&p);
@@ -273,23 +272,16 @@ fn colour_at(
     if fp.calib.is_some() || fp.shadow_tint != 0.0 {
         c = crate::colorops::calibrate(c, fp.calib.as_ref(), fp.shadow_tint);
     }
-    let yl = lightcraft_color::luminance_2020(c);
-    let o = fp.tone.apply(yl);
-    let mut d = if yl > 1e-9 { c.map(|v| v * o / yl) } else { [0.0; 3] };
-    let k = fp.tone.chroma_scale(o);
-    if k != 1.0 {
-        d = d.map(|v| o + (v - o) * k);
-    }
-    let mx = d[0].max(d[1]).max(d[2]);
-    if mx > fp.peak {
-        let t = ((mx - fp.peak) / (mx - o).max(1e-6)).clamp(0.0, 1.0);
-        d = d.map(|v| v + (o - v) * t);
-    }
+    let mut d = match &fp.proraw {
+        Some(map) => crate::finish::proraw_tone(map, fp.lr_hs.as_ref(), c, base),
+        None => crate::finish::luminance_tone(&fp.tone, c, fp.peak),
+    };
     let srgb = crate::finish::srgb_lut();
     d = crate::finish::apply_light(d, fp.light.as_ref(), None, true, srgb);
     if fp.tone_v3 && (local.values[6] != 0.0 || local.values[7] != 0.0) {
         d = crate::finish::local_whites_blacks(d, local.values[6], local.values[7], fp.peak);
     }
+    d = fp.curve_stage.as_ref().map_or(d, |stage| stage.apply(d));
     d = fp.ops.apply(d, l_sat, l_hue);
     if let Some((dir, amt)) = local.tint {
         let lab = oklab_from_2020(d);

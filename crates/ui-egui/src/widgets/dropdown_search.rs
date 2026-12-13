@@ -234,7 +234,7 @@ impl Filter {
             let (icon, _) = ui.allocate_exact_size(egui::vec2(16.0, ui.spacing().interact_size.y), egui::Sense::hover());
             paint(ui.painter(), egui::Rect::from_center_size(icon.center(), egui::vec2(14.0, 14.0)), Icon::Search, t.text_dim);
             ui.memory_mut(|m| m.request_focus(crate::text_field::id(FIELD)));
-            crate::text_field::TextField::singleline(FIELD, &mut query).label(crate::i18n::tr("Search")).width(width - 20.0).show(ui);
+            crate::text_field::TextField::singleline(FIELD, &mut query).compact().label(crate::i18n::tr("Search")).width(width - 20.0).show(ui);
         });
         ui.add_space(2.0);
         if query != self.found.borrow().query {
@@ -256,6 +256,9 @@ impl Filter {
 
     /// Called as each row `item` is drawn, in order: the highlighted one is lit, and scrolled to when it moved.
     pub fn row(&self, ui: &Ui, item: &egui::Response) {
+        if ui.data_mut(|d| d.remove_temp::<bool>(first_row())).unwrap_or(false) {
+            item.request_focus();
+        }
         let at = self.row.get();
         self.row.set(at.saturating_add(1));
         self.highlight(ui, item, at);
@@ -362,7 +365,7 @@ pub trait Searchable {
     fn search<R>(self, ui: &mut Ui, filter: &Filter, rows: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>>;
 }
 
-impl Searchable for craft_ui::ComboBox<'_> {
+impl Searchable for super::combo::ComboBox<'_> {
     fn search<R>(self, ui: &mut Ui, filter: &Filter, rows: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
         self.close_behavior(filter.close_behavior()).show_ui_with_header(ui, |ui| filter.header(ui), |ui, ()| rows(ui))
     }
@@ -375,7 +378,7 @@ impl Searchable for craft_ui::ComboBox<'_> {
 pub fn pick<X>(
     ui: &mut Ui,
     salt: &str,
-    set_up: impl FnOnce(craft_ui::ComboBox<'static>) -> craft_ui::ComboBox<'static>,
+    set_up: impl FnOnce(super::combo::ComboBox<'static>) -> super::combo::ComboBox<'static>,
     items: &[X],
     selected: impl Fn(&X) -> bool,
     label: impl Fn(&X) -> String,
@@ -387,7 +390,7 @@ pub fn pick<X>(
 pub fn pick_with<X>(
     ui: &mut Ui,
     salt: &str,
-    set_up: impl FnOnce(craft_ui::ComboBox<'static>) -> craft_ui::ComboBox<'static>,
+    set_up: impl FnOnce(super::combo::ComboBox<'static>) -> super::combo::ComboBox<'static>,
     items: &[X],
     selected: impl Fn(&X) -> bool,
     label: impl Fn(&X) -> String,
@@ -400,13 +403,47 @@ pub fn pick_with<X>(
 
 /// The menu of a dropdown button (`egui::Popup::menu(response)`) with the search above `rows`.
 pub fn menu<R>(response: &egui::Response, find: &Filter, rows: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    egui::Popup::menu(response)
-        .close_behavior(find.close_behavior())
-        .show(|ui| {
-            find.header(ui);
-            rows(ui)
-        })
-        .map(|shown| shown.inner)
+    let shown = egui::Popup::menu(response).close_behavior(find.close_behavior()).show(|ui| {
+        find.header(ui);
+        rows(ui)
+    });
+    lend_focus(response, shown.is_some());
+    shown.map(|shown| shown.inner)
+}
+
+/// How many passes a closed list waits for the focus its picked row still holds.
+const RETURN_PASSES: u8 = 5;
+
+/// Set while the next row drawn takes the keyboard ([`lend_focus`]).
+fn first_row() -> Id {
+    Id::unique("lc-dropdown-first-row")
+}
+
+/// A focused framework button takes ↩ and the arrows for itself, so its open list would never see them: the list has
+/// the keyboard while it is open, and the button gets it back when it closes.
+fn lend_focus(opener: &egui::Response, open: bool) {
+    let ctx = &opener.ctx;
+    if craft::ui::runtime::measure::active(ctx) {
+        return;
+    }
+    let lent = opener.id.with("lc-lent-focus");
+    if open {
+        if let Some(rec) = craft::ui::runtime::focus::focused_rec(ctx).filter(|rec| rec.stop.id == opener.id) {
+            let root = rec.stop.root;
+            ctx.memory_mut(|m| m.surrender_focus(root));
+            ctx.data_mut(|d| {
+                d.insert_temp(lent, Some((root, RETURN_PASSES)));
+                d.insert_temp(first_row(), true);
+            });
+        }
+    } else if let Some((root, passes)) = ctx.data_mut(|d| d.remove_temp::<Option<(Id, u8)>>(lent)).flatten() {
+        // (the row that was picked holds the focus until egui sees that it is gone)
+        if ctx.memory(|m| m.focused()).is_none() {
+            ctx.memory_mut(|m| m.request_focus(root));
+        } else if passes > 0 {
+            ctx.data_mut(|d| d.insert_temp(lent, Some((root, passes - 1))));
+        }
+    }
 }
 
 /// [`pick`] for the menu of a dropdown button: a selectable row per item. Returns the item a click or
@@ -453,7 +490,7 @@ pub fn before_enabled(ui: &mut Ui, salt: &str, labels: &[impl AsRef<str>], enabl
 pub fn before_lazy(ui: &mut Ui, salt: &str, labels: impl FnOnce() -> Vec<String>, enabled: &[bool]) -> Filter {
     let id = ui.make_persistent_id(salt).with("search");
     let button = ui.make_persistent_id(egui::IdSalt::new(salt));
-    let open = craft_ui::ComboBox::is_open(ui.ctx(), button);
+    let open = super::combo::ComboBox::is_open(ui.ctx(), button);
     before_at(ui, id, open, labels, enabled)
 }
 

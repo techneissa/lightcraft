@@ -49,7 +49,18 @@ pub fn bindable() -> &'static [Bindable] {
 }
 
 pub fn find_bindable(id: &str) -> Option<&'static Bindable> {
-    bindable().iter().find(|b| b.id == id)
+    // (looked up for every command of the keymap each frame: a scan of the list each time is a scan of it squared)
+    static BY_ID: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static Bindable>> = std::sync::OnceLock::new();
+    BY_ID
+        .get_or_init(|| {
+            let mut by_id = std::collections::HashMap::new();
+            for b in bindable() {
+                by_id.entry(b.id).or_insert(b);
+            }
+            by_id
+        })
+        .get(id)
+        .copied()
 }
 
 /// The shortcut `id` has now: the user's choice (`""` = none), else the declared one. An entry
@@ -312,6 +323,8 @@ pub fn parse(s: &str) -> Option<(Modifiers, Key)> {
                 key = Some(
                     Key::from_name(k)
                         .or(match k {
+                            "Page Up" => Some(Key::PageUp),
+                            "Page Down" => Some(Key::PageDown),
                             "Right" => Some(Key::ArrowRight),
                             "Left" => Some(Key::ArrowLeft),
                             "Up" => Some(Key::ArrowUp),
@@ -334,18 +347,187 @@ pub fn parse(s: &str) -> Option<(Modifiers, Key)> {
     key.map(|k| (m, k))
 }
 
-pub(crate) fn matches(i: &egui::InputState, m: Modifiers, k: Key) -> bool {
-    matches_ex(i, m, k, false, Modifiers::NONE)
+/// The framework's own window keys LightCraft's keymap gives to its commands: Classic's F6 hides the filmstrip, so
+/// the framework's pane move (F6 / Shift+F6) and menu-bar key (F10) are unbound wherever a LightCraft binding or
+/// alias uses the same key. Without this the key stage takes the press for the pane move and the app never sees it.
+pub(crate) fn framework_commands(keymap: &Keymap) -> craft::ui::runtime::commands::CommandInput {
+    use craft::ui::runtime::commands::{CommandInput, CommandSet as _, NavCommand};
+    // (the same keymap as last frame: the same answer, without going through every command's keys)
+    static LAST_KEYMAP: std::sync::Mutex<Option<(Keymap, std::sync::Arc<craft::keymap::Overrides>)>> = std::sync::Mutex::new(None);
+    if let Some((held, overrides)) = LAST_KEYMAP.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref()
+        && held == keymap
+    {
+        return CommandInput::new().overrides(std::sync::Arc::clone(overrides));
+    }
+    let uses = |sc: &str| {
+        let chord = parse(sc);
+        chord.is_some() && (assigned(keymap).any(|sc| parse(sc) == chord) || ALIASES.iter().any(|(alias, _, _)| parse(alias) == chord))
+    };
+    let unbound: Vec<&'static str> = [(NavCommand::NextPane, "F6"), (NavCommand::PreviousPane, "Shift+F6"), (NavCommand::FocusMenuBar, "F10")]
+        .into_iter()
+        .filter(|(_, sc)| uses(sc))
+        .map(|(command, _)| command.id())
+        .collect();
+    // One `Arc` per unbound set: the runtime rebuilds its keymap only when the `Arc` changes.
+    static LAST: std::sync::Mutex<Option<(Vec<&'static str>, std::sync::Arc<craft::keymap::Overrides>)>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let overrides = match last.as_ref() {
+        Some((held, overrides)) if *held == unbound => std::sync::Arc::clone(overrides),
+        _ => {
+            let mut overrides = craft::keymap::Overrides::default();
+            for id in &unbound {
+                let _ = overrides.insert(*id, Vec::new());
+            }
+            let overrides = std::sync::Arc::new(overrides);
+            *last = Some((unbound, std::sync::Arc::clone(&overrides)));
+            overrides
+        }
+    };
+    *LAST_KEYMAP.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((keymap.clone(), std::sync::Arc::clone(&overrides)));
+    CommandInput::new().overrides(overrides)
 }
 
-/// [`matches`], optionally only for a fresh press (a held key's repeats don't count), and with the
+/// Takes the Escape (`Intent::Cancel`) the runtime routed to the focused framework stop this pass and that stop left
+/// untaken, when `owns` says the stop is the caller's (a menu opener, or a field that leaves an Escape it has no use
+/// for), so the caller can act on it.
+pub(crate) fn take_focused_cancel(ctx: &egui::Context, owns: impl FnOnce(&craft::ui::runtime::focus::StopRec) -> bool) -> bool {
+    use craft::ui::runtime::keys::{Intent, intents_of, settle};
+    if craft::ui::runtime::measure::active(ctx) {
+        return false;
+    }
+    let Some(rec) = craft::ui::runtime::focus::focused_rec(ctx).filter(|rec| owns(rec)) else { return false };
+    let mut intents = intents_of(ctx, Some(rec.stop.id), false);
+    let took = intents.take(Intent::Cancel);
+    if took {
+        settle(ctx, Some(rec.stop.id), &intents);
+    }
+    took
+}
+
+/// Whether this pass's Escape closes a menu `opener` opened and holds open itself (`Trigger::Manual` with a bound open
+/// state), drawn on `menu_layer` last pass: the runtime routed it to the opener (the keyboard stayed on the button) or
+/// to a row of the menu, and nothing took it; or no framework stop holds the keyboard and the Escape is still in egui's
+/// input. Call it after showing the menu, which takes the Escape it handles itself.
+pub(crate) fn opener_menu_escape(ctx: &egui::Context, opener: egui::Id, menu_layer: Option<egui::LayerId>) -> bool {
+    if craft::ui::runtime::measure::active(ctx) {
+        return false;
+    }
+    let in_menu = |id: egui::Id| menu_layer.is_some_and(|layer| ctx.read_response(id).is_some_and(|response| response.layer_id == layer));
+    take_focused_cancel(ctx, |rec| rec.stop.id == opener || rec.stop.root == opener || in_menu(rec.stop.id))
+        || (craft::ui::runtime::focus::focused_rec(ctx).is_none() && ctx.input(|i| i.key_pressed(egui::Key::Escape)))
+}
+
+fn panel_tab_id() -> egui::Id {
+    egui::Id::unique("lightcraft-shortcuts-panel-tab")
+}
+
+/// An unfocused Shift+Tab is the app's panel shortcut (or a saved binding); the framework
+/// would otherwise move focus before app shortcuts run. A focused widget or open layer keeps
+/// ordinary traversal. Save the press for the same dispatcher as all other app shortcuts.
+pub(crate) fn reserve_panel_tab(ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let available = ctx.memory(|m| m.focused().is_none())
+        && craft::ui::runtime::focus::focused_rec(ctx).is_none()
+        && !egui::Popup::is_any_open(ctx)
+        && !craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
+    let mut pressed = false;
+    if available {
+        raw.events.retain(|event| match event {
+            egui::Event::Key { key: Key::Tab, modifiers, pressed: true, repeat, .. } if *modifiers == Modifiers::SHIFT => {
+                pressed |= !repeat;
+                false
+            }
+            _ => true,
+        });
+    }
+    ctx.data_mut(|data| data.insert_temp(panel_tab_id(), pressed));
+}
+
+/// Where [`note_clipboard`] keeps the host's clipboard events until the shortcut pass reads them.
+fn clipboard_id() -> egui::Id {
+    egui::Id::unique("lightcraft-shortcuts-clipboard-events")
+}
+
+/// Keeps the host's clipboard events (`Copy`, `Cut`, `Paste`) of `raw` for this pass's shortcuts. The framework's
+/// key stage takes them out of egui's input before any UI runs: a focused stop that lists the edit gets it as an
+/// edit command, and with nothing (or a control that lists no edit) focused the event becomes the ⌘C / ⌘X / ⌘V
+/// chord of the framework's own keymap, which LightCraft's keymap never sees. Called last in the app's raw input
+/// hook, after the synthetic events are injected and a prompt's filter ran.
+pub(crate) fn note_clipboard(ctx: &egui::Context, raw: &egui::RawInput) {
+    let clips: Vec<egui::Event> =
+        raw.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_))).cloned().collect();
+    if clips.is_empty() {
+        return;
+    }
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(clipboard_id()).extend(clips));
+}
+
+/// The keys of `raw` the shortcut recorder or a waiting chord reads next: while the Assign Shortcut box or a recording
+/// cell is open, or a chord waits for its second key, the press goes to it whatever it is (Escape, Tab, an Alt digit).
+/// The framework's key stage would give it to the focused control or the window first, so it is kept aside here, as
+/// [`note_clipboard`] keeps the clipboard's.
+pub(crate) fn reserve_recording(app: &LightcraftApp, ctx: &egui::Context, raw: &mut egui::RawInput) {
+    let recording = app.keybinds.capture.is_some();
+    let waiting = app.keybinds.pending.is_some() && !crate::text_field::typing(ctx);
+    if !(recording || waiting) || crate::panels::notices::blocks_input(app) || crate::panels::library_problem::blocks_dialog_input(app) {
+        return;
+    }
+    let mut kept = Vec::new();
+    raw.events.retain(|e| match e {
+        egui::Event::Key { key, pressed: true, .. } if !is_modifier(*key) => {
+            kept.push(e.clone());
+            false
+        }
+        egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) => {
+            kept.push(e.clone());
+            false
+        }
+        egui::Event::Text(_) => false,
+        _ => true,
+    });
+    if !kept.is_empty() {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<egui::Event>>(clipboard_id()).extend(kept));
+    }
+}
+
+/// The clipboard events [`note_clipboard`] kept since the last shortcut pass (taken first in [`handle`]), minus those a focused framework stop
+/// takes as its edit command (a field's paste is the field's, not Paste Settings).
+fn take_clipboard(ctx: &egui::Context, recording: bool) -> Vec<egui::Event> {
+    let clips = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(clipboard_id())).unwrap_or_default();
+    let Some(rec) = craft::ui::runtime::focus::focused_rec(ctx).filter(|_| !recording) else { return clips };
+    let edits = rec.stop.keys.edits;
+    clips
+        .into_iter()
+        .filter(|e| {
+            let command = match e {
+                egui::Event::Copy => craft::behavior::EditCommand::Copy,
+                egui::Event::Cut => craft::behavior::EditCommand::Cut,
+                egui::Event::Paste(_) => craft::behavior::EditCommand::Paste,
+                // a key kept for a waiting chord or the recorder ([`reserve_recording`])
+                _ => return true,
+            };
+            !edits.contains(command)
+        })
+        .collect()
+}
+
+pub(crate) fn matches(i: &egui::InputState, m: Modifiers, k: Key) -> bool {
+    matches_ex(i, &[], m, k, false, Modifiers::NONE)
+}
+
+/// [`matches`] over the input's events and `extra`: the clipboard events the runtime routed to the window as edit
+/// commands (it keeps them from the raw input when no framework component takes them).
+fn matches_with(i: &egui::InputState, extra: &[egui::Event], m: Modifiers, k: Key) -> bool {
+    matches_ex(i, extra, m, k, false, Modifiers::NONE)
+}
+
+/// [`matches_with`], optionally only for a fresh press (a held key's repeats don't count), and with the
 /// modifiers in `held` taken off the press first: the ⌘ still down from a chord's first key.
-pub(crate) fn matches_ex(i: &egui::InputState, m: Modifiers, k: Key, fresh: bool, held: Modifiers) -> bool {
+pub(crate) fn matches_ex(i: &egui::InputState, extra: &[egui::Event], m: Modifiers, k: Key, fresh: bool, held: Modifiers) -> bool {
     // the windowing layer turns ⌘C / ⌘X / ⌘V (with any other modifiers held) and the keyboard's
     // Copy / Cut / Paste keys into these on Windows and Linux (macOS's menu bar takes them first);
     // without ⌘/Ctrl held they came from a key that is the plain command (Windows' ⇧Insert pastes)
     let clipboard = if i.modifiers.command { i.modifiers } else { Modifiers::COMMAND };
-    i.events.iter().any(|e| {
+    i.events.iter().chain(extra).any(|e| {
         let (key, physical_key, modifiers) = match e {
             egui::Event::Key { repeat: true, .. } if fresh => return false,
             egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => (key, physical_key, modifiers),
@@ -361,31 +543,64 @@ pub(crate) fn matches_ex(i: &egui::InputState, m: Modifiers, k: Key, fresh: bool
             mac_cmd: modifiers.mac_cmd && !held.mac_cmd && !held.command,
             command: modifiers.command && !held.command,
         };
-        let modifiers = &stripped;
-        // `Ctrl` is the physical Control key (on macOS distinct from Cmd; elsewhere Cmd = Ctrl);
-        // "Delete" (⌫ = Backspace) also matches forward-delete
-        let ctrl_ok = if m.ctrl { modifiers.ctrl } else { !modifiers.ctrl || modifiers.command };
-        let cmd_ok = m.ctrl || modifiers.command == m.command;
-        // winit can report shifted digits as punctuation (Shift+1 = `!`). Recognize the
-        // physical number key for culling, without changing layout-aware letter shortcuts.
-        let shifted_digit = m.shift
-            && *physical_key == Some(k)
-            && matches!(k, Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9);
-        (*key == k || shifted_digit || (k == Key::Backspace && *key == Key::Delete))
-            && ctrl_ok
-            && cmd_ok
-            && modifiers.shift == m.shift
-            && modifiers.alt == m.alt
+        key_matches(*key, *physical_key, stripped, m, k)
     })
+}
+
+/// Whether a key press of `key` (on the physical key `physical`) with `modifiers` is the chord `m` + `k`.
+fn key_matches(key: Key, physical: Option<Key>, modifiers: Modifiers, m: Modifiers, k: Key) -> bool {
+    // `Ctrl` is the physical Control key (on macOS distinct from Cmd; elsewhere Cmd = Ctrl);
+    // "Delete" (⌫ = Backspace) also matches forward-delete
+    let ctrl_ok = if m.ctrl { modifiers.ctrl } else { !modifiers.ctrl || modifiers.command };
+    let cmd_ok = m.ctrl || modifiers.command == m.command;
+    // winit can report shifted digits as punctuation (Shift+1 = `!`). Recognize the
+    // physical number key for culling, without changing layout-aware letter shortcuts.
+    let shifted_digit = m.shift
+        && physical == Some(k)
+        && matches!(k, Key::Num0 | Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::Num6 | Key::Num7 | Key::Num8 | Key::Num9);
+    (key == k || shifted_digit || (k == Key::Backspace && key == Key::Delete))
+        && ctrl_ok
+        && cmd_ok
+        && modifiers.shift == m.shift
+        && modifiers.alt == m.alt
+}
+
+/// Every shortcut the keymap gives to a command now, in either slot.
+fn assigned(keymap: &Keymap) -> impl Iterator<Item = &str> {
+    use crate::keybinds::model;
+    bindable().iter().flat_map(move |b| (0..model::SLOTS).filter_map(move |slot| model::effective(keymap, b.id, slot)))
+}
+
+/// Whether the chord `mods` + `key` is a command binding the shortcut pass would act on: a bindable command's
+/// shortcut or an alias, not one the native menu bar takes itself.
+pub(crate) fn bound(app: &LightcraftApp, mods: Modifiers, key: Key) -> bool {
+    let native = |sc: &str| app.native_shortcuts.contains(sc);
+    let keymap = &app.ui.settings.keymap;
+    let aliases = ALIASES.iter().map(|(sc, _, _)| *sc);
+    assigned(keymap).chain(aliases).any(|sc| !native(sc) && parse(sc).is_some_and(|(m, k)| key_matches(key, Some(key), mods, m, k)))
 }
 
 /// Default brackets rate in grids, and the default backslash shows / hides the Filter Bar there
 /// (Lightroom Classic's Library keys; Detail keeps brush size and Show Original). The full-screen
 /// preview keeps the grid's view but shows the photo alone, so backslash stays Show Original there.
+/// The Map view has no original to show, so its backslash shows / hides the map's filter bar, and
+/// its Cmd+K locks the markers instead of adding keywords (Lightroom Classic's Map module keys). In
+/// the Map view also: H hides / shows the pins (Remove elsewhere), O shows / hides the saved
+/// locations list (the mask overlay elsewhere), `=` / `-` zoom the map (the grid's thumbnail size
+/// elsewhere), and Cmd+= / Cmd+- / Cmd+0 zoom it in, out and fit it to the photos.
 /// Remapped brush and Show Original keys retain their action, and a saved assignment of the key to
 /// another command takes precedence over this default.
-fn grid_key_command(keymap: &Keymap, grid: bool, fullscreen: bool, id: &'static str, shortcut: (Modifiers, Key)) -> Option<&'static str> {
+fn grid_key_command(keymap: &Keymap, grid: bool, map: bool, fullscreen: bool, id: &'static str, shortcut: (Modifiers, Key)) -> Option<&'static str> {
     let command = match (grid, id, shortcut) {
+        (_, "view.showOriginal", (m, Key::Backslash)) if map && m == Modifiers::NONE && !fullscreen => "view.toggleMapFilter",
+        (_, "panel.addKeywords", (m, Key::K)) if map && m == Modifiers::COMMAND && !fullscreen => "map.lockMarkers",
+        (_, "panel.remove", (m, Key::H)) if map && m == Modifiers::NONE && !fullscreen => "map.showPins",
+        (_, "view.maskOverlay", (m, Key::O)) if map && m == Modifiers::NONE && !fullscreen => "map.showLocations",
+        (_, "view.thumbSizeUp", (m, Key::Equals)) if map && m == Modifiers::NONE && !fullscreen => "map.zoomIn",
+        (_, "view.thumbSizeDown", (m, Key::Minus)) if map && m == Modifiers::NONE && !fullscreen => "map.zoomOut",
+        (_, "view.zoomIn", (m, Key::Equals)) if map && m == Modifiers::COMMAND && !fullscreen => "map.zoomIn",
+        (_, "view.zoomOut", (m, Key::Minus)) if map && m == Modifiers::COMMAND && !fullscreen => "map.zoomOut",
+        (_, "view.zoomFit", (m, Key::Num0)) if map && m == Modifiers::COMMAND && !fullscreen => "map.fit",
         (true, "brush.smaller", (m, Key::OpenBracket)) if m == Modifiers::NONE => "photo.decreaseRating",
         (true, "brush.larger", (m, Key::CloseBracket)) if m == Modifiers::NONE => "photo.increaseRating",
         (true, "view.showOriginal", (m, Key::Backslash)) if m == Modifiers::NONE && !fullscreen => "view.filterBar",
@@ -397,6 +612,21 @@ fn grid_key_command(keymap: &Keymap, grid: bool, fullscreen: bool, id: &'static 
 /// Content widgets keep keyboard ownership, including text fields and arrow-driven sliders.
 /// Dock chrome owns activation, traversal, resizing and cancellation; its other keys reach commands.
 fn keyboard_owned(app: &LightcraftApp, ctx: &egui::Context) -> bool {
+    // (fork) a focused row of the Remove panel's boxes takes Delete itself
+    if crate::reflections_boxes::row_has_focus(app, ctx) && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+        return true;
+    }
+    // A framework stop keeps the keys it uses (the runtime takes them); only one that types owns the rest.
+    if craft::ui::runtime::focus::focused_rec(ctx).is_some() {
+        // A focused control that doesn't type still owns activation and navigation (Enter, Space, Tab and the
+        // arrows: a host target reads them from egui's input too); its letters and Escape stay the app's.
+        return crate::text_field::typing(ctx)
+            || ctx.input(|input| {
+                [Key::Enter, Key::Space, Key::Tab, Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown]
+                    .iter()
+                    .any(|key| input.key_pressed(*key))
+            });
+    }
     if !ctx.egui_wants_keyboard_input() {
         // Escape drops egui focus before shortcuts run; keep the numeric edit's whole input batch.
         return ctx.input(|input| input.key_pressed(Key::Escape))
@@ -412,13 +642,9 @@ fn keyboard_owned(app: &LightcraftApp, ctx: &egui::Context) -> bool {
             [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown, Key::Enter, Key::Space].iter().any(|key| input.key_pressed(*key))
         });
     }
-    // a row of the mask list keeps the same keys as dock chrome: `,` and `.` still step the masks from it
-    let chrome = crate::panels::mask_list::row_has_focus(app, ctx);
-    let chrome = chrome
-        || app.ui.docking.as_ref().is_some_and(|workspace| {
-            craft_ui::docking::DockArea::new(egui::Id::unique("lightcraft-docking")).chrome_has_focus(ctx, &workspace.layout)
-        });
-    if !chrome {
+    // a row of the mask list keeps the keys dock chrome did: `,` and `.` still step the masks from it
+    // (dock tabs and dividers are framework stops now, handled above)
+    if !crate::panels::mask_list::row_has_focus(app, ctx) {
         return true;
     }
     ctx.input(|input| {
@@ -428,19 +654,87 @@ fn keyboard_owned(app: &LightcraftApp, ctx: &egui::Context) -> bool {
     })
 }
 
+/// The digits an Alt chord of the app's can use (the keyword set keys ⌥0–⌥9, and what the keymap binds there).
+const ALT_DIGITS: [(Key, &str); 10] = [
+    (Key::Num0, "Alt+0"),
+    (Key::Num1, "Alt+1"),
+    (Key::Num2, "Alt+2"),
+    (Key::Num3, "Alt+3"),
+    (Key::Num4, "Alt+4"),
+    (Key::Num5, "Alt+5"),
+    (Key::Num6, "Alt+6"),
+    (Key::Num7, "Alt+7"),
+    (Key::Num8, "Alt+8"),
+    (Key::Num9, "Alt+9"),
+];
+
+fn alt_digit_owner() -> egui::Id {
+    egui::Id::unique("lc-alt-digit-shortcuts")
+}
+
+/// Holds the Alt+digit chords for the app, every pass the app's shortcuts are live. The runtime turns a digit typed with
+/// Alt alone into Alt-code entry (⌥0 then types nothing, and the shortcut never sees the key) unless a component claims
+/// the chord; a held chord reaches the app instead, and `handle` reads it back. While the shortcuts dialog records a binding,
+/// the same claim lets its recorder see the chord before Alt-code entry consumes the digit.
+pub(crate) fn hold_alt_digits(app: &LightcraftApp, ctx: &egui::Context) {
+    if crate::panels::notices::blocks_input(app) || crate::panels::library_problem::blocks_dialog_input(app) {
+        return;
+    }
+    let recording = matches!(app.ui.dialog, Some(crate::state::Dialog::Shortcuts)) && app.recording_shortcut.is_some();
+    if !recording && (app.ui.dialog.is_some() || app.ui.name_edit.is_some() || keyboard_owned(app, ctx)) {
+        return;
+    }
+    for (_, text) in ALT_DIGITS {
+        if let Ok(chord) = craft::keymap::Chord::parse(text) {
+            craft::ui::runtime::keys::capture(ctx, alt_digit_owner(), chord);
+        }
+    }
+}
+
+/// A plain letter or digit typed while a framework menu or list is open: the open menu's, not a shortcut.
+fn letters_to_menu(ctx: &egui::Context) -> bool {
+    use craft::ui::runtime::overlay;
+    // (a popup only: a floating panel takes keys too, and the app's shortcuts work over it)
+    overlay::top(ctx).and_then(|id| overlay::entry(ctx, id)).is_some_and(|entry| entry.rank == overlay::Rank::Popup)
+        && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command && !modifiers.ctrl && !modifiers.alt && *key != Key::Escape)))
+}
+
 /// Dispatch the global shortcut pass. It yields while a dialog, prompt, blocking library window,
 /// text field, name edit or shortcut recording owns input, then fires saved command bindings,
 /// aliases and fixed photo keys, respecting native menu ownership and open popups.
 pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
+    // Left/Right the value-hover pass took from the input: taken now, so they are consumed even when this pass
+    // returns early. A stash of an earlier pass that never ran has lost its moment.
+    let (held, nudged) = crate::panels::edit::take_horizontal(ctx);
+    ctx.data_mut(|data| data.remove::<Deferred>(deferred_key()));
+    // Alt+digit presses the runtime held back for the app (see `hold_alt_digits`) come back as ordinary key events,
+    // so the bindings below read them like any other key.
+    for (key, text) in ALT_DIGITS {
+        if let Ok(chord) = craft::keymap::Chord::parse(text)
+            && craft::ui::runtime::keys::take_claimed(ctx, alt_digit_owner(), chord)
+        {
+            let modifiers = Modifiers { alt: true, ..Modifiers::NONE };
+            ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }));
+        }
+    }
     // Space held over a tool ends when the key is up, whoever has the keyboard by then
     crate::space_hand::tick(app, ctx);
+    // the host's clipboard events of this pass, read now whoever has the keyboard: one a dialog or field had must
+    // not fire later
+    let mut clips = take_clipboard(ctx, app.keybinds.capture.is_some());
+    if ctx.data_mut(|data| data.remove_temp::<bool>(panel_tab_id())).unwrap_or_default() {
+        clips.push(egui::Event::Key { key: Key::Tab, physical_key: Some(Key::Tab), pressed: true, repeat: false, modifiers: Modifiers::SHIFT });
+    }
     // the Assign Shortcut box reads its keys first: a dialog under it must not see its Esc (a quit
     // prompt or the library window in front of it owns the keys instead)
-    if !crate::panels::notices::blocks_input(app)
-        && !crate::panels::library_problem::blocks_dialog_input(app)
-        && crate::keybinds::capture::keys(app, ctx)
-    {
-        return;
+    if !crate::panels::notices::blocks_input(app) && !crate::panels::library_problem::blocks_dialog_input(app) {
+        if app.keybinds.capture.is_some() {
+            // (the keys kept from the framework for it, see `reserve_recording`)
+            ctx.input_mut(|i| i.events.append(&mut clips));
+        }
+        if crate::keybinds::capture::keys(app, ctx) {
+            return;
+        }
     }
     if !matches!(app.ui.dialog, Some(crate::state::Dialog::Shortcuts)) {
         app.recording_shortcut = None;
@@ -472,7 +766,8 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
         return;
     }
     // an open dropdown list owns the keyboard: typed letters are its search, not shortcuts
-    if crate::widgets::dropdown_search::list_open(ctx) {
+    // (a framework menu too: a letter typed over it is the menu's)
+    if crate::widgets::dropdown_search::list_open(ctx) || letters_to_menu(ctx) {
         return;
     }
     // don't steal keys from text fields or from the keymap editor recording a shortcut; a chord
@@ -484,36 +779,38 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context) {
         }
         return;
     }
-    // the first key of a chord waits for the next; the next one finishes it (or cancels it)
+    // The arrows the pointer over a value readout took from the sliders go back to the shortcuts. With a nudge
+    // waiting they run after the panels drew, so the nudge lands on the photo that is on screen first.
+    if nudged {
+        ctx.data_mut(|data| data.insert_temp(deferred_key(), Deferred(held)));
+    } else {
+        ctx.input_mut(|i| i.events.extend(held));
+    }
+    // the first key of a chord waits for the next; the next one finishes it (or cancels it). The clipboard presses
+    // and the keys kept for a waiting chord are in `clips`: the chord pass reads them as input.
+    let is_clip = |e: &egui::Event| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_));
+    let waiting = app.keybinds.pending.is_some();
+    ctx.input_mut(|i| i.events.extend(clips.iter().filter(|e| waiting || is_clip(e)).cloned()));
     match crate::keybinds::runtime::poll(app, ctx) {
-        crate::keybinds::runtime::Poll::Pass => {}
+        crate::keybinds::runtime::Poll::Pass => ctx.input_mut(|i| i.events.retain(|e| !is_clip(e))),
         crate::keybinds::runtime::Poll::Swallow => return,
         crate::keybinds::runtime::Poll::Fire(id) => {
             fire_command(app, ctx, id);
             return;
         }
     }
-    let (mut fire, aliased, h_press) = pressed_commands(app, ctx);
-    // Shift+Tab is also egui's "focus the previous widget", decided when the pass began and without
-    // consuming the key: with nothing focused it would put the keyboard in the last text field
-    // that took part in focus traversal. Hiding the panels must not do that.
-    // (from the fixed key, or from a saved binding of the command)
-    if aliased.iter().any(|(id, _)| *id == "view.allPanels") || fire.iter().any(|f| f == "view.allPanels") {
-        ctx.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab));
-        ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
-    }
+    let (mut fire, aliased, h_press) = pressed_commands(app, ctx, clips);
+    let in_map = app.ui.view == crate::state::ViewMode::Map && !app.ui.fullscreen;
     for (id, params) in aliased {
+        // `+` sizes the grid's thumbnails; in the Map view it zooms the map, as `=` does there
+        let id = if in_map && id == "view.thumbSizeUp" { "map.zoomIn" } else { id };
         fire_alias(app, ctx, id, params);
     }
     // while the Masking panel is open, an unmodified H that no assignment has claimed toggles the
     // mask pins (the View ▸ Show Mask Pins switch) instead of opening Remove; the full-screen
     // preview shows no panels and a minimized window hides the panel, so there H keeps its own
     // binding
-    if h_press
-        && app.ui.right == crate::state::RightPanel::Masking
-        && !app.ui.fullscreen
-        && crate::docking::exposed(app, crate::docking::Panel::Tools)
-    {
+    if h_press && tool_panel(app) == crate::state::RightPanel::Masking && crate::docking::exposed(app, crate::docking::Panel::Tools) {
         let _ = app.run("view.maskPins", json!({}));
         fire.retain(|f| f != "panel.remove");
     }
@@ -530,10 +827,110 @@ fn fire_owned(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
 }
 
+/// Left/Right presses the pointer over a Develop value readout took from the sliders, kept for after the panels drew
+/// (see [`finish_deferred`]).
+#[derive(Clone, Default)]
+struct Deferred(Vec<egui::Event>);
+
+fn deferred_key() -> egui::Id {
+    egui::Id::unique("lc-deferred-hover-keys")
+}
+
+/// Runs the arrows [`handle`] held back for a value nudge, now that the panels drew and the nudge landed on the photo
+/// on screen. A discarded pass gets another chance to draw the row. After the final pass,
+/// a nudge that no row took is dropped before the deferred arrows run.
+pub(crate) fn finish_deferred(app: &mut LightcraftApp, ctx: &egui::Context) {
+    if ctx.will_discard() {
+        return;
+    }
+    crate::panels::edit::guard_value_nudge(app, ctx);
+    crate::widgets::drop_value_nudge(ctx);
+    let Some(Deferred(held)) = ctx.data_mut(|data| data.remove_temp::<Deferred>(deferred_key())) else { return };
+    // The dialogs and prompts of `handle` own the keys still.
+    if app.ui.dialog.is_some()
+        || crate::panels::notices::blocks_input(app)
+        || crate::panels::library_problem::blocks_dialog_input(app)
+        || app.recording_shortcut.is_some()
+        || app.ui.name_edit.is_some()
+    {
+        return;
+    }
+    // Only the held arrows are read: the pass's Escape, clipboard and window intents were handled by `handle`.
+    let mut input = ctx.input(|i| i.clone());
+    input.events = held;
+    let popup_open = popup_open(app, ctx);
+    let cx = crate::keybinds::when::Context::of_app(app, ctx);
+    let (fire, aliased, _) = pressed_in(app, &cx, &input, &[], false, popup_open);
+    let in_map = app.ui.view == crate::state::ViewMode::Map && !app.ui.fullscreen;
+    for (id, params) in aliased {
+        let id = if in_map && id == "view.thumbSizeUp" { "map.zoomIn" } else { id };
+        fire_alias(app, ctx, id, params);
+    }
+    for f in fire {
+        fire_command(app, ctx, &f);
+    }
+    ctx.request_repaint();
+}
+
 /// The keys pressed this frame: the commands to fire, the aliases (command and params) to run, and
 /// whether an unmodified H that no keymap assignment has claimed was pressed (the Masking panel's
 /// pin toggle, see `handle`).
-fn pressed_commands(app: &LightcraftApp, ctx: &egui::Context) -> (Vec<String>, Vec<(&'static str, serde_json::Value)>, bool) {
+fn pressed_commands(
+    app: &LightcraftApp,
+    ctx: &egui::Context,
+    clips: Vec<egui::Event>,
+) -> (Vec<String>, Vec<(&'static str, serde_json::Value)>, bool) {
+    // An Escape no framework component took reaches the app as the window's Cancel (the runtime keeps the raw key):
+    // the app's own Escape bindings (View ▸ Back and the like) read it there, last in the pass.
+    // While a framework popup (a menu, a dropdown) is open the Escape is the popup's: the runtime lends the focused
+    // row's unused Escape to the window, so taking it here, before the popup is drawn, would leave the menu open.
+    let popup_owns_escape = craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
+    let window_escape =
+        !popup_owns_escape && craft::ui::runtime::keys::with_window_intents(ctx, false, |w| w.take(craft::ui::runtime::keys::Intent::Cancel));
+    // The same for the clipboard events the runtime routed to the window as edit commands.
+    let mut window_edits: Vec<egui::Event> = clips;
+    craft::ui::runtime::keys::with_window_intents(ctx, false, |w| {
+        while let Some(edit) = w.take_edit() {
+            match edit {
+                craft::behavior::EditCommand::Copy => window_edits.push(egui::Event::Copy),
+                craft::behavior::EditCommand::Cut => window_edits.push(egui::Event::Cut),
+                craft::behavior::EditCommand::Paste => window_edits.push(egui::Event::Paste(String::new())),
+                _ => {}
+            }
+        }
+        !window_edits.is_empty()
+    });
+    let popup_open = popup_open(app, ctx);
+    let cx = crate::keybinds::when::Context::of_app(app, ctx);
+    ctx.input(|i| pressed_in(app, &cx, i, &window_edits, window_escape, popup_open))
+}
+
+/// Whether something that closes on Escape is open, or a drag or field focus that Escape ends first: Escape's
+/// command (Back, which also closes dialogs) waits until nothing is.
+fn popup_open(app: &LightcraftApp, ctx: &egui::Context) -> bool {
+    // an open popup (a menu, a date picker's calendar) closes on Esc itself
+    // (the in-window menu bar's menus are the framework's, not egui popups)
+    let popup_open = egui::Popup::is_any_open(ctx)
+        || craft::ui::menu::bar::is_open(ctx)
+        || craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys);
+    // Esc that just took a text field's focus away (it gives back the field's text) does nothing else
+    let popup_open = popup_open || app.text_focus;
+    // a drag in progress: Esc gives it up (`LightcraftApp::end_drags`) and does nothing else, even when no
+    // button is down any more (a hidden pass can take the release before `end_drags` sees it)
+    popup_open || app.ui.drag_active()
+}
+
+/// The keys of `i` as commands: the commands to fire, the aliases to run and whether an unmodified H was pressed
+/// (see [`pressed_commands`]). `window_edits` are the clipboard events the window took as edit commands and
+/// `window_escape` an Escape it took as Cancel.
+fn pressed_in(
+    app: &LightcraftApp,
+    cx: &crate::keybinds::when::Context,
+    i: &egui::InputState,
+    window_edits: &[egui::Event],
+    window_escape: bool,
+    popup_open: bool,
+) -> (Vec<String>, Vec<(&'static str, serde_json::Value)>, bool) {
     let mut fire: Vec<String> = Vec::new();
     let in_map = app.ui.view == crate::state::ViewMode::Map;
     // the key each command in `fire` came from (the Map view's keys win over others on theirs)
@@ -541,27 +938,18 @@ fn pressed_commands(app: &LightcraftApp, ctx: &egui::Context) -> (Vec<String>, V
     // shortcuts the native menu bar handles (it consumes those key presses itself)
     let native = |sc: &str| app.native_shortcuts.contains(sc);
     let mut aliased: Vec<(&'static str, serde_json::Value)> = Vec::new();
-    let mut h_press = false;
+    let h_press;
     let keymap = &app.ui.settings.keymap;
     let grid = library_grid(app);
     // The grid navigation keys act on the photos in view, so they wait while the full-screen preview
     // covers the grid: a key must not move the selection onto photos nobody can see.
     let grid_navigation = grid && !app.ui.fullscreen;
     // keys the user gave to a known command: the fixed bindings below (aliases, ratings) yield to them
-    let cx = crate::keybinds::when::Context::of_app(app, ctx);
-    let holds = |id: &str| crate::keybinds::model::conditions::holds(keymap, id, &cx);
+    let holds = |id: &str| crate::keybinds::model::conditions::holds(keymap, id, cx);
     let taken: Vec<(Modifiers, Key)> =
-        saved_keys(keymap).filter(|(id, _)| holds(id)).map(|(_, k)| k).chain(crate::keybinds::model::extra_taken_in(keymap, &cx)).collect();
+        saved_keys(keymap).filter(|(id, _)| holds(id)).map(|(_, k)| k).chain(crate::keybinds::model::extra_taken_in(keymap, cx)).collect();
     let second = crate::keybinds::model::second_singles(keymap);
-    // an open popup (a menu, a date picker's calendar) closes on Esc itself: Esc's command (Back,
-    // which also closes dialogs) waits until nothing is open
-    let popup_open = egui::Popup::is_any_open(ctx);
-    // Esc that just took a text field's focus away (it gives back the field's text) does nothing else
-    let popup_open = popup_open || app.text_focus;
-    // a drag in progress: Esc gives it up (`LightcraftApp::end_drags`) and does nothing else, even when no
-    // button is down any more (a hidden pass can take the release before `end_drags` sees it)
-    let popup_open = popup_open || app.ui.drag_active();
-    ctx.input(|i| {
+    {
         // Enter opens the active grid photo; widgets, popups and custom bindings keep the key.
         if grid
             && app.session.active().is_some()
@@ -579,9 +967,9 @@ fn pressed_commands(app: &LightcraftApp, ctx: &egui::Context) -> (Vec<String>, V
                 && let Some((m, k)) = parse(sc)
                 && !native(sc)
                 && !(k == Key::Escape && popup_open)
-                && matches(i, m, k)
+                && (matches_with(i, window_edits, m, k) || (window_escape && k == Key::Escape && m == Modifiers::NONE))
                 && holds(b.id)
-                && let Some(id) = grid_key_command(keymap, grid, app.ui.fullscreen, b.id, (m, k))
+                && let Some(id) = grid_key_command(keymap, grid, in_map, app.ui.fullscreen, b.id, (m, k))
             {
                 if id == "view.zoomToggle" && k == Key::Space {
                     // Toggle Zoom given Space in the keymap is the Space alias: the same hand and
@@ -599,17 +987,18 @@ fn pressed_commands(app: &LightcraftApp, ctx: &egui::Context) -> (Vec<String>, V
         // a declared one runs as the fixed aliases always did, one the user chose like a first shortcut
         for (id, (m, k), sc, declared) in &second {
             // (in the Map view `+` zooms the map: Size Up's declared condition keeps it out of
-            // that view, and the remap below turns it into Zoom In)
+            // that view, and `handle` turns it into Zoom In)
             let size_up_in_map = in_map && *id == "view.thumbSizeUp";
             // a held Space repeats: only its first press counts, as for the fixed aliases
-            if *k == Key::Escape && popup_open || *k == Key::Space && space_repeat || !matches(i, *m, *k) || !(holds(id) || size_up_in_map) {
+            let pressed = matches_with(i, window_edits, *m, *k) || (window_escape && *k == Key::Escape && *m == Modifiers::NONE);
+            if *k == Key::Escape && popup_open || *k == Key::Space && space_repeat || !pressed || !(holds(id) || size_up_in_map) {
                 continue;
             }
             if *declared {
                 if !native(sc) {
                     aliased.push((*id, serde_json::Value::Object(Default::default())));
                 }
-            } else if let Some(id) = grid_key_command(keymap, grid, app.ui.fullscreen, id, (*m, *k)) {
+            } else if let Some(id) = grid_key_command(keymap, grid, in_map, app.ui.fullscreen, id, (*m, *k)) {
                 fire.push(id.to_string());
             }
         }
@@ -618,27 +1007,19 @@ fn pressed_commands(app: &LightcraftApp, ctx: &egui::Context) -> (Vec<String>, V
                 && !(k == Key::Escape && popup_open)
                 && !(k == Key::Space && space_repeat)
                 && !taken.contains(&(m, k))
-                && matches(i, m, k)
+                && (matches_with(i, window_edits, m, k) || (window_escape && k == Key::Escape && m == Modifiers::NONE))
             {
                 aliased.push((id, serde_json::from_str(params).unwrap_or_default()));
             }
         }
         fixed_photo_keys(i, &native, &taken, grid_navigation, &mut fire);
         h_press = matches(i, Modifiers::NONE, Key::H) && !native("H") && !taken.contains(&(Modifiers::NONE, Key::H));
-    });
+    }
     // the Map view's keys: there they take their key from any other command; elsewhere they don't fire
     let map_keys: Vec<(Modifiers, Key)> = fired_keys.iter().filter(|(id, _)| MAP_ONLY.contains(id)).map(|(_, k)| *k).collect();
     fire.retain(|f| {
         if MAP_ONLY.contains(&f.as_str()) { in_map } else { !(in_map && fired_keys.iter().any(|(id, k)| *id == f.as_str() && map_keys.contains(k))) }
     });
-    // `+` (keypad, Shift+=) sizes the grid thumbnails like `=`; in the Map view it zooms like `=`
-    if in_map {
-        for (id, _) in aliased.iter_mut() {
-            if *id == "view.thumbSizeUp" {
-                *id = "map.zoomIn";
-            }
-        }
-    }
     (fire, aliased, h_press)
 }
 
@@ -662,10 +1043,20 @@ fn fixed_photo_keys(i: &egui::InputState, native: &dyn Fn(&str) -> bool, taken: 
     if !grid_navigation {
         return;
     }
-    // Home / End: the first / last photo of the view
     for (key, id) in [(Key::Home, "grid:first"), (Key::End, "grid:last")] {
         if matches(i, Modifiers::NONE, key) && !taken.contains(&(Modifiers::NONE, key)) {
             fire.push(id.to_string());
+        }
+    }
+    for event in &i.events {
+        let egui::Event::Key { key, pressed: true, modifiers, .. } = event else { continue };
+        if *modifiers != Modifiers::NONE || taken.contains(&(*modifiers, *key)) {
+            continue;
+        }
+        match key {
+            Key::PageUp => fire.push("grid:pageUp".into()),
+            Key::PageDown => fire.push("grid:pageDown".into()),
+            _ => {}
         }
     }
     // Shift+← / Shift+→: the previous / next photo of the view joins the selection
@@ -853,11 +1244,21 @@ fn fire_rating_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> boo
     } else if matches!(f, "photo.decreaseRating" | "photo.increaseRating" | "photo.clearLabel") {
         cull(app, f, json!({}), false);
     } else if let Some(l) = f.strip_prefix("label:") {
+        let l = toggled_label(app, l);
         cull(app, "photo.label", json!({"label": l}), false);
     } else {
         return false;
     }
     true
+}
+
+/// The label a colour label key (6-9) or Photo ▸ Set Color Label item gives: `none` when the active
+/// photo has that label already, so a second press takes it off, as in Lightroom and as the Info
+/// panel's colour circles do (issue #3081); else `label`.
+pub(crate) fn toggled_label(app: &LightcraftApp, label: &str) -> String {
+    let s = &app.session;
+    let current = s.active().and_then(|id| s.catalog.photo(id)).and_then(|p| p.label);
+    if current.is_some() && current == lightcraft_catalog::ColorLabel::parse(label) { "none".to_string() } else { label.to_string() }
 }
 
 /// The keys of a grid or of Compare / Survey that move the active photo or the selection; whether `f` was one.
@@ -869,6 +1270,9 @@ fn fire_grid_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
     } else if f == "view.softProof" && library_grid(app) {
         // S in a grid: expand / collapse the stack (Lightroom's Library binding)
         let _ = app.run("stack.toggle", json!({}));
+    } else if matches!(f, "grid:pageUp" | "grid:pageDown") {
+        let step = if f == "grid:pageUp" { -1.0_f32 } else { 1.0 };
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<f32>>(egui::Id::unique("grid-page-scroll")).push(step));
     } else if f == "grid:first" || f == "grid:last" {
         // Home / End in a grid: make the first / last photo of the view the active, selected one
         let vis = app.session.visible_cloned();
@@ -918,7 +1322,7 @@ fn fire_flag_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
             flag_toast(app, ctx, flag);
         }
         true
-    } else if matches!(f, "photo.pick" | "photo.reject" | "photo.unflag") && app.ui.right != crate::state::RightPanel::Crop {
+    } else if matches!(f, "photo.pick" | "photo.reject" | "photo.unflag") && tool_panel(app) != crate::state::RightPanel::Crop {
         cull(app, f, json!({}), false);
         let flag = match f {
             "photo.pick" => lightcraft_catalog::Flag::Pick,
@@ -932,47 +1336,115 @@ fn fire_flag_key(app: &mut LightcraftApp, ctx: &egui::Context, f: &str) -> bool 
     }
 }
 
-/// Delete acts on what's being edited: the active mask in the Masking panel; never the photo while retouching (spots
-/// are removed from their own panel). Whether the key was used up.
-fn delete_key(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
+/// The right panel whose tool is on screen and so owns the keys it shares with the library: `ui.right` itself
+/// outlives its view (it is saved, and stays while the grid, a comparison or the full-screen preview is
+/// shown, where no tool can act), so everywhere but the single-photo view there is none.
+fn tool_panel(app: &LightcraftApp) -> crate::state::RightPanel {
+    if app.ui.view == crate::state::ViewMode::Detail && !app.ui.fullscreen { app.ui.right } else { crate::state::RightPanel::None }
+}
+
+/// `ui.right` as the shortcut conditions read it: a panel of a tool counts only where the tool can act
+/// ([`tool_panel`]); the others (Info, Keywords…) are beside every view.
+pub(crate) fn shown_panel(app: &LightcraftApp) -> crate::state::RightPanel {
     use crate::state::RightPanel as R;
     match app.ui.right {
-        R::Masking => {
+        R::Crop | R::Remove | R::Masking | R::RedEye | R::Portrait => tool_panel(app),
+        other => other,
+    }
+}
+
+/// Whether the tool on screen takes the Delete key, so it never reaches the photo.
+fn tool_takes_delete(app: &LightcraftApp) -> bool {
+    use crate::state::RightPanel as R;
+    match tool_panel(app) {
+        R::Masking | R::Remove | R::RedEye => true,
+        R::Crop => app.ui.tool == "guidedUpright",
+        _ => false,
+    }
+}
+
+/// Whether pressing Delete now would delete the selected photos permanently: the menus show the key
+/// on Delete Permanently only then.
+pub(crate) fn delete_key_deletes_permanently(app: &LightcraftApp) -> bool {
+    !tool_takes_delete(app) && trashed_selection(app).is_some()
+}
+
+/// Delete acts on what's being edited: the active mask in the Masking panel; never the photo while retouching (spots
+/// are removed from their own panel). Whether the key was used up. Only a tool that is on screen ([`tool_panel`])
+/// takes it: otherwise Delete is the photo's, in the grids and the full-screen preview too.
+fn delete_key(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
+    use crate::state::RightPanel as R;
+    if tool_takes_delete(app) {
+        match tool_panel(app) {
             // the selected part, else the mask
-            crate::panels::mask_parts::delete_selected(app);
-            return true;
-        }
-        R::Remove => {
-            // fork (fork/glare-highlights.md): the selected glare box
-            if let Some(i) = app.reflection_glare.selected.filter(|_| app.ui.view == crate::state::ViewMode::Detail) {
-                if let Err(e) = app.run("reflection.box", json!({"remove": i})) {
-                    app.toast(ctx, e);
-                }
-            } else if app.session.active_spot.is_some() {
-                let _ = app.run("spot.delete", json!({}));
+            R::Masking => {
+                crate::panels::mask_parts::delete_selected(app);
             }
-            return true;
-        }
-        R::Crop if app.ui.tool == "guidedUpright" => {
-            delete_selected_guide(app);
-            return true;
-        }
-        R::RedEye => {
-            // the selected eye (its pin and handles are on the photo)
-            if let Some(id) = app.session.active() {
-                let n = app.session.develop_of(id).map_or(0, |d| d.red_eye.len());
-                let eye = app.ui.eye_for(id);
-                if eye < n {
-                    let _ = app.run("redeye.delete", json!({"index": eye}));
+            R::Remove => {
+                // fork (fork/glare-highlights.md): the selected glare box
+                if let Some(i) = app.reflection_glare.selected {
+                    if let Err(e) = app.run("reflection.box", json!({"remove": i})) {
+                        app.toast(ctx, e);
+                    }
+                } else if app.session.active_spot.is_some() {
+                    let _ = app.run("spot.delete", json!({}));
                 }
             }
-            return true;
+            R::RedEye => {
+                // the selected eye (its pin and handles are on the photo)
+                if let Some(id) = app.session.active() {
+                    let n = app.session.develop_of(id).map_or(0, |d| d.red_eye.len());
+                    let eye = app.ui.eye_for(id);
+                    if eye < n {
+                        let _ = app.run("redeye.delete", json!({"index": eye}));
+                    }
+                }
+            }
+            R::Crop => delete_selected_guide(app),
+            _ => {}
         }
-        _ => {}
+        return true;
+    }
+    // photos in Recently Deleted are there already: Delete removes them for good, as the menus'
+    // Delete Permanently does in their place, and a toast says how many (issue #4425)
+    if let Some(ids) = trashed_selection(app) {
+        match crate::menubar::run_item(app, "photo.deletePermanently", json!({"ids": ids})) {
+            // it asks first, or said itself what went to the Trash and what could not (`dialogs/delete_permanently.rs`)
+            Ok(r) if r.is_null() || ["trashed", "failed"].iter().any(|k| r[*k].as_array().is_some_and(|v| !v.is_empty())) => {}
+            Ok(r) => {
+                let n = r["deleted"].as_u64().unwrap_or(0);
+                let what = crate::i18n::tr_format!("{n} photo{}", if n == 1 { "" } else { "s" }, n = n);
+                app.toast(ctx, crate::i18n::tr_format!("Deleted {what} permanently", what = what));
+            }
+            Err(e) => app.toast(ctx, e),
+        }
+        return true;
+    }
+    // photos of Recently Deleted selected elsewhere: there is nothing to move, and the menus hide Delete
+    // Photo for them, so say where they can be restored or deleted instead of asking to move them
+    if deleted_selection(app).is_some() {
+        app.toast(ctx, crate::i18n::tr("These photos are already in Recently Deleted: use Photo → Restore or Delete Permanently"));
+        return true;
     }
     // in an album, Delete takes the photos out of the album only, as in Lightroom: they
     // stay in the library and their folder (issue #1805)
     crate::panels::dialogs::quick_delete::delete_key(app) || crate::menus::delete_in_album(app, ctx) || crate::menus::confirm_delete(app)
+}
+
+/// The selected photos, when there are some and every one of them is in Recently Deleted.
+fn deleted_selection(app: &LightcraftApp) -> Option<Vec<u64>> {
+    let s = &app.session;
+    let ids = s.selected();
+    let deleted = !ids.is_empty() && ids.iter().all(|id| s.catalog.photo(*id).is_some_and(|p| p.deleted));
+    deleted.then(|| ids.iter().map(|id| id.0).collect())
+}
+
+/// The selected photos, when Recently Deleted is on screen and every one of them is in it. A
+/// selection kept from another view, or one that adds a photo of the library to the deleted ones,
+/// gives `None`: Delete then moves photos to Recently Deleted as anywhere else, and never deletes
+/// a photo that is not there permanently.
+fn trashed_selection(app: &LightcraftApp) -> Option<Vec<u64>> {
+    deleted_selection(app).filter(|_| app.session.source == lightcraft_engine::LibrarySource::RecentlyDeleted)
 }
 
 /// Delete removes the selected guide alone; with none selected it removes nothing (the photo itself is never deleted
@@ -1014,7 +1486,7 @@ fn brush_key(app: &mut LightcraftApp, ctx: &egui::Context) -> bool {
 /// Keys that mean something else in one panel: whether `f` was used up here, so nothing else runs for it.
 fn context_key_skipped(app: &mut LightcraftApp, f: &str) -> bool {
     use crate::state::RightPanel as R;
-    let right = app.ui.right;
+    let right = tool_panel(app);
     match f {
         // X (reject / swap crop aspect) and A (Visualize Spots / aspect lock) are shared by
         // conditions now: `keybinds::model::conditions::DECLARED`

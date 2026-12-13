@@ -113,7 +113,7 @@ pub(super) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::R
         let keys = crate::canvas_keys::handle(ui, &format!("keepColorArea:{h}"), &name, crate::canvas_keys::position_text(at_norm.x, at_norm.y), q);
         if let Some((dx, dy)) = keys.delta {
             let to = Point::new(at_norm.x + dx, at_norm.y + dy);
-            if let MaskShape::Radial { center, rx, ry, angle, .. } = moved_shape(&shape(&a), h, Point::new(dx, dy), to, &map, false) {
+            if let MaskShape::Radial { center, rx, ry, angle, .. } = moved_shape(&shape(&a), h, Point::new(dx, dy), to, &map, false, false) {
                 let _ = app.run("develop.beginInteraction", json!({"label": "Keep Color Area"}));
                 if let Err(e) = app.run("keepColor.set", json!({"area": {"center": center, "rx": rx, "ry": ry, "angle": angle}})) {
                     app.toast(ui.ctx(), e);
@@ -149,7 +149,7 @@ pub(super) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::R
         let (n, n0) = (map.norm(q), map.norm(q0));
         let alt = ui.input(|x| x.modifiers.alt);
         if let MaskShape::Radial { center, rx, ry, angle, .. } =
-            moved_shape(&shape(&g.original), g.handle, Point::new(n.x - n0.x, n.y - n0.y), n, &map, alt)
+            moved_shape(&shape(&g.original), g.handle, Point::new(n.x - n0.x, n.y - n0.y), n, &map, alt, false)
             && let Err(e) = app.run("keepColor.set", json!({"area": {"center": center, "rx": rx, "ry": ry, "angle": angle}}))
         {
             app.toast(ui.ctx(), e);

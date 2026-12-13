@@ -1,406 +1,424 @@
 # Map
 
-LightCraft shows where photos were taken on a map drawn from raster map tiles: the **Map view** (Lightroom Classic's
-Map module, as a view of the library) and a small map in the **Info panel**. This page explains what the map does,
-its keys and menus, what it fetches and from where, how it follows the tile provider's rules, what that means for
-your privacy, and how to turn the network off.
+The Map view (View ▸ Map, or Window ▸ Map ▸ Map View, ⌘⌥3 / Ctrl+Alt+3) shows the photos that have a GPS position on a slippy map.
+This page describes the view, geotagging, where the map's tiles come from, what is sent over the network,
+and the commands behind it.
 
-## Overview
+## Map view
 
-- **The Map view** (View ▸ Map ▸ Map, or the map pin in the bottom bar) puts the photos in view on a map as pins and
-  clusters, with the filmstrip below.
-- **Geotagging**: drag photos onto the map to set their location; move or remove pins.
-- **Location filter**: the bar above the map narrows the filmstrip to the photos visible on the map, tagged or
-  untagged.
-- **Saved locations**: named circles, some of them private (their photos are exported without location).
-- **Track logs**: a GPX file drawn on the map, and photos tagged from it by capture time.
-- **The Info panel** shows a small map of the active photo's place.
-- **Settings ▸ Map** chooses the tile server (OpenStreetMap, offline, or your own), shows the tile cache and clears it.
+The map shows the photos of the current list (the same source, filter and sort as the grid) that have a
+valid GPS position as pins. A position that is out of range or not a number counts as no position.
 
-Nothing is fetched until a map is on screen, and nothing at all when tiles are off. There is no place search or
-reverse geocoding (place names from positions): see LRC-MAP-REVGEO in the parity tracker.
+- **Pins and clusters.** Pins closer than about 60 points merge into a cluster with their count. The
+  groups are cells anchored to the world, not the screen, and each zoom's cells nest in the one above, so
+  panning never regroups the pins and zooming in only splits clusters. Positions are projected once per
+  change of the photo list; clustering then costs one hash lookup per photo in view (see Performance).
+- **Selection.** Selected photos' pins are yellow. A cluster holding selected photos is yellow and carries a
+  small blue bubble with how many of its photos are selected. A click on a pin selects its photo; a click on
+  a cluster selects all its photos, the first one active. The filmstrip shows them selected and scrolls to
+  the active one. ⌘-click (Ctrl-click) adds them to the selection instead.
+- **Opening.** A double-click on a pin opens its photo in Detail; on a cluster it zooms in two levels.
+  Hovering a pin shows its (first) photo's thumbnail, with the cluster's count.
+- **Moving around.** Drag the map to pan, scroll to zoom around the pointer, double-click the empty map to
+  zoom in. The bottom toolbar has the Map Style list, Fit to Photos, − / the zoom slider / +, and Lock
+  Markers. The first time the map is shown in a session it fits the photos with a position; after that it
+  stays where you left it.
+- **Photos without a position.** "N photos without GPS" at the bottom left counts the photos of the list
+  that have none. Drag them onto the map from the filmstrip (below), type a position in the Info panel, or use
+  Photo ▸ Auto-Tag from Tracklog….
 
-## The Map view
+The filmstrip runs under the map, as in Detail: View ▸ Filmstrip, `/` (F6), or the Filmstrip button at the
+right of the bottom bar, which in the Map view takes the place of the grid's thumbnail size.
 
-View ▸ Map ▸ Map, or the map pin in the bottom bar (next to People), shows the photos in view (the current source, filter
-and sort: the same photos as the grid) on a map, with the filmstrip below. Above the map is the location filter bar;
-at its top left the Saved Locations list; at its top right the toolbar: **Tracklog**, **Hide Pins**, **Lock Markers**,
-**Fit to Photos** and zoom out / in.
+**Performance.** Clustering 50,000 photos in view (spread over Europe, zoom 5, 240 clusters) took 1.7 ms in a
+release build on the machine this was measured on (the `many_photos_cluster_quickly` test prints it).
 
-- **Moving**: drag to pan; the mouse wheel, a pinch or ⌘-scroll zooms around the pointer; a two-finger scroll pans; a
-  double-click on the map zooms in. **=** / **−** (or ⌘= / ⌘−) zoom one level; **Fit to Photos** (⌘0) shows every
-  photo with a position.
-- The first time the map is shown it fits the photos with a position; after that it stays where you left it for the
-  session.
-- "N photos without GPS" at the bottom left counts the photos in view that have no position (drag them onto the map
-  from the filmstrip, set one in the Info panel, or use Photo ▸ Auto-Tag from Tracklog…).
-- The tile source's attribution is always shown at the bottom right. Tiles not loaded yet show a lower zoom's tile
-  magnified, or grey. With tiles off the map is grey with the note "Map tiles are off (Settings ▸ Map)".
-
-## Pins and clusters
-
-- Each photo with a GPS position is a pin. Pins closer than about 60 px merge into a cluster showing how many photos
-  it holds; zooming in splits clusters until every photo has its own pin. Pins of selected photos are blue, the active
-  photo's has a thicker ring.
-- A click on a pin or cluster selects its photos (the filmstrip shows them selected); ⌘-click or ⇧-click adds them to
-  the selection; a double-click opens the first one in Detail. Resting the pointer on a pin shows its photo's
-  thumbnail (the first photo's, with the count, for a cluster).
-- **Hide Pins** (H, or the toolbar button, or View ▸ Map ▸ Pins) hides the photo pins and clusters, to see the
-  map, the saved locations and a track log without them. Hidden pins can't be clicked, hovered or dragged; photos can
-  still be dropped onto the map. The choice is saved with the window layout (`ui.json`).
-- Photos whose GPS position is invalid (out of range, NaN) are counted as without GPS, never placed. Clusters are
-  recomputed only when the view moves, from positions projected once per change of the photo list: 50 000 photos on
-  screen take about 4 ms (release build), a few thousand well under 1 ms.
-
-## The map in the Info panel
-
-For a photo with a GPS position, the Info panel shows a small map under the location fields: the panel's width,
-160 px tall, centred on the photo at zoom 14 (or the tile source's deepest zoom if less), with the photo's pin and the
-tile source's attribution at its bottom right.
-
-- With several photos selected it shows the active photo's place (as Lightroom does), and fetches nothing for the
-  others. A photo without a position (or with an invalid one) has no map.
-- It doesn't pan or zoom, so a drag or a scroll over it scrolls the panel. A click opens the Map view centred on the
-  photo at the same zoom. **Open in Browser** below it shows the place on openstreetmap.org instead.
-- It shares the Map view's tiles: one texture cache, one tile service. A tile one of them loaded is drawn by the other
-  without being fetched or uploaded again, and with both on screen neither cancels the other's tiles.
-- It fetches only while it is on screen (the Info panel open and the map scrolled into view), exactly the tiles it
-  draws.
-- With tiles off it stays in place, grey, with the pin and the note "Map tiles are off".
-- A photo inside a private saved location has its map hidden (see Saved locations).
-
-## Geotagging: putting photos on the map
+## Geotagging
 
 As in Lightroom Classic's Map module:
 
-- **Drop photos on the map**: drag photos from the filmstrip onto the map and let go where they were taken. A drag
-  takes the selected photos (or, when the photo you grab isn't selected, just that one); while they are over the map
-  a pin with their count follows the pointer, and the drop sets every one of them to the point under it. Photos that
-  already had a position are moved (Lightroom does the same). One undo step (Edit ▸ Undo "Set GPS Coordinates")
-  puts all of them back where they were, or off the map.
-- **Move a pin**: drag a single photo's pin to its new place (one undo step). A cluster isn't moved: dragging it pans
-  the map, so zoom in until the photo has its own pin. A pin dropped outside the map stays where it was.
-- **Lock Markers** (⌘K, the toolbar button, View ▸ Map) stops pins and saved-location handles from being moved;
-  dragging one then pans the map. It is saved with the window layout (`ui.json`).
-- **Remove GPS Coordinates**: Photo ▸ Remove GPS Coordinates clears the position of the selected photos; a right-click
-  on a pin offers the same for that pin's photos. One undo step.
-- The map can't show the poles (Web Mercator stops at ±85.05° latitude), so a drop reaches 85.05° north or south at
-  most; drop just inside the top edge to get the edge's latitude. Longitudes wrap around the world. Type a position
-  closer to a pole in the Info panel's GPS field.
-- Where positions are saved: in the library, and in XMP sidecars (EXIF GPS: `exif:GPSLatitude` /
-  `exif:GPSLongitude`) when they are written (Photo ▸ Save Metadata to File, or at once with File ▸ Automatically
-  Write Changes into XMP on). A position you set or clear in LightCraft replaces the sidecar's, so a cleared one (or an
-  undone geotag) is removed from it; a sidecar's position for a photo whose position you never touched in LightCraft
-  is left alone.
-- Dropping files from the system's file manager onto the map isn't supported (they import, as anywhere in the app).
+- **Drop photos on the map.** Drag photos from the filmstrip onto the map and let go where they were taken.
+  The drag carries the selection, or only the photo dragged when it isn't selected. While they are over the
+  map a pin with their count follows the pointer; the drop gives every one of them that point's position,
+  overwriting a position they had. That is one undo step, "Set GPS Coordinates" (`photo.setGps`). A release
+  over the map's toolbar or location filter bar, or outside the map, changes nothing.
+- **Move a pin.** Drag a single photo's pin to its new place: one undo step. A cluster isn't moved:
+  dragging it pans the map, as a drag on the empty map does, so zoom in until the photo has its own pin. A
+  pin let go outside the map (over the filmstrip, say) stays where it was.
+- **Lock Markers** (the bottom toolbar, ⌘K / Ctrl+K in the Map view, `map.lockMarkers {on?}`) stops pins
+  from being moved; dragging one then pans the map. It is saved with the window state (`ui.json`).
+- **Remove GPS Coordinates.** Photo ▸ Remove GPS Coordinates clears the position of the selected photos; a
+  right-click on a pin offers the same for that pin's photos. One undo step, "Remove GPS Coordinates"
+  (`photo.removeGps`; `photo.clearGps` is its older name).
+- **The poles.** The map can't show them (Web Mercator stops at ±85.05° latitude), so a drop or a pin move
+  reaches 85.05° north or south at most. The longitude of a drop on the world's repeat at low zoom is
+  wrapped into −180…180. Type a position closer to a pole in the Info panel's GPS field.
+- **Sidecars.** Positions are written to XMP sidecars as EXIF GPS (`exif:GPSLatitude`, `exif:GPSLongitude`)
+  when sidecars are written (Photo ▸ Save Metadata to File, or at once with automatic XMP writing on). For a
+  photo whose position you set or cleared in LightCraft (a drop, a pin move, Remove GPS Coordinates, the Info
+  panel's GPS field), the sidecar takes LightCraft's position as it is: clearing it, or undoing a geotag,
+  removes the GPS from the sidecar. The library remembers these photos (`prefs.json` `gpsOwned`), so a
+  position cleared before you close it still leaves the sidecar when it is written later. A photo whose position you never touched here keeps
+  whatever GPS another app put in its sidecar, since LightCraft doesn't read GPS from sidecars.
 
-## The location filter
+`map.state` reports the view (`lat`, `lon`, `zoom`, `maxZoom`, `source`, `offline`, `attribution`), the map
+canvas, whether the filmstrip is drawn, every pin or cluster drawn in the last frame (`pins`: `ids`, `count`,
+`selected`, screen `x` / `y`, `lat` / `lon`; at most 500 listed, `clusterCount` counts them all),
+`clusterMs`, `withGps` / `withoutGps`, `lockMarkers`, `movingPin` (`{id, x, y}` while a pin is dragged),
+`hovered` (the hovered pin's photos) and `drop` (`{count, x, y, lat, lon}` while photos are carried over the
+map). Widgets: `map:canvas`, `map:pin:<first photo id>`, `map:fit`, `map:lockMarkers`, `map:withoutGps`,
+`map:hoverThumb`, `map:pinMenu:removeGps`, `map:attribution`.
 
-The bar above the map, as Lightroom Classic's Location Filter, narrows the filmstrip by where the photos are (`\`
-hides or shows the bar; a hidden bar keeps its choice):
+## Info panel map
 
-| Choice | The filmstrip shows |
-|---|---|
-| **Visible on Map** | the photos whose position is inside the map's view; it follows the map as you pan and zoom, once the view rests for a quarter of a second |
-| **Tagged** | the photos with a GPS position |
-| **Untagged** | the photos without one (the map shows no pins; drag them onto it to place them) |
-| **None** | every photo in view (the default) |
+Under the location fields, the Info panel shows a small map of the active photo's place (with several photos
+selected, the active one's): the fields' width, 160 points tall, zoom 14 (or the tile source's deepest zoom),
+the photo's pin and the tile credit. Near a pole, where the map stops at ±85.05°, the pin stays on the map's edge.
+A photo without a valid position has no map. The map doesn't pan; a click opens the Map view centred there at
+zoom 14. **Open in Browser** (formerly Show on Map) still opens the place on openstreetmap.org.
 
-- Each choice shows its count of the photos in view; the one chosen is highlighted. The counts follow the map as it
-  moves (Visible on Map's at once; the filmstrip when the view rests).
-- It narrows on top of the library's filter and search, which it never changes: leaving the Map view brings back
-  exactly the photos you had. Coming back to the map, the choice is still there (for the session). The selection, ⌘A
-  and the arrow keys follow the filmstrip.
-- Pins come from every photo with a position in view, so in Visible on Map the pins on screen and the filmstrip are the
-  same photos.
-- Across the antimeridian (a view of the Pacific) the area wraps around ±180°; zoomed out past the whole world it holds
-  every longitude, and a view reaching the map's top or bottom edge reaches the pole. A photo whose position is invalid
-  counts as untagged.
-- Counting is one pass over the positions already projected for the pins (20 000 photos: well under 1 ms).
+It draws from the same tile service and texture cache as the Map view, so tiles it loaded are not fetched again
+when you open the Map view. It asks only for the tiles it shows (no ring around them), and only while it is on
+screen: with the Info panel closed or the map scrolled out of view, nothing is fetched for it. Offline it stays
+grey with the pin and "Map tiles are off".
 
-The bar is built on two smart-album rule fields that any filter or smart album can use (Location group of the rule
-editor; `library.filter {ruleSet}`, `album.createSmart`, `album.setRules`):
+`map.state` reports it as `miniMap`: `{photo, lat, lon, zoom, rect, pin, tiles: {drawn, fromParent, missing,
+offline}}` (null when it wasn't drawn in the last frame). Widgets: `info:miniMap`, `info:miniMapAttribution`.
 
-| Field | Operators | Value |
-|---|---|---|
-| `hasGps` (Has GPS) | is | yes / no: the photo has a valid position |
-| `gpsArea` (GPS Area) | `inside`, `outside` | `{south, west, north, east}` in degrees: latitudes −90…90 (south not north of north), longitudes −180…180, all finite; `east < west` wraps across ±180° (`{west: 170, east: -170}` is the 20° around it), `west: -180, east: 180` is every longitude. Edges count as inside. A photo without a position is neither inside nor outside |
+## Location filter
 
-Anything else (a missing edge, text, NaN, out of range, south north of north) is refused by the commands and marked in
-the rule editor.
+The bar over the map (show or hide it with `\` in the Map view, or Window ▸ Map ▸ Location Filter Bar) narrows
+the photos in view, as Lightroom Classic's Location Filter does. Each choice shows its count:
+
+- **Visible on Map**: the photos whose position is inside the part of the world the map shows. The count
+  follows the view at once; the filmstrip follows once the view has rested for a quarter of a second, so
+  panning doesn't refilter it every frame. A view set by a command (`map.setView`, `map.fit`, zoom) applies at
+  once. When the map is wider than the world, every longitude counts; a view across ±180° wraps.
+- **Tagged**: the photos with a valid position. **Untagged**: those without; the map then shows no pins and
+  says the photos can be dragged onto it from the filmstrip.
+- **None**: no narrowing.
+
+It sits on top of the library's own filter (source, Filter Bar, search), which it never changes: the
+filmstrip, the selection and the keys follow it while the Map view is shown, and leaving the Map view brings
+back exactly the grid's list. The choice is kept for the session. Pins always come from the photos before the
+location filter, so a pin's photos are the ones it would narrow to.
+
+It is made of two smart-rule fields that `library.filter`, smart albums and the rule editor also take
+(Location group):
+
+- **Has GPS** (`hasGps`, yes / no) counts only a valid position: finite, latitude −90…90, longitude
+  −180…180.
+- **GPS Area** (`gpsArea`, is inside / is outside) takes `{south, west, north, east}` in degrees. East < west
+  means the box crosses the antimeridian and wraps. Edges count as inside, and a photo without a position is
+  neither inside nor outside. Missing edges, text, out-of-range values or south north of north are refused by
+  `library.filter`, `album.createSmart` and `album.setRules`; the rule editor shows four numbers.
+  `album.ruleFields` reports its kind as `area`.
+
+`map.locationFilter {mode?: visible | tagged | untagged | none}` sets it (without `mode`, reports) and returns
+`{mode, visible, tagged, untagged, all, area, countMs, shown}` (`area`: the box Visible on Map narrows to;
+`shown`: the photos in the filmstrip now). `map.state` reports the same as `locationFilter`. Widgets:
+`map:filterBar`, `map:filter:<mode>`, `map:untaggedNote`.
+
+**Performance.** Narrowing 50,000 photos to an area took 9 ms, and counting 20,000 positions in one 0.1 ms, in a
+release build (`narrowing_and_counting_many_photos`).
 
 ## Saved locations
 
-As Lightroom Classic's Saved Locations: a saved location is a name, a centre and a radius (1 m to 1000 km), drawn on
-the map as a circle with its name above it. A location can be **private**.
+Saved locations are named circles on the map: a centre and a radius (1 m to 1000 km), measured along the
+Earth's surface, so a circle across ±180° or around a pole holds what it should.
 
-- **The list** sits over the map's top-left corner: every saved location with the number of photos in view inside it,
-  private ones marked "private" and drawn with a dashed purple edge. A click on its header, **O**, or View ▸ Map ▸
-  Saved Locations ▸ Location List folds it to its header. It is on the map rather than in a docked panel because the
-  docked panels are shared by every view; the map's canvas can't be closed, so the list is there whenever the map is.
-  On a map narrower than about 470 points or lower than 200 it waits until there is room (the circles and the
-  commands still work).
-- **A click on a row** selects the location and centres the map on it at a zoom that holds the whole circle. **The
-  checkbox** selects the photos in view inside it. Right-click a row for Go to Location, Select Photos in Location,
-  Rename…, Private and Delete Location… (which asks first: there is no undo for it).
-- **New Location** (+ in the list's header, or View ▸ Map ▸ Saved Locations ▸ New Location…): at the map's centre (a
-  radius of a sixth of the map's shorter side), or from the selection (centred on the selected photos' positions, with
-  a radius that holds them all, 10 % to spare, at least 100 m). Either asks for the name.
-- **On the map**, a click on a location's centre dot or its name selects it; a click on the empty map drops the
-  selection. The selected location has a handle at its centre (drag to move it) and one on its east edge (drag to
-  change the radius), saved when the button is released over the map. Lock Markers locks these handles too.
-- **Measured on the Earth**: "inside" means within the radius along the Earth's surface (great-circle distance on a
-  sphere of 6 371 km), edge included, so a circle across the antimeridian holds photos on both sides of ±180° and one
-  that covers a pole holds every longitude near it, and both are drawn whole.
+- **The list** is in the navigator panel at the left of the map (Window ▸ Map ▸ Map Navigator). Each location
+  shows how many photos in view are inside it. A click goes to it (the map centres and zooms to show it) and
+  makes it the active one. Its checkbox selects its photos in view, or takes them out of the selection. Its
+  right-click menu has Go To, Select Photos, Rename…, Private, and Delete…, which asks first.
+- **`+`** makes a new location around the selected photos that have a position (a radius that holds them, 10 % to
+  spare, at least 100 m), or at the map's centre with a 1 km radius when none has. Its name is offered for
+  editing at once.
+- **On the map** every location in view is drawn as a circle with its name; private ones are red. The active
+  one has a centre handle and a radius handle: drag them to move it or change its size (saved when let go over
+  the map). Lock Markers keeps them in place; a drag then pans the map.
+- **Private locations.** A photo inside one is exported without its location, as if "Remove location info" were
+  on for it: no GPS and no place fields (sublocation, city, state, country) in rendered exports. An Original or
+  DNG export of such a photo is refused when the file itself carries GPS or place names, as with Remove location
+  info. The photo keeps its position in the library. The Info panel shows no map for it (so no tiles of the
+  place are fetched) until you click Show Map. The Map view asks the same: while its centre is inside a private
+  location (after Show in Map, Fit to Photos, or panning there) it draws no tiles and fetches none, in the
+  navigator's overview map either, and says "In private location" with Show Map; panning the centre out of the
+  location, or Show Map, ends that (asked once per location until another library is opened). Pins and
+  circles are your own data and are still drawn. A wide view whose centre is outside the location can still
+  include it; use the offline map style (Settings › Map) to keep the Map view off the network.
+- **Where they are kept.** In `locations.json` in the library folder, written atomically on every change, outside
+  the catalog's journal: they are not undo steps. The file is hostile input: one that doesn't parse is kept aside
+  as `locations.json.corrupt-<time>` with a warning and the library opens without locations; entries that aren't
+  valid (NaN, out of range, an empty name, a duplicate id, past 10,000) are left out one by one after the file is
+  kept aside. A file that can't be read is never overwritten in that session.
+- **Older libraries.** Builds of this branch before kept saved locations in `prefs.json` (`savedLocations`). On
+  first open they are written to `locations.json`, read back to confirm, and only then left out of `prefs.json`
+  (from its next save). Until confirmed, and when `locations.json` is damaged, `prefs.json` keeps them. Their ids
+  become numbers.
 
-**Private locations.** A photo inside any private location:
+The rule editor and smart albums also have **GPS Radius** (`gpsRadius`, Location group): is inside / is outside
+`{lat, lon, radius}` (degrees, metres).
 
-- is exported **without its location**, exactly as if Export ▸ "Remove location info" were on for that photo alone:
-  no GPS position, and no sublocation / city / state / country fields. The photo's position in the library is never
-  touched; making the location public again (or deleting it) brings the location back to later exports. This applies
-  to the rendered formats (JPEG, PNG, TIFF, AVIF…); **Original** and **DNG** exports copy the file (with its own
-  embedded EXIF GPS) as it is, so choose a rendered format for photos you want to share without their place;
-- hides the **Info panel's map** ("In the private location “Home”: its map is hidden", with **Show Map**, which shows
-  it for that photo until another one becomes active). The GPS field and Open in Browser stay, and the Map view still
-  shows the photo's pin: private is about what leaves the computer and what is on screen by default.
+| Command | Params | Result |
+|---|---|---|
+| `map.locations` | — | `{locations: [{id, name, lat, lon, radius, private, photos, inView}], count, countMs}` (`photos`: library photos inside; `inView`: of the photos in view) |
+| `map.location.add` | `{name, lat, lon, radius?, private?}` or `{name, fromSelection: true, ids?, radius?, private?}` | The new location with its counts |
+| `map.location.update` | `{id, name?, lat?, lon?, radius?, private?}` | Checked as a whole: nothing changes when any part is refused |
+| `map.location.remove` | `{id}` | `{removed, name, deleted}`; the photos keep their positions |
+| `map.location.photos` | `{id, inView?}` | `{id, ids, count}` |
+| `map.location.show` / `map.location.select` / `map.location.new` | `{id}` / `{id}` / `{name?}` | Go to a location / select its photos in view / a new one at the map's centre or around the selection (app only) |
 
-**Where they are kept.** Saved locations belong to the library, in `locations.json` next to the catalog (written
-atomically on every change). They are not part of the catalog's journal: changing them is not an undo step, so Delete
-Location asks first. The file is checked as it is read: if it doesn't parse it is kept aside as
-`locations.json.corrupt-<time>` and the library opens without saved locations (a warning says so); invalid entries are
-left out, and the file is kept aside the same way before it is written again. A library holds at most 10 000 saved
-locations; counting them uses a latitude-sorted index, recounted only when the photos or the locations change
-(3 000 locations: about 16 ms in a test build). Folders of saved locations (Lightroom's location folders) aren't there
-yet.
+`map.savedLocations.list`, `.create` and `.delete` are the older names of `map.locations`, `map.location.add` and
+`map.location.remove` (ids are numbers now). `map.state` reports `locations` (each drawn: `{id, x, y, radiusPx,
+active}`), `activeLocation` and `locationDrag`. Widgets: `map:location:new`, `map:location:<id>`,
+`map:location:check:<id>`, `map:location:menu:<goto|select|rename|private|delete>`, `map:location:confirmDelete`,
+`button:showPrivateMap`, and the Map view's `map:privateNote` and `button:showPrivateMapView`.
 
-**Smart albums and filters** gain **GPS Radius** (`gpsRadius`, Location group): `inside` / `outside` a circle
-`{lat, lon, radius}` (degrees, metres; the same checks), measured the same way.
+The list stays in the navigator panel of this branch's Map view rather than over the map's top-left corner.
 
 ## Track logs
 
-As in Lightroom Classic's Map module, a GPS track log (a GPX 1.0 / 1.1 file from a phone app, watch or logger) can be
-drawn on the map and used to tag photos. The **Tracklog** button (top right of the map) and View ▸ Map ▸ Tracklog have
-its commands.
+A GPS track log (GPX) can be shown on the map and used to place the selected photos by their capture time, as
+Lightroom Classic's Map ▸ Tracklog does.
 
-- **Load Tracklog…** opens a `.gpx` file. Its tracks are drawn as pink lines and the map fits them. Each continuous
-  logging span (a GPX track segment) is its own line: a gap where the logger was off is not joined. A line crossing the
-  ±180° meridian is drawn the short way across it.
-- A file with several tracks lists them in the Tracklog menu, with **All Tracks** (the default). Picking one draws the
-  others dimmed, fits the map to it and makes it the one tagging uses.
-- The menu shows the active track's **start, end and duration** on the camera's clock: GPX times are UTC, so they are
-  shifted by the **time zone offset** (Set Time Zone Offset…, e.g. `+02:00` or `-5`); with none set they are UTC and
-  say so. A photo whose Exif records its own offset uses that.
-- **Auto-Tag N Selected Photos** tags the selected photos from the active track by capture time (as Photo ▸ Auto-Tag
-  from Tracklog… does): interpolated between the points of a segment, else the nearest point within 10 minutes, never
-  across a gap; photos that already have a position keep it. Without an offset it asks for the camera's time zone
-  first. One undo step; a message says how many were tagged and how many fell outside the track's time range.
-- The selected photos are **marked on the track** (white dots) where Auto-Tag would put them, so a wrong offset shows
-  before anything is written (up to 5 000 marks).
-- **Fit Map to Tracklog**, **Load Another Tracklog…** and **Clear Tracklog** are in the same menu.
-- The track log belongs to the session: it is not saved and is gone after a restart.
+- **Load.** The Tracklog button in the map's bottom toolbar ▸ Load Tracklog… picks a `.gpx` file. It is read on a
+  worker thread, with a "Loading tracklog <file>" row on the activity stack, so a large file never freezes the
+  window; the map fits the log when it lands. A file that isn't GPX, has no tracks or no timed points, is larger
+  than 50 MB or has more than 2 million timed points (or 10,000 tracks) is refused with a message, and the log
+  loaded before stays. The log is for the session only: it isn't saved with the library.
+- **Drawing.** Each track's segments are projected once when it loads. Every point gets a Douglas–Peucker rank, so
+  the line for a zoom keeps the points above that zoom's tolerance (about 0.6 points of error; the ends are always
+  kept), built once per zoom in chunks that are clipped to the view. Lines are cut where they cross ±180° and
+  never drawn across a gap between segments. Measured on a synthetic 2-million-point track in a release build:
+  370 ms to build, 1–29 ms per zoom level, under 1 ms per frame of clipped lines.
+- **The menu** lists the tracks (up to 40; `map.trackLog {active}` picks any), each with its point count: picking
+  one makes it the active one (drawn on top, the others dimmed) and the one Auto-Tag uses; All Tracks uses every
+  one. It shows the active track's start, end and duration on the camera's clock, Set Time Zone Offset… (the
+  camera's offset from UTC, as `+02:00`; asked for when Auto-Tag runs without one), Auto-Tag N Selected Photos
+  (hovering it says how many fall within the track's time), Fit Map to Tracklog, Load Another Tracklog… and Clear
+  Tracklog.
+- **Before tagging**, the selected photos (up to 5,000) are marked as white dots where their capture times fall on
+  the track, so a wrong offset shows before anything is written.
+- **Auto-Tag** sets the selected photos' positions from the active track by capture time (interpolated between
+  points of a segment, else the nearest point within 10 minutes; never across a segment break), in one undo step,
+  leaving photos that already have a position alone. It is `photo.autoTagTracklog {loaded: true}`.
 
-Limits and errors: a file larger than 50 MB or with more than 2 million timed points is refused with a message saying
-so, as are a file that isn't GPX, one without tracks, and one whose points have no times; the track already loaded
-stays. Points with invalid coordinates are skipped; points beyond ±85.05° latitude are drawn on the map's edge;
-timestamps out of order are sorted. Each track is projected and ranked for simplification (Douglas–Peucker) once when
-loaded, so no dropped point is more than 0.6 px from the line drawn; on a 2-million-point track (release build) loading
-takes about 230 ms, a zoom level 1–10 ms, a frame's clipping well under 1 ms.
+| Command | Params | Result |
+|---|---|---|
+| `map.trackLog` | `{path?, gpx?, active?: index or "all", offset?: "+02:00" or hours or null, clear?: true (alone)}`; `{}` reports | Load (synchronously), pick the track, set the offset or clear → `{loaded, path, name, points, untimed, tracks: [{index, name, points, segments, start, end, duration}], active, activePoints, start, end, duration, offset, startLocal, endLocal, loadMs, generation}` |
+| `photo.autoTagTracklog` | `{loaded: true, ids?, offset?, maxGap?, replace?, dryRun?}` (or `{path}` / `{gpx}` as before) | Tag from the Map view's log |
+| `map.loadTrackLog` | `{path?}` (without it, a file dialog) | Read a log on a worker thread (app only) → `{loading: path}` |
+| `map.trackLog.autoTag` / `.setOffset` / `.fit` | `{offset?}` / `{offset?}` / — | The menu's Auto-Tag, Set Time Zone Offset… and Fit Map to Tracklog (app only) |
+
+`map.state` → `trackLog` adds `loading` (the file being read), `drawn` (lines, points handed to the painter, the
+level's points, zoom, `levelMs`, `clipMs`), `ticks` (the marks on screen) and `onTrack`. Widgets: `map:tracklog`,
+`map:tracklog:<load|info|offset|autoTag|fit|clear|name>`, `map:tracklog:track:<index|all>`.
+
+The track maths, the loader and the menu are ported from PR #916 (Jason Baldwin); the GPX parser's track indexes,
+names and caps are in the shared craft-metadata library this repository already uses.
 
 ## Keys and menus
 
-The Map view's keys, as in Lightroom Classic's Map module where they exist there. They work in the Map view only: H,
-`\`, O and ⌘K mean something else in the other views (Remove, Show Original or the grids' Filter Bar, the mask
-overlay, Add Keywords) and keep that meaning there;
-in the Map view the map's command wins. Every key can be changed in Help ▸ Keyboard Shortcuts.
+In the Map view (and only there; elsewhere the keys keep their meaning, see `docs/library-shortcuts.md`):
 
-| Key | Command | Does |
+| Key | Action |
+|---|---|
+| ⌘K / Ctrl+K | Lock Markers on / off |
+| `\` | Location filter bar shown / hidden |
+| `H` | Photo pins hidden / shown (Hide Pins) |
+| `O` | Saved locations list (the navigator panel) shown / hidden |
+| `=` / `-`, ⌘= / ⌘- | Zoom the map in / out |
+| ⌘0 | Fit to Photos |
+
+**By keyboard.** Tab reaches the pins; with a pin (or group) focused, the arrow keys move to the nearest pin in
+that direction, Return or Space selects its photos (⌘/Ctrl+Return adds them to the selection) and its preview
+shows, as on hover; the other Map keys keep working. Screen readers hear each pin as a button ("Photo pin" or
+"Group of 3 photos, 1 selected") that their Click action selects.
+
+**Hide Pins** (`H`, the bottom toolbar, `map.showPins {on?}`) hides the photo pins: hidden, they can't be clicked,
+hovered or dragged. Saved locations and the track log stay. The choice is saved with the window state (`ui.json`).
+
+**Window ▸ Map** gathers the map's commands, greyed outside the Map view: Fit to Photos, Zoom In / Out on Map, Map
+Pins, Lock Markers, Location Filter Bar, Location Filter ▸ (Visible On Map, Tagged, Untagged, None), Saved
+Locations ▸ (New Location…, Saved Locations List), Tracklog ▸ (Load Tracklog…, Auto-Tag Photos from Map Tracklog,
+Set Time Zone Offset…, Fit Map to Tracklog, Clear Tracklog) and Map Tiles…. Window ▸ Map keeps the panel toggles
+(Map View, Map Navigator, Location Filter Bar, Map Legend, Lock Map Markers).
+
+**Settings ▸ Map** (Map Tiles…, `map.settings`): the tile source (each built-in one usable now, the Esri styles only
+with a key; Offline), or a custom tile server (URL template, attribution, max zoom) applied with Apply or Return,
+never while typing. A server that is refused (not `https://`, a missing placeholder, no credit, a bad max zoom) shows
+why, and nothing changes. Then the tile cache's size with Delete Cached Tiles, what a tile server sees, a link to this page,
+and the ArcGIS API key. The map's offline note ("Map tiles are off (Settings › Map)") points there.
+
+| Command | Params | Result |
 |---|---|---|
-| H | `map.showPins` | Hide / show the photo pins (LightCraft's; Classic's H hides Develop's edit pins) |
-| ⌘K | `map.lockMarkers` | Lock Markers on / off (Classic: the same) |
-| `\` | `map.filterBar` | Hide / show the location filter bar (Classic: the same) |
-| O | `map.showLocations` | Fold / unfold the Saved Locations list (Classic's O shows / hides the saved-location overlay) |
-| = / − (also ⌘= / ⌘−) | `map.zoomIn` / `map.zoomOut` | Zoom one level |
-| ⌘0 | `map.fit` | Fit to Photos (Zoom to Fit's key, which the Map view turns into Fit to Photos) |
+| `map.showPins` | `{on?}` | Hide Pins off / on (toggles without `on`) → `{on}` (app only) |
+| `map.showLocations` | `{on?}` | The saved locations list (navigator panel) → `{on}` (app only) |
+| `map.settings` | — | Opens Settings ▸ Map (app only) |
 
-Not taken from Classic: I (map info overlay; LightCraft's I opens Info), ⌘F (map search: no geocoding), ⌘1–6 (map
-styles: one style), ⌫ (Classic deletes the GPS of the selected photos; LightCraft keeps ⌫ for moving photos to Recently
-Deleted, and Remove GPS Coordinates is in the Photo menu and on a pin's right-click), ⌥-drag zoom.
+`map.state` also reports `showPins` and `showLocations`. Widgets: `map:hidePins`, `settings:mapSource:<id>`,
+`settings:mapSource:custom`, `field:mapTemplate`, `field:mapAttribution`, `field:mapMaxZoom`, `button:mapCustomApply`,
+`settings:mapError`, `settings:mapCacheSize`, `button:mapClearCache`, `link:mapDocs`.
 
-**View ▸ Map** has every map command (LightCraft has one menu bar for all its views, so the Map module's menus gather
-here; the items are greyed outside the Map view, except Load Tracklog… and Map Tiles…):
+## Tile sources and cache
 
-- Fit to Photos, Zoom In, Zoom Out
-- Pins, Lock Markers, Location Filter Bar, Location Filter ▸ Visible on Map / Tagged / Untagged / None
-- Saved Locations ▸ New Location…, Location List
-- Tracklog ▸ Load Tracklog…, Auto-Tag Selected Photos, Set Time Zone Offset…, Fit Map to Tracklog, Clear Tracklog
-- Map Tiles… (opens Settings ▸ Map)
+**In this fork the map starts Offline.** A library with no saved tile source, or with one that can't be read, shows
+the grey map and asks no tile server. The switch **Start on OpenStreetMap** (Settings ▸ Map, off by default, kept in
+`ui.json`) makes such libraries start on OpenStreetMap, as the official app does. The globe button on the grey map,
+**Use OpenStreetMap**, turns the switch on and loads tiles at once. A source a library has saved always wins, and a
+default is never written to `prefs.json`. Where this page says "opens on OpenStreetMap" or "default" for a library
+without a usable source, the fork's default applies.
 
-Photo ▸ Auto-Tag from Tracklog… and Photo ▸ Remove GPS Coordinates work in every view.
+The tiles are raster images in the Web Mercator projection (256 px, zoom 0–19). Where they come from is a
+library preference (`prefs.json` → `mapSource`), set with the Map Style list at the bottom of the map or
+the `map.tileSource` command:
 
-## Tile source and cache
+| Source | Id | Tiles | Max zoom | Credit shown on the map |
+|--------|----|-------|----------|-------------------------|
+| OpenStreetMap (the official app's default) | `osm` | `https://tile.openstreetmap.org/{z}/{x}/{y}.png` | 19 | © OpenStreetMap contributors |
+| OpenTopoMap | `opentopomap` | `https://tile.opentopomap.org/{z}/{x}/{y}.png` | 17 | Map data: © OpenStreetMap contributors, SRTM \| Map style: © OpenTopoMap (CC-BY-SA) |
+| Offline (this fork's default) | `offline` | none: a grey map, nothing is fetched and no tile service runs | 19 | — |
+| Custom | your id | an `https://…/{z}/{x}/{y}…` template you give, with its credit | 0–24 | the credit you give (required) |
 
-### Settings ▸ Map
+The credit of the source in use is always painted at the bottom right of the map, never behind a toggle.
+A stored source is checked again when the library opens: one that is damaged or not `https://` falls back
+to OpenStreetMap and the rest of `prefs.json` is kept. A custom source that points at OpenStreetMap's own
+tile servers (`tile.openstreetmap.org`, whatever its id) is the OpenStreetMap source, with its credit and
+zoom 19: another credit, or a higher zoom, is refused.
 
-Edit ▸ Settings… ▸ Map (or View ▸ Map ▸ Map Tiles…):
+**Cache.** Tiles are cached on disk in the per-user cache folder: `~/Library/Caches/LightCraft/maptiles` on
+macOS, `%LOCALAPPDATA%\LightCraft\Cache\maptiles` on Windows, `$XDG_CACHE_HOME/lightcraft/maptiles` (else
+`~/.cache/lightcraft/maptiles`) elsewhere, `<exe dir>/LightCraftData/Cache/maptiles` in portable mode, or
+`$LIGHTCRAFT_MAP_CACHE` when set. Each source has its own subfolder. Clearing and trimming the cache only
+delete files named as LightCraft names its tiles (`<source>/<z>/<x>/<y>.tile`, with numeric `z`, `x` and
+`y`, and their temporary files); point `$LIGHTCRAFT_MAP_CACHE` at a folder of its own. The cache follows the server's
+`Cache-Control` / `Expires` headers (7 days when there are none), refreshes an expired tile with a
+conditional request (`If-None-Match` / `If-Modified-Since`; a `304` only renews it) while still showing it,
+writes atomically (a temporary file renamed into place), deletes and fetches again an entry that is
+damaged, and stays under 500 MB by deleting the least recently used tiles. `map.cacheInfo` reports its size;
+`map.clearCache` empties it.
 
-- **Map tiles**: **Offline (no tiles)** (no network at all; the map is grey and shows only what LightCraft draws on
-  it; **in this fork it is the default** until you pick a server, so no tile server is asked unasked), **OpenStreetMap**
-  (the default in the official app; in this fork the switch **Start on OpenStreetMap** below the choice makes it the
-  default for libraries that have saved no source, and the globe button on the grey map turns it on), or **Custom server**: a URL template, its attribution and its max zoom. A custom
-  server is used only once you press **Apply** (or Return in one of its fields): while you type, the map keeps the
-  source it has, so a half-typed address is never asked for tiles. A template that doesn't pass the checks below is
-  refused with the reason and changes nothing.
-- **Tile cache**: its size, and **Clear Cache**.
-- A short **privacy** note and a link to this page.
+On screen, up to 256 tile textures are kept (least recently used dropped first); a tile that is not
+loaded yet is drawn from a loaded tile up to four zoom levels above it, else the map's grey shows.
 
-The tile source is a library preference (saved in the library's `prefs.json`), set by `map.tileSource` (Settings ▸ Map
-uses it too):
+## OpenStreetMap tile usage policy
 
-| Params | Source |
-|---|---|
-| `{}` | Report the current source: `{id, urlTemplate, attribution, maxZoom, userAgent, offline}` |
-| `{id: "osm"}` | OpenStreetMap's standard tiles (the official app's default; max zoom 19) |
-| `{offline: true}` | Offline: no network, no tiles |
-| `{urlTemplate, attribution, maxZoom?, id?}` | Another raster tile server, e.g. one you host. The template must start with `https://` and contain `{z}`, `{x}` and `{y}` exactly once (no other placeholders); the attribution is required (it is shown on the map); `maxZoom` is 0–24 (default 18); `id` names its cache folder (`[a-z0-9._-]`, derived from the template when absent) |
+LightCraft uses OpenStreetMap's tile server under its tile usage policy
+(<https://operations.osmfoundation.org/policies/tiles/>, read 2026-11-14):
 
-Fields given alone change the current source (e.g. `{maxZoom: 16}`). Anything that doesn't pass these checks is
-refused with an error and changes nothing; a hand-edited `prefs.json` with an unusable source falls back to
-OpenStreetMap. Respect the terms of any server you configure: many commercial providers need an API key and forbid
-some uses, and Google, Apple, Bing and Esri imagery may not be used this way.
+- **Only what is in view.** The tiles requested are those drawn plus at most one ring around them, at the
+  zoom drawn. There is no prefetching, no "download area" and no offline download. When the view moves,
+  queued requests that left it are dropped before they start, and the newest view's tiles nearest the
+  centre go first. When no map is on screen for two frames, the queue is emptied.
+- **Gently.** At most two requests at a time. After an error, a `429` or a `5xx` the host is left alone with
+  exponential backoff (1 s doubling up to 5 min, at least its `Retry-After`), then asked one request at a
+  time until it answers. A tile the server refuses (404, not an image) is not asked for again for 10 min.
+- **Identified.** Every request carries `User-Agent: LightCraft/<version> (+https://github.com/storytold/lightcraft)`,
+  and nothing about you. Requests never send `Cache-Control: no-cache` or `Pragma`.
+- **Cached** as described above, honouring the server's headers.
+- **Checked.** A response over 2 MiB, one that is not a PNG, JPEG or WebP image of at most 1024 px a side,
+  or one that does not decode is an error for that tile, never a crash, and is not cached.
+- **Visible.** While tiles are queued or loading, one "Loading map tiles" row is on the activity stack.
 
-### What is fetched, and when
+Sessions that a host has not put online (tests, the web build) never fetch tiles.
 
-- **Only map tiles**: 256 × 256 px images of the map, by zoom level and position
-  (`https://tile.openstreetmap.org/{z}/{x}/{y}.png` by default). No photos, GPS positions, file names or account data
-  are ever sent.
-- **Only while a map is on screen**, and **only the tiles you are looking at**: the tiles the view draws plus at most
-  one ring of tiles around them (none around the Info panel's map), at the zoom level shown. When no map is on screen
-  any more, the tiles it asked for that haven't started are dropped. LightCraft never prefetches other zoom levels or
-  areas, and has no "download this area for offline use". Nothing is fetched at startup.
-- **Newest view first**: when you pan or zoom, tiles that left the view and haven't started are dropped; at most two
-  requests run at once.
-- **Gently**: after an error, a `429 Too Many Requests` or a server error, LightCraft waits (1 s, doubling up to
-  5 minutes, and at least as long as the server's `Retry-After`) and then tries one request at a time until one
-  succeeds. A tile the server refuses (e.g. 404) or that isn't a valid image isn't asked for again for 10 minutes.
-- Tiles larger than 2 MB, images that aren't PNG / JPEG / WebP of at most 1024 px a side, and anything that fails to
-  decode are errors (the map shows its placeholder), never a crash.
-- **Memory is capped in bytes**: decoded tiles and the map's textures each hold at most 64 MiB (256 tiles of 256 px, or
-  16 of 1024 px), the least recently used going first, whatever size a tile server sends.
+## Esri layers (your own ArcGIS key)
 
-### OpenStreetMap's tile policy
+Two Esri map styles are offered once you give LightCraft your own ArcGIS Location Platform API key:
+**Esri Streets** (`esri-streets`, Esri's `arcgis/streets` style) and **Esri Outdoor (topographic)**
+(`esri-topo`, the `arcgis/outdoor` style). This is the "bring your own key" pattern of QGIS, darktable and
+digiKam: LightCraft has no Esri account of its own, and your tile use counts against your key.
 
-The default tiles come from the OpenStreetMap Foundation's tile servers, which are run by volunteers and donations and
-are free to use under the [OSMF tile usage policy](https://operations.osmfoundation.org/policies/tiles/). LightCraft
-follows it:
+**Setting it up.** Create a free ArcGIS Location Platform account at <https://location.arcgis.com>, create an
+API key with the static basemap tiles privilege (`premium:user:staticbasemaptiles`) and nothing else, and paste
+it in Settings ▸ Map ▸ ArcGIS API key, then press Return or Apply (`map.setEsriKey {key}`; `""` removes it).
+The key is checked for its shape only; nothing is sent until a map shows an Esri style. The Esri styles then
+appear in the Map Style list at the bottom of the map.
 
-- It uses the exact URL `https://tile.openstreetmap.org/{z}/{x}/{y}.png` (no subdomains, HTTPS only).
-- It shows the attribution **"© OpenStreetMap contributors"** visibly on the map, never behind a toggle or off
-  screen. (The map data is © OpenStreetMap contributors, available under the
-  [Open Database License](https://www.openstreetmap.org/copyright).)
-- Every request carries a distinct User-Agent naming the app, its version and where to find it:
-  `LightCraft/<version> (+https://github.com/storytold/lightcraft)`.
-- It honours the server's caching headers (`Cache-Control: max-age`, `Expires`, `ETag`, `Last-Modified`); when the
-  server gives none, a tile is kept fresh for 7 days. Expired tiles are shown while LightCraft asks the server whether
-  they changed (`If-None-Match` / `If-Modified-Since`; a `304 Not Modified` answer costs no download). It never sends
-  `Cache-Control: no-cache` or `Pragma: no-cache`.
-- It doesn't bulk-download, prefetch or offer offline areas: only the tiles in view (plus one tile around) are fetched.
+**Without a key** the Esri styles are not in the Map Style list, `map.tileSource` refuses them with a message
+saying a key is needed and where to get one, and nothing is fetched from Esri. A library saved with an Esri
+style opens on OpenStreetMap with a one-line notice; `prefs.json` keeps the Esri choice, which comes back once
+a key is set.
 
-Access is best effort: the OSMF can limit or block any app without notice. If that happens, choose another tile
-server or Offline in Settings ▸ Map.
+**The key is a secret.** It is kept in LightCraft's settings folder in `map-keys.json` (readable only by you
+on macOS and Linux), never in the library, `prefs.json` or `ui.json`. It is not journaled, never logged, never
+shown again after you apply it (Settings shows only whether one is set), and `map.tileSource`,
+`map.providers` and `map.setEsriKey` report only `esriKeySet: true | false`. It is sent only to Esri's tile
+server, as the `token` query parameter of tile and metadata requests. The tile cache is keyed by style and
+tile (`maptiles/esri-streets/<z>/<x>/<y>.tile`), never by URL, so the key is in no file name or cache entry;
+an error message that would quote a request URL has the key replaced by `[key]`.
 
-### The tile cache
+**The service.** Tiles come from Esri's static basemap tiles service,
+`https://static-map-tiles-api.arcgis.com/arcgis/rest/services/static-basemap-tiles-service/v1/arcgis/<style>/static/tile/{z}/{y}/{x}?token=<key>`
+(read 2026-11-15: <https://developers.arcgis.com/rest/static-basemap-tiles/>,
+<https://developers.arcgis.com/rest/static-basemap-tiles/arcgis-streets-tile-get/>). Its tiles are 512 px PNGs on
+the same grid as a 256 px pyramid one level down ("zoom levels are 1 less"), so LightCraft fetches the 512 px
+tile once and cuts the four 256 px tiles it holds out of it; at zoom 0 it scales the world tile down. The same
+fetch queue as for OpenStreetMap applies (two requests at a time, backoff, cache with the server's
+`Cache-Control`). The keyless `services.arcgisonline.com` / `server.arcgisonline.com` endpoints are not used:
+Esri's terms summary (<https://www.esri.com/content/dam/arcgisonline/docs/tou_summary.pdf>, April 21, 2025)
+allows them only with Esri software or an ArcGIS subscription.
 
-Downloaded tiles are kept on disk so the same area isn't downloaded again:
+**No imagery.** The static tiles service has no satellite imagery style (only `arcgis/imagery/labels`, a
+labels overlay), and Esri's `arcgis/topographic` and `arcgis/imagery` styles exist only as vector styles, which
+this renderer can't draw. Earlier builds of this branch offered World Imagery and World Topographic Map from the
+keyless endpoints; a library saved with World Imagery opens on OpenStreetMap (its saved value can't be read
+any more). Outdoor is Esri's raster topographic style.
 
-| System | Folder |
-|---|---|
-| macOS | `~/Library/Caches/LightCraft/map-tiles` |
-| Windows | `%LOCALAPPDATA%\LightCraft\Cache\map-tiles` |
-| Linux and others | `$XDG_CACHE_HOME/lightcraft/map-tiles` (else `~/.cache/lightcraft/map-tiles`) |
+**Credit.** While an Esri style is shown the map's credit is "Powered by Esri" followed by the style's data
+credits, taken from the style's metadata (`…/arcgis/<style>/static?f=json`, its `copyrightText`), fetched once
+per style with the key. The answer is checked: at most 64 KiB, JSON, one line of plain text of at most 400
+characters, no markup. Until it arrives, or when it fails, the credit is the providers the service's
+documentation lists: "Powered by Esri | Esri, TomTom, Garmin, FAO, NOAA, USGS, © OpenStreetMap contributors,
+and the GIS User Community". The service's page says: "Applications that use this service must display both
+basemap and data attribution."
 
-`LIGHTCRAFT_MAP_CACHE` overrides the folder. Inside it every tile source has its own folder (`osm`, `custom-…`, the
-id you gave), holding one `<z>/<x>/<y>.tile` file per tile (the image as the server sent it, with its caching
-metadata). The cache is capped at 500 MB for all sources together: past that, the tiles used least recently are
-deleted. Tiles are written atomically (a `.part` file renamed into place), and a damaged cache file is deleted and
-fetched again. The app, `lightcraft-cli` and the MCP server share the folder. **Clear Cache** (Settings ▸ Map,
-`map.clearCache`) deletes every cached tile of every source; only `.tile` / `.part` files in the cache's own layout
-are deleted, so pointing `LIGHTCRAFT_MAP_CACHE` somewhere odd can't delete anything else.
+**Terms: what was checked and what wasn't.** Read on 2026-11-15: the static tiles pages above (tile URL, 512
+px PNG, zoom 0–22, `token` parameter, the privilege, "2 million free then $0.15 per 1,000 tiles", metadata
+calls free) and <https://developers.arcgis.com/documentation/security-and-authentication/api-key-authentication/>
+(API keys "are typically embedded directly into client applications", usage "is billed to the ArcGIS
+subscription … associated with the developer's account who created the key"). Not verified, because the pages
+were not readable: Esri's attribution guide (<https://developers.arcgis.com/documentation/esri-and-data-attribution/>
+returned an empty page) and the ArcGIS Location Platform Agreement
+(<https://www.esri.com/content/dam/esrisites/en-us/media/legal/platform/platform-legal.pdf>), so whether its
+terms limit keeping tiles in a local cache is not confirmed. Your key, your account: read those terms before
+use.
 
-The web build has no tile cache and fetches no tiles yet.
+**Custom templates.** A custom tile source (`map.tileSource {urlTemplate, attribution}`) may carry your own
+key in its URL, for any provider, on your own responsibility. It is stored as you typed it in `prefs.json`
+(it is the source's URL), and it stays checked: `https://` only, `{z}`, `{x}` and `{y}` each once, at most
+512 characters.
+
+**Other keyless providers (checked, none added).** CARTO's free basemaps are for non-commercial use only;
+OpenFreeMap serves vector tiles only, which this renderer can't draw. OpenStreetMap stays the default and
+OpenTopoMap the other keyless choice.
 
 ## Privacy
 
-- Looking at a map tells the tile server (the OpenStreetMap Foundation, once you choose it) which areas you look at, at which
-  zoom, from your IP address, with LightCraft's name and version (the User-Agent), like any web map does; see the
-  OSMF's [privacy policy](https://osmfoundation.org/wiki/Privacy_Policy).
-- Your photos and their GPS positions stay on your computer: pins, saved locations and track logs are drawn locally,
-  and nothing is sent while no map is on screen.
-- If you would rather nothing about your map views left your computer, choose **Offline** in Settings ▸ Map
-  (`map.tileSource {offline: true}`) or a tile server you run yourself.
-- What leaves with your photos is a separate matter: exports keep GPS unless Export ▸ "Remove location info" is on, or
-  the photo is inside a private saved location.
+The tile server sees which tiles you look at (so roughly which places), your IP address and the
+User-Agent above. Nothing else leaves the machine: no photo, place name or coordinate is sent except as the
+tile `z/x/y` in the URL. Reverse geocoding (place names from GPS) is offline (`metadata.reverseGeocode`,
+GeoNames). Choose Offline to fetch nothing.
 
 ## Commands
 
-Library commands work in the app, `lightcraft-cli` and the headless MCP server; UI commands need the map's window, so
-the app, `lightcraft-cli snapshot` and `mcp --connect` have them. `{on?}` sets a toggle, or flips it without `on`.
+| Command | What it does |
+|---------|--------------|
+| `map.tileSource` | `{}` reports the source; `{id: "osm" \| "opentopomap" \| "esri-streets" \| "esri-topo" \| "offline"}`, `{offline: true \| false}`, or `{urlTemplate, attribution, maxZoom?, id?}` sets it (saved in `prefs.json`); the Esri styles need a key → `{…, esriKeySet}` |
+| `map.setEsriKey` | `{key}`: sets your ArcGIS API key (`""` or null removes it); shape-checked only, never journaled or reported → `{esriKeySet, notice}` |
+| `map.providers` | The sources offered now, with credit and max zoom |
+| `map.cacheInfo` | `{bytes, tiles, capBytes, dir}` of the tile cache |
+| `map.clearCache` | Deletes every cached tile |
+| `map.state` | The view, the pins drawn (with how many of their photos are selected), counts, a pin move or a drop in progress (app only; see Map view) |
+| `map.fit` | Fit the view to the photos with a position (app only) |
+| `map.setView` | `{lat?, lon?, zoom?}`: centre and zoom; lat −90…90 (shown within ±85.05°), lon wrapped, zoom 0…24 shown within the source's own range (`zoom: 22` on OpenStreetMap shows 19); anything else is refused (app only) |
+| `map.zoomIn` / `map.zoomOut` | One zoom level in / out (app only) |
+| `map.lockMarkers` | `{on?}`: Lock Markers on / off, toggles without `on` (app only) |
+| `map.locationFilter` | `{mode?}`: the location filter (visible, tagged, untagged, none) and its counts (app only) |
+| `photo.setGps` | `{ids?, lat, lon}`: sets the position of the photos (default: the selection), one undo step; lat −90…90, lon wrapped into −180…180; unknown ids are refused |
+| `photo.removeGps` | `{ids?}`: removes the position of the photos (default: the selection), one undo step; unknown ids are refused; `photo.clearGps` is its older name |
 
-| Command | Kind | Params | Result |
-|---|---|---|---|
-| `view.map` | UI | — | Switch to the Map view → `{withGps, withoutGps}` |
-| `map.fit` | UI | — | Fit the photos with a position (the world when there are none) → the map state |
-| `map.setView` | UI | `{lat?, lon?, zoom?}` | Centre (degrees) and zoom (0 to the source's max zoom; fractional allowed); what is left out stays → the map state |
-| `map.zoomIn` / `map.zoomOut` | UI | — | One zoom level in / out, around the centre → the map state |
-| `map.showPins` | UI | `{on?}` | Show / hide the photo pins → `{on}` |
-| `map.lockMarkers` | UI | `{on?}` | Lock Markers → `{on}` |
-| `map.filterBar` | UI | `{on?}` | Show / hide the location filter bar → `{on}` |
-| `map.showLocations` | UI | `{on?}` | Unfold / fold the Saved Locations list → `{on}` |
-| `map.locationFilter` | UI | `{mode?: "visible" \| "tagged" \| "untagged" \| "none"}` | Choose the filter (without `mode`: report) → `{mode, visible, tagged, untagged, all, area, countMs, shown}` (`area`: what Visible on Map narrows to, null otherwise; `shown`: photos the filmstrip has) |
-| `map.state` | UI | — | What the map shows (below) |
-| `map.settings` | UI | — | Open Settings ▸ Map |
-| `photo.setGps` | library | `{ids?, lat, lon}` | Set the position of the photos (default: the selection): `lat` −90…90, `lon` in degrees (wrapped into −180…180); anything else, or ids that are none of the library's photos, is refused; one undo step → `{changed, lat, lon}` |
-| `photo.removeGps` | library | `{ids?}` | Clear the position of the photos (default: the selection); one undo step → `{changed}` |
-| `map.locations` | library | — | `{locations: [{id, name, lat, lon, radius, private, photos, inView}], count, countMs}`: `photos` inside it in the library (deleted photos not counted), `inView` of the photos in view |
-| `map.location.add` | library | `{name, lat, lon, radius?, private?}` or `{name, fromSelection: true, ids?, radius?, private?}` | Save a location: `name` 1–200 characters (trimmed), `lat` −90…90, `lon` −180…180, `radius` in metres 1–1 000 000 (default 1000), all finite; `fromSelection` centres it on the selected (or `ids`) photos' positions with a radius that holds them → the location with `photos` and `inView` |
-| `map.location.update` | library | `{id, name?, lat?, lon?, radius?, private?}` | Change a location, checked as a whole (nothing changes when any part is refused) → the location with its counts |
-| `map.location.remove` | library | `{id}` | Delete it (the photos keep their positions) → `{removed, name}` |
-| `map.location.photos` | library | `{id, inView?}` | `{id, ids, count}`: the library's photos inside it (`inView: true`: only the photos in view, in their order) |
-| `map.location.new` | UI | `{fromSelection?}` | Ask for a name, then save a location at the map's centre (or around the selection) |
-| `map.location.show` | UI | `{id}` | Select it and centre the map on it → the map state |
-| `map.location.select` | UI | `{id}` or `{id: null}` | Select it on the map (handles), or none → `{selected}` |
-| `map.location.selectPhotos` | UI | `{id}` | Select the photos in view inside it (the checkbox) → `{selected}` |
-| `map.trackLog` | library | `{path}` / `{gpx}`, `{active: n \| "all"}`, `{offset: "+02:00" \| hours \| null}`, `{clear: true}`, `{}` | Load a GPX file or text (the Map view fits it; `fit: false` keeps the view), pick the active track, set the camera clock's offset from UTC, remove the track log, or report. Several params combine; a refused one changes nothing → `{loaded, path, name, points, untimed, tracks: [{index, name, points, segments, start, end, duration}], active, activePoints, start, end, duration, offset, startLocal, endLocal, loadMs, generation}` |
-| `map.loadTrackLog` | UI | `{path?}` | Load a track log (asks for the file without `path`) |
-| `map.trackLog.autoTag` | UI | `{ids?, offset?}` | Auto-Tag the selected photos from the active track (asks for the offset when none is set) |
-| `map.trackLog.setOffset` | UI | `{offset?}` | Set the time zone offset (asks without `offset`) |
-| `map.trackLog.fit` | UI | — | Fit the map to the track log |
-| `photo.autoTagTracklog` | library | `{loaded: true, …}` (or a file) | Tag photos from a track log by capture time (its active track, and its offset unless `offset` is given) |
-| `map.tileSource` | library | see Tile source and cache | The tile source |
-| `map.cacheInfo` | library | — | `{bytes, tiles, capBytes, dir}` (`dir` null: no disk cache) |
-| `map.clearCache` | library | — | Delete every cached tile (all sources) → `{bytes, tiles, dir}` (what was deleted) |
-
-`map.state` → `{lat, lon, zoom, maxZoom, width, height, tileZoom, source, offline, attribution, withGps, withoutGps,
-clusters: [{ids, count, x, y, lat, lon, selected}], clusterCount, clusterMs, lockMarkers, showPins, filterBar,
-locationList, locationFilter, movingPin, drop, tiles: {drawn, missing, textures, uploads}, miniMap, locations,
-selectedLocation, movingLocation, privateMiniMap, trackLog}`: `x`, `y` are screen points (for `ui.click`), at most 500
-clusters listed (none while pins are hidden); `movingPin` (`{id, x, y}`) while a pin is dragged; `drop` (`{count, x,
-y, lat, lon}`) while photos are dragged over the map; `miniMap` the Info panel's map (`{photo, lat, lon, zoom, x, y,
-width, height, pin: {x, y}, tiles: {drawn, missing}}`, null when it isn't drawn); `locations` those drawn (`{id, name,
-private, x, y, radiusPx, handle: {x, y}, inView, selected}`); `movingLocation` (`{id, lat, lon, radius, part}`) while a
-handle is dragged; `privateMiniMap` (`{photo, location}`) while the Info panel hides its map; `trackLog` the
-`map.trackLog` report plus what is drawn (`drawn: {lines, points, levelPoints, zoom, levelMs, clipMs}`, `ticks: [{id,
-x, y}]`, `onTrack`). When `locations.json` couldn't be written a location command's result carries `notSaved` with the
-reason.
-
-Widgets (`ui.widgets`): `map:canvas`, `map:pin:<first photo id>`, `map:fit`, `icon:mapZoomIn`, `icon:mapZoomOut`,
-`map:hidePins`, `map:lockMarkers`, `map:attribution`, `map:withoutGps`, `map:hoverThumb`, `map:pinMenu:removeGps`;
-the filter bar `map:filterBar`, `map:filter:visible`, `…:tagged`, `…:untagged`, `…:none`; saved locations
-`map:locations`, `map:locationsHeader`, `icon:locationNew`, `map:locationNew:centre`, `map:locationNew:selection`,
-`map:location:<id>`, `map:location:<id>:check`, `map:location:<id>:count`, `map:location:<id>:centre`,
-`map:location:<id>:radius`, `map:locationMenu:show`, `…:selectPhotos`, `…:rename`, `…:private`, `…:delete`,
-`button:showPrivateMap`; track logs `map:tracklog`, `map:tracklog:load`, `…:track:all`, `…:track:<index>`, `…:info`,
-`…:offset`, `…:autoTag`, `…:fit`, `…:clear`; the Info panel `info:miniMap`, `info:miniMapAttribution`; Settings ▸ Map
-`button:settingsMapSource-0` (OpenStreetMap), `-1` (Offline), `-2` (Custom), `field:settingsMapUrl`,
-`field:settingsMapAttribution`, `field:settingsMapMaxZoom`, `button:settingsMapApply`, `button:settingsMapClearCache`,
-`link:settingsMapDocs`; the menu `menusub:Map`. Agents can hold a drag across requests with `ui.pointer {screen: true,
-events: [{kind: "down", …}, {kind: "drag", …}]}` and drop it with `{kind: "up"}` (see the control protocol).
+The tile core (Web Mercator maths, source checks, cache, fetch queue) and the pin clustering are ported
+from PR #797, and the pin moves, Lock Markers, Remove GPS Coordinates and the sidecar GPS rule from PR #810,
+both by Jason Baldwin.

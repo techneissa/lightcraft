@@ -126,7 +126,7 @@ pub fn context_menu_item(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 /// button after it: GIF makes one animation of all the photos, not a file each, so it swaps the
 /// dialog for Export Animated GIF (`button:exportAnimatedGif`).
 pub(super) fn export_formats<V: PartialEq + Copy>(app: &mut LightcraftApp, ui: &mut egui::Ui, options: &[(V, &str, &str)], value: &mut V) {
-    field(ui, "Format", |ui| {
+    super::export::field(ui, "Format", |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if let Some(v) = crate::widgets::menu_dropdown(ui, "exportFormat", "Format", "", options, *value) {
             *value = v;

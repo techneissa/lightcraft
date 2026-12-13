@@ -43,8 +43,8 @@ pub fn drop_before(placed: &[(EditSection, Rect)], y: f32) -> Option<EditSection
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let Some(dragged) = app.ui.dragging_edit_section else { return };
     let placed: Vec<(EditSection, Rect)> = ui.data(|d| d.get_temp::<Headers>(headers_id())).unwrap_or_default().0;
-    let (down, released, pos, esc) =
-        ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos(), i.key_pressed(egui::Key::Escape)));
+    let (down, released, pos) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.latest_pos()));
+    let esc = crate::widgets::escape_pressed(ui.ctx());
     if esc {
         crate::widgets::take_escape(ui.ctx());
         app.ui.dragging_edit_section = None;

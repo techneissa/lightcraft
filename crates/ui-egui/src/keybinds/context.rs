@@ -93,8 +93,9 @@ pub fn assign_item(ui: &mut egui::Ui, command: &str) {
 
 /// A right-click on a menu item asks for the box directly (the item's menu closes first).
 pub fn on_menu_item(ui: &egui::Ui, response: &Response, command: &str) {
-    if response.secondary_clicked() && shortcuts::find_bindable(command).is_some() {
+    if crate::widgets::right_clicked(response) && shortcuts::find_bindable(command).is_some() {
         request(ui.ctx(), command);
+        craft::ui::runtime::overlay::close_popups(ui.ctx());
         ui.close();
     }
 }

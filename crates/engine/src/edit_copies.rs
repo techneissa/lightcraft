@@ -10,6 +10,7 @@ use lightcraft_catalog::{PhotoId, Source};
 use serde_json::{Value, json};
 
 use crate::Session;
+use crate::cmd::convert::{is_edit_copy_name, stack_on_top};
 use crate::export::{Destination, ExportOptions, PreparedExport, run_batch};
 
 /// Most photos one Edit In renders (each becomes a full-size file on disk and a library photo).
@@ -84,7 +85,7 @@ impl EditPlan {
                 Ok(())
             };
             let to = Destination { dir, exact: None };
-            if let Err(e) = run_batch(vec![item], &self.opts, &to, &mut w, &|f| Path::new(f).exists(), true, &mut |_, _| true) {
+            if let Err(e) = run_batch(vec![item], &self.opts, &to, &mut w, crate::export::Disk::native(), true, &mut |_, _| true) {
                 out.error = Some(e);
                 break;
             }
@@ -100,6 +101,38 @@ impl EditPlan {
     }
 }
 
+/// The library photo to open when import took the file just written (`out`) for one it already has: the render is the same
+/// bytes as a copy made before (the last one was never changed). That copy is the one to open, and the new file is an
+/// orphan nobody would ever see (#3617), unless import restored a trashed copy by relinking it to this very file.
+fn reuse_copy(s: &mut Session, original: PhotoId, out: String, imported: &Value) -> Result<(String, u64), String> {
+    let existing = s.catalog.photo(original).and_then(|ph| {
+        let dir = Path::new(&out).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        imported["restored"]
+            .get(0)
+            .and_then(Value::as_u64)
+            .or_else(|| imported["duplicates"].get(0).and_then(|d| d["existing"].as_u64()))
+            .and_then(|i| s.catalog.photo(PhotoId(i)))
+            .filter(|p| !p.deleted)
+            .and_then(|p| match &p.source {
+                // only a copy this command could have made (next to the original, named `<name>-Edit…`: same bytes
+                // alone don't make another photo this one's copy) and whose file is still there
+                Source::File { path } if is_edit_copy_name(&ph.file_name, &dir, path) && Path::new(path).is_file() => Some((path.clone(), p.id.0)),
+                _ => None,
+            })
+    });
+    if existing.as_ref().is_none_or(|(path, _)| *path != out) {
+        let _ = std::fs::remove_file(&out);
+    }
+    let (path, copy) = existing.ok_or("the edit copy could not be added")?;
+    // as for a new copy, it ends on top of the original's stack and the stack is open, so both show: a restored
+    // copy left its stack when it was deleted, and one still in it may be under the original or collapsed
+    let shown = s.catalog.stack_of(PhotoId(copy)).is_some_and(|st| st.photos.contains(&original) && st.top().0 == copy && !st.collapsed);
+    if !shown {
+        stack_on_top(s, copy, original.0);
+    }
+    Ok((path, copy))
+}
+
 /// Add the copies to the library, each stacked on top of its original (expanded so both show),
 /// and select them. The result is `photo.editExternal`'s: the first copy's `{path, id, original}`
 /// and every one in `copies`. A run that stopped early is an error, after the copies it made are
@@ -108,8 +141,13 @@ pub fn finish(s: &mut Session, r: Rendered) -> Result<Value, String> {
     let mut copies = Vec::with_capacity(r.copies.len());
     for (original, path) in r.copies {
         let imported = s.execute("library.import", &json!({"paths": [path]})).map_err(|e| e.to_string())?;
-        let new = imported["imported"].get(0).and_then(Value::as_u64).ok_or("the edit copy could not be added")?;
-        let _ = s.execute("stack.group", &json!({"ids": [new, original.0], "top": new, "collapsed": false}));
+        let (path, new) = match imported["imported"].get(0).and_then(Value::as_u64) {
+            Some(new) => {
+                stack_on_top(s, new, original.0);
+                (path, new)
+            }
+            None => reuse_copy(s, original, path, &imported)?,
+        };
         copies.push(json!({"path": path, "id": new, "original": original.0}));
     }
     if let Some(e) = r.error {

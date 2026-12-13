@@ -53,10 +53,22 @@ pub(super) struct Row {
 /// The group of commands that are in no menu.
 const OTHER: &str = "Other Commands";
 
+/// Records new keys for `id` in the list. The search box gives up the keyboard: while a text field has it, the keys
+/// are its own and the recording ends.
+fn record_keys(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, slot: Option<usize>) {
+    crate::text_field::blur(ctx, SEARCH);
+    let _ = capture::open_inline(app, id, slot);
+}
+
 /// Draw the Keyboard Shortcuts window: the search with Add Shortcut at its right, one row per
 /// command that has a shortcut (every command when "Show commands without a shortcut" is on, or
 /// when searching), the fixed keys that belong to no command, and the footer.
 pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
+    // the dialog's measuring run: the window has a size of its own, and this body reads keys, so nothing runs twice
+    if crate::widgets::measuring(ui) {
+        ui.allocate_space(vec2(rows::MIN_LIST_W, 1.0));
+        return;
+    }
     let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
     let keymap = app.ui.settings.keymap.clone();
     let (search_id, all_id) = (egui::Id::unique(SEARCH_ID), egui::Id::unique(SHOW_ALL_ID));
@@ -84,7 +96,7 @@ pub fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
         if r.clicked()
             && let Some((id, _)) = picked
         {
-            let _ = capture::open_inline(app, id, None);
+            record_keys(app, ui.ctx(), id, None);
         }
         listed = Some((needle, rows, clashes));
     });

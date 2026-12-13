@@ -27,6 +27,10 @@ const CLEAR: Color32 = Color32::from_rgb(12, 12, 12);
 /// Simulated frame interval (deterministic animation time).
 const FRAME_DT: f64 = 1.0 / 60.0;
 
+/// The longest [`Headless::wait_for_work`] waits between two frames for pending work. Shorter
+/// than a frame of the simulated clock ([`FRAME_DT`]), so a busy app still runs ahead of real time.
+const BUSY_PAUSE: Duration = Duration::from_millis(10);
+
 /// Validate the scaled screenshot dimensions before layout or pixel allocation.
 pub fn viewport_pixels(size: [f32; 2], pixels_per_point: f32) -> Result<[usize; 2], String> {
     if size.iter().any(|edge| *edge < 1.0) {
@@ -88,10 +92,13 @@ pub struct HeadlessView {
     /// The pretend host's clipboard: what the UI last copied, and what a paste request pastes.
     pub clipboard: String,
     /// Events the host owes the next frame (a paste request's paste, as a desktop host sends it).
-    owed: Vec<egui::Event>,
+    pub(crate) owed: Vec<egui::Event>,
     /// The accessibility nodes of the last frame (tests; `ctx.enable_accesskit()` turns the tree on).
     #[cfg(test)]
     pub(crate) a11y: Vec<A11yNode>,
+    /// The last frame's AccessKit tree, once a test has turned AccessKit on (`ctx.enable_accesskit()`).
+    #[cfg(test)]
+    pub(crate) accesskit: Option<egui::accesskit::TreeUpdate>,
 }
 
 /// One accessibility node of a frame, as the hover-help test reads it (fork/hover-help.md).
@@ -103,6 +110,7 @@ pub(crate) struct A11yNode {
     /// The hover text, when the widget has one (`on_hover_text` sets it).
     pub description: String,
     pub clickable: bool,
+    pub bounds: Option<egui::Rect>,
 }
 
 impl Default for HeadlessView {
@@ -116,6 +124,10 @@ impl HeadlessView {
         let ctx = egui::Context::default();
         crate::theme::install_fonts(&ctx);
         crate::theme::apply(&ctx);
+        // Every control is a framework component: a view without the runtime would not sense or route input.
+        // Installing it only registers on a fresh context, which cannot fail; a view without it is not a view.
+        #[allow(clippy::expect_used)]
+        crate::app::install_runtime(&ctx).expect("the UI runtime installs on a fresh context");
         HeadlessView {
             ctx,
             textures: TextureStore::default(),
@@ -127,6 +139,8 @@ impl HeadlessView {
             owed: vec![],
             #[cfg(test)]
             a11y: vec![],
+            #[cfg(test)]
+            accesskit: None,
         }
     }
 
@@ -171,7 +185,11 @@ impl HeadlessView {
         let mut out = self.ctx.run_ui(raw, run_ui);
         self.frames += 1;
         #[cfg(test)]
-        if let Some(update) = out.platform_output.accesskit_update.take() {
+        {
+            self.accesskit = out.platform_output.accesskit_update.take();
+        }
+        #[cfg(test)]
+        if let Some(update) = &self.accesskit {
             self.a11y = update
                 .nodes
                 .iter()
@@ -180,6 +198,7 @@ impl HeadlessView {
                     label: n.label().unwrap_or_default().to_string(),
                     description: n.description().unwrap_or_default().to_string(),
                     clickable: n.supports_action(egui::accesskit::Action::Click),
+                    bounds: n.bounds().map(|b| egui::Rect::from_min_max(egui::pos2(b.x0 as f32, b.y0 as f32), egui::pos2(b.x1 as f32, b.y1 as f32))),
                 })
                 .collect();
         }
@@ -228,6 +247,8 @@ impl HeadlessView {
         fn flat(shape: &egui::epaint::Shape, out: &mut Vec<egui::epaint::Shape>) {
             match shape {
                 egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flat(shape, out)),
+                // a settled framework view's replayed paint
+                egui::epaint::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| flat(&clipped.shape, out)),
                 other => out.push(other.clone()),
             }
         }
@@ -241,6 +262,7 @@ impl HeadlessView {
             match shape {
                 egui::epaint::Shape::Text(shape) => out.push(shape.galley.job.text.clone()),
                 egui::epaint::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                egui::epaint::Shape::PaintChunk(chunk) => chunk.iter().for_each(|clipped| texts(&clipped.shape, out)),
                 _ => {}
             }
         }
@@ -304,6 +326,35 @@ pub struct Headless {
     after_raw_input_hook: Option<Box<dyn FnMut(&mut LightcraftApp)>>,
 }
 
+/// How much longer this crate's own tests wait for [`Headless::settle`] and
+/// [`Headless::step_until`] in a coverage run. Instrumentation makes the demo library's
+/// procedural pixels and the render pipeline several times slower, and CI runs four such tests
+/// per 4-CPU runner: settles that take seconds natively come near two minutes there. Native runs
+/// keep their timeouts exactly. Test builds only, so the timeout a caller passes to a real host
+/// (`ui.settle {timeoutMs}` in `lightcraft-cli snapshot`) is never stretched.
+#[cfg(test)]
+pub(crate) const COVERAGE_SLOWDOWN: u32 = 5;
+
+/// `timeout`, stretched by [`COVERAGE_SLOWDOWN`] in a coverage run.
+#[cfg(test)]
+pub(crate) fn coverage_timeout(timeout: Duration, coverage: bool) -> Duration {
+    if coverage { timeout.saturating_mul(COVERAGE_SLOWDOWN) } else { timeout }
+}
+
+/// `timeout` for a wait a test runs itself (a loop on `Instant::elapsed` around work the app does:
+/// renders, an import, a model), with the [`COVERAGE_SLOWDOWN`] allowance [`Headless::settle`] and
+/// [`Headless::step_until`] get. Not for a bound a test asserts on purpose ("answered at once").
+#[cfg(test)]
+pub(crate) fn test_wait(timeout: Duration) -> Duration {
+    coverage_timeout(timeout, coverage_run())
+}
+
+/// A coverage run: `cargo llvm-cov` sets `LLVM_PROFILE_FILE` for the tests it runs.
+#[cfg(test)]
+pub(crate) fn coverage_run() -> bool {
+    std::env::var_os("LLVM_PROFILE_FILE").is_some()
+}
+
 /// A headless run (`lightcraft-cli snapshot`, tests) is a one-shot process: however it ends, it
 /// first waits for an Apple Photos import its script left running (`export.addToPhotos {wait:
 /// false}`), bounded, so it never abandons osascript or the import's result.
@@ -327,9 +378,11 @@ impl Headless {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut app = app.with_control(rx);
         app.headless_host = true;
+        let view = HeadlessView::new();
+        app.install_framework(&view.ctx);
         Headless {
             app,
-            view: HeadlessView::new(),
+            view,
             max_texture_side: 16384,
             reported_texture_side: None,
             size,
@@ -383,6 +436,7 @@ impl Headless {
         self.reported_texture_side = Some(self.max_texture_side);
         // A headless run's timers follow its simulated clock, not the host's wall clock.
         self.app.set_simulated_clock(Some(self.time));
+        self.app.install_framework(&self.view.ctx);
         self.app.raw_input_hook(&self.view.ctx, &mut raw);
         #[cfg(test)]
         if let Some(mut hook) = self.after_raw_input_hook.take() {
@@ -395,6 +449,7 @@ impl Headless {
             app.ui(ui);
             cursor = ui.ctx().output(|output| output.cursor_icon);
         });
+        self.app.drain_ui_completions(&self.view.ctx);
         self.last_cursor = cursor;
         self.time += FRAME_DT;
         self.frames += 1;
@@ -428,6 +483,7 @@ impl Headless {
     pub fn busy(&self) -> bool {
         self.app.renderer.in_flight() > 0
             || self.app.session.spot_sources.pending() > 0
+            || self.app.renderer.measuring_scopes()
             || crate::panels::left::fs_cached_running(&self.view.ctx) > 0
             || self.app.caches.album_recount_running()
             || self.app.merge.busy()
@@ -470,14 +526,17 @@ impl Headless {
     /// Run frames until nothing is pending (renders finished, input consumed) for a few frames in
     /// a row, or `timeout` passes. Returns whether it settled. A test that asserts the result passes
     /// [`HANG`]; one that only moves on keeps a short `timeout`, since something may never go quiet.
+    /// While something is pending, frames are paced by [`Self::wait_for_work`].
     pub fn settle(&mut self, timeout: Duration) -> bool {
+        #[cfg(test)]
+        let timeout = coverage_timeout(timeout, coverage_run());
         let t0 = Instant::now();
         let mut quiet = 0;
         loop {
             self.step();
             if self.busy() {
                 quiet = 0;
-                std::thread::sleep(Duration::from_millis(1));
+                self.wait_for_work();
             } else {
                 quiet += 1;
             }
@@ -493,6 +552,7 @@ impl Headless {
 
     /// Run frames until `done` holds or `timeout` passes (a render that finishes on a busy machine
     /// after a quiet spell, where [`Self::settle`] alone would stop too early). Returns `done`.
+    /// While [`Self::busy`], frames are paced by [`Self::wait_for_work`].
     ///
     /// In this crate's tests `timeout` is never shorter than [`HANG`]: the wait ends as soon as `done`
     /// holds, so only a hang runs it out.
@@ -511,9 +571,26 @@ impl Headless {
                 return false;
             }
             self.step();
-            std::thread::sleep(Duration::from_millis(1));
+            if self.busy() {
+                self.wait_for_work();
+            } else {
+                std::thread::sleep(Duration::from_millis(1));
+            }
         }
         true
+    }
+
+    /// Between two frames while the app is [`Self::busy`]: leave the CPU to the work being waited
+    /// for until a render finishes or [`BUSY_PAUSE`] passes, rather than draw the next frame at
+    /// once. Every frame lays out the whole UI; drawn back to back, the frames of the tests that were
+    /// waiting took about half the CPU of ui-egui's test binary on a loaded machine, away from the
+    /// very renders they waited for, and the waits ran past their limits (#3981).
+    fn wait_for_work(&mut self) {
+        let t0 = Instant::now();
+        // (no render on the workers to wait for: a merge, file checks, input, an offload)
+        if !self.app.renderer.wait_for_worker(BUSY_PAUSE) {
+            std::thread::sleep(BUSY_PAUSE.saturating_sub(t0.elapsed()));
+        }
     }
 
     /// Rasterize the last frame (with the photo textures).
@@ -568,7 +645,7 @@ impl Headless {
                 return json!({"ok": false, "error": "timeout"});
             }
             if self.busy() {
-                std::thread::sleep(Duration::from_millis(1));
+                self.wait_for_work();
             }
         };
         // let injected input (clicks, keys, drags) play out before the next request
@@ -627,3 +704,19 @@ impl crate::render::RenderOffload for RenderGate {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[test]
+fn final_headless_output_is_drained_before_the_driver_advances() {
+    let app = crate::LightcraftApp::new(lightcraft_engine::Session::new(), crate::Services::default());
+    let mut host = Headless::new(app, [800.0, 600.0], 1.0);
+    host.step();
+    host.step();
+    let before = host.app.ui_passes;
+    host.step();
+    assert!(host.app.ui_passes > before, "final completion did not depend on another body");
+    assert!(!host.app.widgets.is_empty());
+    let completed = host.app.ui_passes;
+    host.app.drain_ui_completions(&host.view.ctx);
+    assert_eq!(host.app.ui_passes, completed, "driver already took the final completion");
+}

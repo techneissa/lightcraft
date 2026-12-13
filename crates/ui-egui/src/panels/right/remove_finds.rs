@@ -52,11 +52,13 @@ pub(super) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, spots: usize) 
         ui.label(egui::RichText::new(crate::i18n::tr_format!("{} found", n)).color(Tokens::get(ui.ctx()).text_dim));
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(selected > 0, |ui| {
-                if text_button(ui, "findRemove", "Remove", false)
+                let remove = text_button(ui, "findRemove", "Remove", false);
+                let clicked = remove.clicked();
+                remove
+                    .response
                     .on_hover_text(crate::i18n::tr("Remove Selected Finds"))
-                    .on_disabled_hover_text(crate::i18n::tr("Select Finds to Remove"))
-                    .clicked()
-                {
+                    .on_disabled_hover_text(crate::i18n::tr("Select Finds to Remove"));
+                if clicked {
                     crate::reflections_glare::put_down(app);
                     if let Err(e) = app.run("spot.removeCandidates", super::with_fill(app, "fill", json!({}))) {
                         app.toast(ui.ctx(), e);

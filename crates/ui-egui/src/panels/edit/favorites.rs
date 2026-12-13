@@ -2,7 +2,8 @@
 //! drawn together above the other sections. They are the real sliders (the same `develop.set` commands and values);
 //! each also stays in its own section.
 
-use super::{DevelopSettings, LightcraftApp, REL_TEMP, REL_TINT, apply_slider_out, controls, divider, json, k_to_rel, rel_to_k};
+use super::{DevelopSettings, LightcraftApp, REL_TEMP, REL_TINT, apply_slider_out, controls, divider, json};
+use crate::panels::edit::sliders::{k_to_rel, rel_to_k};
 
 /// The group that tells apart two sliders drawn with the same label (Highlights of Light, Curve and Vignette), for
 /// the Favorites list, where they sit side by side without their sections' headings.

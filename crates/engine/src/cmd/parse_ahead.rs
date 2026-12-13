@@ -49,7 +49,8 @@ fn run_pump(s: &mut Session, p: &Value) -> Result<Value> {
 pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
-            "parsing.ahead.pump",
+            // (called every frame: not in the journal of what the user did)
+            query "parsing.ahead.pump",
             "Find People Parts Ahead",
             [],
             None,

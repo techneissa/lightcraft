@@ -152,6 +152,12 @@ fn row_id(i: usize) -> egui::Id {
     egui::Id::unique("reflectionBoxRow").with(i)
 }
 
+/// Whether a row of the box list has the keyboard.
+pub(crate) fn row_has_focus(app: &LightcraftApp, ctx: &egui::Context) -> bool {
+    let focused = ctx.memory(|m| m.focused());
+    focused.is_some() && (0..app.reflection_glare.area.boxes().len()).any(|i| focused == Some(row_id(i)))
+}
+
 /// The boxes, one row each (a click or the arrows select, ✕ or Delete removes), and Clear All.
 pub fn list(app: &mut LightcraftApp, ui: &mut Ui) {
     let n = app.reflection_glare.area.boxes().len();
@@ -206,7 +212,7 @@ fn row(app: &mut LightcraftApp, ui: &mut Ui, i: usize, n: usize) {
 
     // a focused row holds the keyboard (the app's shortcuts wait): ↑ ↓ and Delete select and remove boxes here
     let (mut go, mut delete) = (None, false);
-    if resp.has_focus() {
+    if resp.has_focus() && !crate::widgets::measuring(ui) {
         let keys = egui::EventFilter { vertical_arrows: true, ..Default::default() };
         ui.memory_mut(|m| m.set_focus_lock_filter(id, keys));
         ui.input_mut(|input| {

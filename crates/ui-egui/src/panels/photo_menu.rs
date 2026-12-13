@@ -97,6 +97,7 @@ pub const DEFAULT: &[&str] = &[
     "locateMissing",
     "showInFinder",
     "showInFolders",
+    "showInMap",
     "export",
     "exportWithPreset",
     "exportAnimatedGif",

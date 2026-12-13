@@ -477,7 +477,7 @@ fn bottom(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
                 register(ui, format!("maskFloat:new:{kind}"), b.rect);
                 if b.clicked() {
                     if let Some(photo) = app.session.active() {
-                        super::masking::new_mask(app, ui.ctx(), photo, kind);
+                        super::masking::new_mask(app, ui.ctx(), photo, kind, true);
                     }
                     ui.close();
                 }

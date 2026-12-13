@@ -10,8 +10,9 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use lightcraft_map::TrackShape;
+use crate::map::TrackShape;
 use lightcraft_meta::{DateTime, Tracklog, parse_gpx};
 use serde_json::{Value, json};
 
@@ -140,28 +141,32 @@ pub(crate) fn parse_offset(cmd: &str, v: &Value) -> Result<Option<i64>> {
     }
 }
 
-/// The GPX text a command was given: `gpx` (the text) or `path` (a file, at most
-/// [`MAX_GPX_BYTES`]), and the path.
-pub(crate) fn read_gpx(cmd: &str, p: &Value) -> Result<Option<(String, Option<String>)>> {
+/// The GPX text a command was given: `gpx` (the text) or `path` (a file), at most `max` bytes
+/// ([`MAX_GPX_BYTES`] for the Map view's track log, which keeps the parsed file in memory; the older
+/// `photo.autoTagTracklog` keeps its larger cap), and the path.
+pub(crate) fn read_gpx(cmd: &str, p: &Value, max: u64) -> Result<Option<(String, Option<String>)>> {
     match (p.get("gpx"), p.get("path")) {
         (Some(Value::String(t)), _) => {
-            if t.len() as u64 > MAX_GPX_BYTES {
-                return Err(bad(cmd, format!("the track log is larger than {} MB", MAX_GPX_BYTES >> 20)));
+            if t.len() as u64 > max {
+                return Err(bad(cmd, format!("the track log is larger than {} MB", max >> 20)));
             }
             Ok(Some((t.clone(), None)))
         }
         (None | Some(Value::Null), Some(Value::String(path))) => {
-            // (the opened file is checked and read, under the cap: a path swapped in between can't grow the read)
-            let file = crate::read_file::open_for_read(path).map_err(|e| bad(cmd, format!("can't read {path}: {e}")))?;
-            let meta = file.metadata().map_err(|e| bad(cmd, format!("can't read {path}: {e}")))?;
-            if !meta.is_file() {
+            // (a folder: Windows refuses to open it at all, so say what it is)
+            if std::path::Path::new(path).is_dir() {
                 return Err(bad(cmd, format!("{path} is not a file")));
             }
-            if meta.len() > MAX_GPX_BYTES {
-                return Err(bad(cmd, format!("{path} is larger than {} MB: too big for a track log", MAX_GPX_BYTES >> 20)));
-            }
-            let bytes = crate::read_file::read_open(file, MAX_GPX_BYTES).map_err(|e| bad(cmd, format!("can't read {path}: {e}")))?;
-            let text = String::from_utf8(bytes).map_err(|_| bad(cmd, format!("{path} is not a text (GPX) file")))?;
+            // read through the opened regular file under the byte cap (as every user-named file, #3703)
+            let bytes = crate::read_file::read_regular(path, max).map_err(|e| match e.kind() {
+                // (read_regular's "more than the cap" and "not a regular file")
+                std::io::ErrorKind::InvalidData => bad(cmd, format!("{path} is larger than {} MB: too big for a track log", max >> 20)),
+                std::io::ErrorKind::InvalidInput => bad(cmd, format!("{path} is not a file")),
+                _ => bad(cmd, format!("can't read {path}: {e}")),
+            })?;
+            // a stray byte that isn't UTF-8 (a Latin-1 track name) doesn't refuse the file: it reads as �,
+            // as photo.autoTagTracklog always read it
+            let text = String::from_utf8_lossy(&bytes).into_owned();
             Ok(Some((text, Some(path.clone()))))
         }
         (None | Some(Value::Null), None | Some(Value::Null)) => Ok(None),
@@ -170,9 +175,15 @@ pub(crate) fn read_gpx(cmd: &str, p: &Value) -> Result<Option<(String, Option<St
 }
 
 /// Parse and prepare a track log.
-pub(crate) fn load(cmd: &str, text: &str, path: Option<String>) -> Result<LoadedTrack> {
+pub(crate) fn load(cmd: &str, text: &str, path: Option<String>, cancel: &AtomicBool) -> Result<LoadedTrack> {
     let t0 = web_time::Instant::now();
+    if cancel.load(Ordering::Relaxed) {
+        return Err(bad(cmd, "cancelled"));
+    }
     let log = parse_gpx(text).map_err(|e| bad(cmd, e.to_string()))?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(bad(cmd, "cancelled"));
+    }
     if log.points.len() > MAX_TRACK_POINTS {
         return Err(bad(cmd, format!("the track log has {} timed points; at most {MAX_TRACK_POINTS} are loaded", log.points.len())));
     }
@@ -267,6 +278,27 @@ pub fn report(t: Option<&LoadedTrack>, generation: u64) -> Value {
 }
 
 /// `map.trackLog`: see its command spec.
+/// Read and prepare the track log at `path` without the session (the Map view does it on a worker
+/// thread, then [`install`]s it): the checks and caps of `map.trackLog {path}`. Once `cancel` is
+/// set (another load replaced this one) it stops at the next step and returns an error.
+pub fn prepare_file(path: &str, cancel: &AtomicBool) -> std::result::Result<LoadedTrack, String> {
+    const C: &str = "map.trackLog";
+    if cancel.load(Ordering::Relaxed) {
+        return Err(format!("{C}: cancelled"));
+    }
+    let (text, path) = read_gpx(C, &json!({"path": path}), MAX_GPX_BYTES).map_err(|e| e.to_string())?.ok_or_else(|| format!("{C}: no file"))?;
+    load(C, &text, path, cancel).map_err(|e| e.to_string())
+}
+
+/// Make `t` the loaded track log, as `map.trackLog {path}` does (it keeps the last log's offset),
+/// and report it.
+pub fn install(s: &mut Session, mut t: LoadedTrack) -> Value {
+    t.offset_minutes = s.map.track.as_ref().and_then(|o| o.offset_minutes);
+    s.map.track = Some(t);
+    s.map.track_generation += 1;
+    report(s.map.track.as_ref(), s.map.track_generation)
+}
+
 pub(crate) fn track_log(s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "map.trackLog";
     if !p.is_object() && !p.is_null() {
@@ -277,8 +309,8 @@ pub(crate) fn track_log(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => v.as_bool().ok_or_else(|| bad(C, "`clear` is true or false"))?,
     };
     // everything is checked before anything changes
-    let loaded = match read_gpx(C, p)? {
-        Some((text, path)) => Some(load(C, &text, path)?),
+    let loaded = match read_gpx(C, p, MAX_GPX_BYTES)? {
+        Some((text, path)) => Some(load(C, &text, path, &AtomicBool::new(false))?),
         None => None,
     };
     let offset = match p.get("offset") {

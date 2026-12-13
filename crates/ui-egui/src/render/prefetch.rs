@@ -105,6 +105,7 @@ impl Renderer {
                 color: None,
                 full: None,
                 then: None,
+                full_res: false,
             }),
             panicked,
         );

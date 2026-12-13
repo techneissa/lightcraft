@@ -28,7 +28,8 @@ pub fn button(ui: &mut egui::Ui, key: &str, shared: bool) -> (egui::Response, Re
     };
     // the first click on a shared model arms the button; a click anywhere else, or the second click, disarms it
     let arm = shared && !armed && r.clicked();
-    let elsewhere = ui.input(|i| i.pointer.any_pressed()) && !r.contains_pointer();
+    // (the framework's measuring run of the page holds a disabled copy the pointer is never on)
+    let elsewhere = !crate::widgets::measuring(ui) && ui.input(|i| i.pointer.any_pressed()) && !r.contains_pointer();
     if arm || matches!(outcome, Remove::Own | Remove::EveryApp) || elsewhere {
         ui.ctx().data_mut(|d| d.insert_temp(armed_id, arm));
     }

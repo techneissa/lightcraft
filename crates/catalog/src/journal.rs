@@ -98,13 +98,10 @@
 //! | fork 26 | Recolor (#460, `fork/color-swap.md`) | develop settings may hold `fork_color_swaps`, a list of up to 8 entries (`name`, `on`, `from` and `to` as `[r, g, b]` or null, `range`, `intensity`, `hue_range`, `sat_range`, `lum_range`, `softness`, `keep_lightness`), left out while empty; an older build refuses the library |
 //! | fork 27 | the official format 14's bursts arranged by hand (official update of 2026-12-01) | `Analysis.rank`, left out while the burst is as culling made it |
 //! | fork 28 | Keep Color (#492, `fork/keep-color.md`); Color Range tuning (#491) | develop settings may hold `fork_keep_color` (`colors` up to 5 `[r, g, b]`, `range`, `hue_range`, `sat_range`, `lum_range`, `softness`, `amount`, `boost`, `bw_mix`, `tint_color`, `tint_amount`, `area` with `center`, `rx`, `ry`, `angle`, `feather` and `invert`, the last left out while false and shared with Recolor's `fork_color_swaps[].area`), left out while at default; a `ColorRange` mask shape may hold `tuning` (`hueRange`, `satRange`, `lumRange`, `softness`, 0..100), left out on masks made before #491; an older build refuses the library |
-//!
-//! Versions 1–14 are `"format":"lightcraft-catalog"` (13 means the official Lens Blur or the fork's camera
-//! profiles, 14 the official bursts arranged by hand or the fork's edited camera values; their fields differ, so
-//! either reads exactly); the fork writes `"format":"lightcraft-catalog-fork"` from
-//! its version 1 on, with its own counter, so an official build refuses a fork library untouched and the same
-//! number never means two formats again ([`crate::fork_format`] says how each header reads). The files an upgrade
-//! keeps (next rules) are named `fork<N>` instead of `v<N>` for an older fork format.
+//! | 15 | per-photo denoiser selection (official) | `DevelopSettings.enhance.denoise_model` |
+//! | 16 | a lens lookup that found nothing isn't repeated at every start (official, #3767) | `Op::SetLensChecked`, `Photo.lens_checked` |
+//! | 17 | lens profiles chosen by hand (official, #1049) | `EmbeddedLens.source = chosen` |
+//! | fork 29 | the official formats 15, 16 and 17 and the RGB channel mixer (official update of 2026-12-12) | `DevelopSettings.enhance.denoise_model`, `DevelopSettings.channel_mixer`, `Op::SetLensChecked`, `Photo.lens_checked`, `EmbeddedLens.source = chosen`; AI Denoise settings of an older library are pinned to the model it used |
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -139,11 +136,20 @@
 //!   later snapshot (compaction, or closing), which first keeps the files as they were at open
 //!   (the snapshot, and the log up to where it ended then) and is not written when it can't. Those
 //!   files stay even if that snapshot then fails and the library is still in its old format.
+//!   Until the new snapshot is written, ops carrying a denoiser pin use a journal tag older
+//!   builds refuse. Otherwise they would accept the op and silently drop the new field.
 //! - **A newer format is refused, untouched**: a snapshot whose `version` is above [`VERSION`],
 //!   or a log record whose CRC matches (so it is exactly what was written) but whose op doesn't
 //!   parse, fails [`Journal::open`] with [`CatalogError::Newer`] before any file is modified — it
 //!   is never mistaken for a torn tail or damage. (Builds up to v0.2.0 refuse a v2 snapshot with
 //!   "unsupported format".)
+//! - **An unknown layout is refused, untouched** (#3962): a snapshot at a readable version with a
+//!   top-level key other than `format`, `version`, `seq` and `catalog`, or a `segments` folder
+//!   next to it, fails [`Journal::open`] with [`CatalogError::Newer`] the same way — the photos may
+//!   live where this version doesn't look, and the upgrade rewrite would save an empty catalog.
+//!   The `segments` folder is refused with no `catalog.snap` at all too (with or without a log):
+//!   a new, empty snapshot would otherwise be written beside it. A store that can't tell whether
+//!   the folder is there fails the open with that error instead of guessing.
 
 use crate::journal_delta::{self, LogOp, Replay, Shadow};
 use crate::store::Store;
@@ -353,8 +359,7 @@ fn io(e: std::io::Error) -> CatalogError {
 /// One log line (without the newline) for op number `seq`, written whole (the format before 14,
 /// still read; [`Journal::append`] writes develop and History changes as patches).
 pub fn encode_record(seq: u64, op: &Op) -> String {
-    let body = serde_json::to_string(op).unwrap_or_default();
-    line_of(seq, &body)
+    line_of(seq, &serde_json::to_string(op).unwrap_or_default())
 }
 
 fn encode_log(seq: u64, rec: &LogOp) -> String {
@@ -364,6 +369,25 @@ fn encode_log(seq: u64, rec: &LogOp) -> String {
 fn line_of(seq: u64, body: &str) -> String {
     let crc = crc32fast::hash(body.as_bytes());
     format!("{{\"seq\":{seq},\"crc\":{crc},\"op\":{body}}}")
+}
+
+/// A log-only tag for an edit whose snapshot does not yet protect its denoiser pin.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+enum ProtectedOp<T> {
+    PinnedDenoise { change: T },
+}
+
+fn has_denoiser_pin(op: &Op) -> bool {
+    match op {
+        Op::AddPhoto { photo } => photo.settings_holders().any(|s| s.enhance.denoise_model.is_some()),
+        Op::SetDevelop { settings, .. } => settings.enhance.denoise_model.is_some(),
+        Op::SetVersions { versions, .. } => versions.iter().any(|v| v.settings.enhance.denoise_model.is_some()),
+        Op::SetHistory { history, .. } => history.iter().any(|h| h.settings.enhance.denoise_model.is_some()),
+        Op::PushHistory { step, .. } => step.settings.enhance.denoise_model.is_some(),
+        Op::Batch { ops } => ops.iter().any(has_denoiser_pin),
+        _ => false,
+    }
 }
 
 /// Parse one log line (without the newline). `None` if it's malformed, the CRC doesn't match, the
@@ -398,7 +422,7 @@ fn decode_line(line: &str) -> Line {
     if crc32fast::hash(body.as_bytes()) != crc {
         return Line::Bad;
     }
-    match journal_delta::decode(body) {
+    match journal_delta::decode(body).or_else(|_| serde_json::from_str(body).map(|ProtectedOp::PinnedDenoise { change }| LogOp::Plain(change))) {
         Ok(op) => Line::Record(seq, op),
         Err(_) => Line::Newer(seq),
     }
@@ -586,6 +610,44 @@ struct SnapHeader {
     version: u32,
 }
 
+/// The top-level keys a `catalog.snap` of this format may have. Anything else means the library is
+/// laid out in a way this version doesn't read (#3962): ignoring the key would load part of it and
+/// the upgrade-on-open rewrite would then save that part over the whole.
+const SNAP_KEYS: [&str; 4] = ["format", "version", "seq", "catalog"];
+/// A folder next to `catalog.snap` that this format never writes (a segment-file layout keeps the
+/// photos there). Its presence means the snapshot alone isn't the library (#3962).
+const SEGMENTS: &str = "segments";
+
+/// The reason every unknown-layout refusal ends with (#3962).
+const LAYOUT: &str = "this library's layout isn't one this version reads";
+
+/// Refuse a library whose layout this version doesn't read, before anything reads it into the
+/// catalog or writes to it: a top-level key in `catalog.snap` outside [`SNAP_KEYS`] (`snap`), or a
+/// [`SEGMENTS`] folder next to it — also when there is no `catalog.snap` (`snap` is `None`), where
+/// a new empty one would otherwise be written beside the folder. Without this guard such a library
+/// loads as an empty catalog and the first snapshot overwrites it (#3962). A store that can't tell
+/// whether the folder is there fails the open with its error: guessing "no" would let it write.
+fn refuse_unknown_layout(store: &mut dyn Store, snap: Option<&[u8]>) -> Result<()> {
+    if let Some(bytes) = snap {
+        // (values are skipped, not built; only reached when the one-pass read in `read_snapshot`
+        // didn't finish, to give the same answer the checks give in order)
+        type Keys = std::collections::BTreeMap<String, serde::de::IgnoredAny>;
+        let keys: Keys = serde_json::from_slice(bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
+        if let Some(key) = keys.keys().find(|k| !SNAP_KEYS.contains(&k.as_str())) {
+            return Err(newer(format!("{SNAPSHOT} has a top-level {key:?} this version doesn't know: {LAYOUT}")));
+        }
+    }
+    refuse_segments_folder(store)
+}
+
+/// The [`SEGMENTS`] half of [`refuse_unknown_layout`].
+fn refuse_segments_folder(store: &mut dyn Store) -> Result<()> {
+    if store.has_folder(SEGMENTS).map_err(io)? {
+        return Err(newer(format!("the library has a {SEGMENTS:?} folder next to {SNAPSHOT}: {LAYOUT}")));
+    }
+    Ok(())
+}
+
 /// The whole `catalog.snap` (after [`SnapHeader`] was checked; `format` and `version` are ignored).
 #[derive(serde::Deserialize)]
 struct SnapFile {
@@ -600,13 +662,99 @@ fn log_names_relight_first_form(header: Option<crate::fork_format::Header>) -> b
     matches!(header, Some(crate::fork_format::Header::Older { fork, version }) if !fork || version <= 11)
 }
 
+/// `catalog.snap` read in one pass, when it is laid out as this build writes it: an object whose
+/// `format` and `version` come before `catalog`, are a format and version this build reads
+/// ([`crate::fork_format::check`]), and with no key outside [`SNAP_KEYS`] and none twice. Then the
+/// catalog is built straight from the bytes, with no pass beforehand to check the stamp and the
+/// keys (#3989: a large catalog was parsed twice on every open). Anything else stops the pass at
+/// once ([`OnePass::deserialize`] errs), and [`read_snapshot`] runs the checks one by one instead,
+/// so every outcome and its message stay what the checks in order give.
+struct OnePass {
+    header: Header,
+    file: SnapFile,
+}
+
+impl<'de> serde::Deserialize<'de> for OnePass {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        d.deserialize_map(OnePassVisitor)
+    }
+}
+
+struct OnePassVisitor;
+
+impl<'de> serde::de::Visitor<'de> for OnePassVisitor {
+    type Value = OnePass;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a catalog snapshot laid out as this version writes it")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<OnePass, A::Error> {
+        use serde::de::Error;
+        // (the messages are never shown: any error here sends `read_snapshot` to the checks)
+        let stop = || A::Error::custom("not this build's snapshot layout");
+        let (mut format, mut version, mut seq, mut catalog) = (None::<String>, None::<u32>, None::<u64>, None::<Catalog>);
+        let readable = |format: Option<&str>, version: Option<u32>| format.zip(version).and_then(|(f, v)| crate::fork_format::check(f, v).ok());
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "format" if format.is_none() => format = Some(map.next_value()?),
+                "version" if version.is_none() => version = Some(map.next_value()?),
+                "seq" if seq.is_none() => seq = Some(map.next_value()?),
+                // the catalog only once the stamp says this version can read it
+                "catalog" if catalog.is_none() && readable(format.as_deref(), version).is_some() => catalog = Some(map.next_value()?),
+                // an unknown or repeated key, or the catalog before a readable stamp
+                _ => return Err(stop()),
+            }
+        }
+        match (readable(format.as_deref(), version), seq, catalog) {
+            (Some(header), Some(seq), Some(catalog)) => Ok(OnePass { header, file: SnapFile { seq, catalog } }),
+            _ => Err(stop()),
+        }
+    }
+}
+
+/// Read `catalog.snap` and check it, in order: the stamp ([`SnapHeader`] by [`crate::fork_format::check`]:
+/// a snapshot of another format is corrupt, a newer version is refused; the fork's own format name keeps
+/// official and fork formats of one number apart), then the layout ([`refuse_unknown_layout`]: an
+/// unknown top-level key or a [`SEGMENTS`] folder is refused), then the catalog itself. One parse
+/// when the file is laid out as this build writes it ([`OnePass`]); otherwise each check parses
+/// the bytes it needs, as before. Nothing is written either way.
+fn read_snapshot(store: &mut dyn Store, bytes: &[u8]) -> Result<(SnapFile, Header)> {
+    if let Ok(one) = serde_json::from_slice::<OnePass>(bytes) {
+        // format, version and keys were checked during the pass; the folder is all that's left
+        refuse_segments_folder(store)?;
+        return Ok((one.file, one.header));
+    }
+    // (fork: a History the stopped pass cut short is counted by the parse below alone)
+    crate::history_serde::take_cut();
+    // the header first: a newer snapshot may not parse as this version's catalog
+    let h: SnapHeader = serde_json::from_slice(bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
+    let header = crate::fork_format::check(&h.format, h.version)?;
+    // a readable stamp, but a layout this version doesn't read: refused untouched (#3962)
+    refuse_unknown_layout(store, Some(bytes))?;
+    let s: SnapFile = serde_json::from_slice(bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
+    Ok((s, header))
+}
+
 impl Journal {
     /// Open (or create) the catalog in `store`: load the snapshot, replay the log, repair a torn
     /// tail. Fails if the snapshot is unreadable or a newer LightCraft's (then nothing is
     /// modified), or if the library is in an older format and its damaged log can't be replaced,
     /// its snapshot can't be kept, or it can't be told whether its upgrade was written (see the
     /// module docs → *Format versions*).
-    pub fn open(mut store: Box<dyn Store>) -> Result<(Journal, Catalog, LoadReport)> {
+    /// When unassigned denoise edits in an old library need their previous global model,
+    /// use [`Self::open_with_legacy_denoise`] to supply it.
+    pub fn open(store: Box<dyn Store>) -> Result<(Journal, Catalog, LoadReport)> {
+        Self::open_with_legacy_denoise(store, || Err(CatalogError::Invalid("opening this older library requires its previous denoise model".into())))
+    }
+
+    /// Open a library with access to the previous globally selected denoiser. The resolver
+    /// runs only if an older catalog holds denoise settings that need that model's identity.
+    /// The pins are written in the same snapshot as the format upgrade and add no history.
+    pub fn open_with_legacy_denoise(
+        mut store: Box<dyn Store>,
+        resolve: impl FnOnce() -> Result<lightcraft_develop::DenoiseModelPin>,
+    ) -> Result<(Journal, Catalog, LoadReport)> {
         let mut report = LoadReport::default();
         let snap = store.read(SNAPSHOT).map_err(io)?;
         let log = store.read(LOG).map_err(io)?;
@@ -615,11 +763,8 @@ impl Journal {
         crate::history_serde::take_cut();
         let (mut catalog, snapshot_seq, header) = match &snap {
             Some(bytes) => {
-                // the header first: a newer snapshot may not parse as this version's catalog, and the fork's own
-                // format name keeps official and fork formats of one number apart (`fork_format`)
-                let h: SnapHeader = serde_json::from_slice(bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
-                let header = crate::fork_format::check(&h.format, h.version)?;
-                let s: SnapFile = serde_json::from_slice(bytes).map_err(|e| CatalogError::Corrupt(format!("{SNAPSHOT}: {e}")))?;
+                // stamp, then layout (#3962), then catalog: refused untouched at any of them
+                let (s, header) = read_snapshot(store.as_mut(), bytes)?;
                 // a seq this high can't come from real use; the next record's seq would wrap
                 if s.seq > MAX_SEQ {
                     return Err(CatalogError::Corrupt(format!("{SNAPSHOT}: seq {} is out of range", s.seq)));
@@ -631,7 +776,11 @@ impl Journal {
                 }
                 (catalog, s.seq, Some(header))
             }
-            None => (Catalog::new(), 0, None),
+            None => {
+                // no snapshot: refused all the same, or a fresh one would be written beside the segments
+                refuse_unknown_layout(store.as_mut(), None)?;
+                (Catalog::new(), 0, None)
+            }
         };
         report.snapshot_seq = snapshot_seq;
         let snap_cut = crate::history_serde::take_cut();
@@ -740,6 +889,9 @@ impl Journal {
         // snapshot in this format makes older builds refuse the library instead of misreading ops or dropping fields
         // they don't know. (A log without a snapshot is format 0: there was no number yet.)
         let older = (!report.created && header != Some(Header::Current)).then(|| header.unwrap_or(Header::Older { fork: false, version: 0 }));
+        if older.is_some() {
+            catalog.pin_legacy_denoise(resolve)?;
+        }
         // something the files hold didn't load (a record that didn't apply, a History cut short): a copy
         // of what holds it is kept before a snapshot replaces it, so it isn't lost on the next save,
         // and the snapshot gives later patches the state they will be made against
@@ -764,6 +916,8 @@ impl Journal {
             let empty = format!("{{\"format\":\"{FORK_FORMAT}\",\"version\":{VERSION},\"seq\":0,\"catalog\":{}}}\n", catalog.to_snapshot());
             if let Err(e) = j.store.write_atomic(SNAPSHOT, empty.as_bytes()) {
                 log::warn!("catalog: can't write the new library's snapshot: {e}");
+                // Until its first snapshot is durable, even a new library is log-only.
+                j.behind = Some(Header::Older { fork: false, version: 0 });
             }
         } else if let (Some(from), None) = (older, &report.damaged) {
             // (fork: says the format it was in also when the upgrade can't be written now)
@@ -1057,7 +1211,14 @@ impl Journal {
         let mut pass = self.shadow.pass();
         for op in ops {
             seq = seq.checked_add(1).ok_or_else(|| CatalogError::Corrupt(format!("{LOG}: op counter overflow")))?;
-            buf.push_str(&encode_log(seq, &pass.encode(op)));
+            // (fork: the shadow moves on by the op whichever way its record is written)
+            let rec = pass.encode(op);
+            let line = if self.behind.is_some() && has_denoiser_pin(op) {
+                line_of(seq, &serde_json::to_string(&ProtectedOp::PinnedDenoise { change: op }).unwrap_or_default())
+            } else {
+                encode_log(seq, &rec)
+            };
+            buf.push_str(&line);
             buf.push('\n');
         }
         let changes = pass.changes();

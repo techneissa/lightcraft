@@ -90,7 +90,7 @@ fn dc_scene(c: vec3<f32>, x: u32, y: u32, i: u32, lt: Local) -> vec4<f32> {
 
 // The pixel's colour edits with each hit's made apart (`decontam::pixel::colour`): `pre` is the composite's display
 // colour before them, `d` after them (every mask at its own alpha), `g` the tone stage's gain.
-fn dc_colour(pre: vec3<f32>, d: vec3<f32>, g: f32, x: u32, y: u32, i: u32) -> vec3<f32> {
+fn dc_colour(pre: vec3<f32>, d: vec3<f32>, g: f32, base: f32, x: u32, y: u32, i: u32) -> vec3<f32> {
     var out = d;
     for (var s = 0u; s < pu(F_DC_N); s++) {
         let h = dc_hit(s, x, y, i);
@@ -102,8 +102,8 @@ fn dc_colour(pre: vec3<f32>, d: vec3<f32>, g: f32, x: u32, y: u32, i: u32) -> ve
         let su = scene_pixel(h.sel, i, on).xyz;
         let uu = scene_pixel(h.unsel, i, off).xyz;
         // the two colours as the composite's tone stage draws them, corrected to mix back to it exactly
-        var ds = to_display(su * g);
-        var du = to_display(uu * g);
+        var ds = to_display(su * g, base);
+        var du = to_display(uu * g, base);
         let a = h.a;
         let norm = a * a + (1.0 - a) * (1.0 - a);
         let r = (pre - (a * ds + (1.0 - a) * du)) / norm;

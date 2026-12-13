@@ -14,14 +14,16 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use lightcraft_catalog::Photo;
+use lightcraft_catalog::{Catalog, Photo};
 use serde_json::{Value, json};
 
 use crate::cmd::browse::{check_folder_target, commit_folder_move, prepare_folder_move, rename_folder_on_disk, rename_folder_target};
 use crate::cmd::{bad, manage::rename_args};
 use crate::rename::{
-    BatchMoveError, MoveFs, RealFs, RenamePlan, move_all, move_all_with_progress, plan_moves, plan_rename_photos_with, rename_photos,
+    BatchMoveError, MoveFs, RealFs, RenamePlan, StemShares, move_all_shared, move_all_with_progress, plan_moves, plan_rename_photos_with,
+    rename_photos, stem_shares_in,
 };
+use crate::sidecar::SidecarNaming;
 use crate::{EngineError, Result, Session};
 
 /// A rename ready for its disk work.
@@ -33,13 +35,26 @@ pub struct RenameJob {
 }
 
 enum What {
-    Photos { photos: Vec<Arc<Photo>>, template: String, start: usize },
-    Folder { from: String, to: String },
+    /// `library`: the library as the rename began and how it names sidecars, from which the worker decides which file
+    /// each stem sidecar goes with ([`stem_shares_in`]; the new names are only known there).
+    Photos {
+        photos: Vec<Arc<Photo>>,
+        template: String,
+        start: usize,
+        library: Box<Catalog>,
+        naming: SidecarNaming,
+    },
+    Folder {
+        from: String,
+        to: String,
+    },
 }
 
 /// How the disk work of a [`RenameJob`] went.
 pub struct Moved {
     plans: Vec<RenamePlan>,
+    /// How the moves treated each stem sidecar: the undo step keeps it, and moving the files back follows it.
+    shares: StemShares,
     result: std::result::Result<(), Failure>,
 }
 
@@ -75,7 +90,7 @@ impl RenameJob {
     pub(crate) fn run_on(&self, fs: &dyn MoveFs, progress: &dyn Fn(usize, usize)) -> Moved {
         progress(0, 0);
         match &self.what {
-            What::Photos { photos, template, start } => {
+            What::Photos { photos, template, start, library, naming } => {
                 let plans = plan_rename_photos_with(photos, template, *start, fs);
                 let moves = plan_moves(&plans);
                 let total = moves.len();
@@ -83,8 +98,10 @@ impl RenameJob {
                 if let Some(wait) = &self.wait {
                     wait();
                 }
-                let result = move_all_with_progress(fs, &moves, &|done| progress(done, total)).map_err(Failure::Photos);
-                Moved { plans, result }
+                // (after the wait: a sidecar the queue just wrote is there to see)
+                let shares = stem_shares_in(library, *naming, fs, &moves);
+                let result = move_all_with_progress(fs, &moves, &shares, &|done| progress(done, total)).map_err(Failure::Photos);
+                Moved { plans, shares, result }
             }
             What::Folder { from, to } => {
                 progress(0, 1);
@@ -93,7 +110,7 @@ impl RenameJob {
                 }
                 let result = rename_folder_on_disk(from, to).map_err(Failure::Folder);
                 progress(1, 1);
-                Moved { plans: Vec::new(), result }
+                Moved { plans: Vec::new(), shares: StemShares::new(), result }
             }
         }
     }
@@ -125,7 +142,8 @@ impl Session {
                 // a retained repair is finished before the files move, as `photo.rename` does
                 self.repair_sidecars_with(fs)?;
                 let wait = self.hold_sidecars_for_rename();
-                Ok(RenameJob { command: "photo.rename", what: What::Photos { photos, template, start }, wait })
+                let (library, naming) = (Box::new(self.catalog.clone()), self.xmp.naming);
+                Ok(RenameJob { command: "photo.rename", what: What::Photos { photos, template, start, library, naming }, wait })
             }
             "folder.rename" => {
                 let (from, to) = rename_folder_target(params)?;
@@ -149,7 +167,7 @@ impl Session {
         let command = job.command;
         let r = self.execute_fn(command, |s| match &job.what {
             What::Photos { .. } => {
-                let Moved { plans, result } = moved;
+                let Moved { plans, shares, result } = moved;
                 let result = result.map_err(|f| match f {
                     Failure::Photos(e) => e,
                     Failure::Folder(message) => BatchMoveError { message, stuck: Vec::new(), pending_sidecars: Vec::new() },
@@ -161,14 +179,14 @@ impl Session {
                         // the files moved but the catalog can't follow: put them back
                         if moved_ok {
                             let back: Vec<(String, String)> = plan_moves(&plans).into_iter().rev().map(|(a, b)| (b, a)).collect();
-                            if let Err(b) = move_all(fs, &back) {
+                            if let Err(b) = move_all_shared(fs, &back, &shares) {
                                 return Err(EngineError::Other(format!("{e}; the renamed files could not all be moved back: {}", b.message)));
                             }
                         }
                         return Err(e);
                     }
                 };
-                let n = s.settle_file_plans(fs, prep, result, &|n| format!("Rename {n} Photo{}", if n == 1 { "" } else { "s" }))?;
+                let n = s.settle_file_plans(fs, prep, shares, result, &|n| format!("Rename {n} Photo{}", if n == 1 { "" } else { "s" }))?;
                 Ok(json!({"renamed": n}))
             }
             What::Folder { from, to } => {

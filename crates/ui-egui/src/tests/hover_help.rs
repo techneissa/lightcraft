@@ -3,7 +3,8 @@
 //!
 //! The scan reads the accessibility tree the headless view builds: `on_hover_text` also sets a widget's
 //! description, so a clickable node whose label is not painted text (an icon, a swatch, a star) and whose
-//! description is empty has no hover text.
+//! description is empty has no hover text. A framework control says nothing there: the pointer rests on it, and
+//! a tooltip must come up.
 
 use std::time::Duration;
 
@@ -75,6 +76,8 @@ fn exempt(label: &str) -> bool {
         return true;
     }
     ["Collapse column", "Expand column", "Move panel column", "Move tab group", "Move panel window", "Top Bar", "Histogram"].contains(&label)
+        // the framework's ✕ of a dialog, and a picker named apart from the choice it shows
+        || ["Close", "Operator"].contains(&label)
 }
 
 /// One screen to scan: `ui.set` params, commands to run, widgets to hover (so hover-only controls show).
@@ -147,18 +150,45 @@ const DIALOGS: &[&str] = &[
     "dialog.smartAlbum",
 ];
 
-fn scan(h: &mut Headless, what: &str, report: &mut Vec<String>) {
+fn scan(h: &mut Headless, what: &str, seen: &mut std::collections::HashSet<String>, report: &mut Vec<String>) {
     settle(h);
     for item in missing(h) {
-        if !exempt(item.split('"').nth(1).unwrap_or("").split(", ").next().unwrap_or("")) {
+        let label = item.split('"').nth(1).unwrap_or("").to_string();
+        if exempt(label.split(", ").next().unwrap_or("")) || seen.contains(&label) {
+            continue;
+        }
+        if has_tooltip(h, &label) {
+            seen.insert(label);
+        } else {
             report.push(format!("{what}: {item}"));
         }
     }
 }
 
+/// Whether a tooltip comes up while the pointer rests on the control named `label`.
+fn has_tooltip(h: &mut Headless, label: &str) -> bool {
+    let center = |h: &Headless| h.view.a11y.iter().find(|n| n.label == label && n.clickable).and_then(|n| n.bounds).map(|r| r.center());
+    let Some(mut at) = center(h) else { return false };
+    if !(0.0..980.0).contains(&at.y) {
+        // above or below the window: scroll its list to it
+        req(h, "ui.move", json!({"x": at.x, "y": 500.0}));
+        req(h, "ui.scroll", json!({"dx": 0.0, "dy": 500.0 - at.y}));
+        for _ in 0..30 {
+            h.step();
+        }
+        let Some(now) = center(h) else { return false };
+        at = now;
+    }
+    req(h, "ui.move", json!({"x": at.x, "y": at.y}));
+    let shown = h.step_up_to(Duration::from_secs(3), |h| h.view.a11y.iter().any(|n| n.role == "Tooltip"));
+    h.events.push(egui::Event::PointerGone);
+    settle(h);
+    shown
+}
+
 #[test]
 fn every_icon_only_control_has_hover_text() {
-    let mut report = Vec::new();
+    let (mut report, mut seen) = (Vec::new(), std::collections::HashSet::new());
     let mut h = app_at([1600.0, 1000.0]);
     for s in scenes() {
         let r = req(&mut h, "ui.set", s.set.clone());
@@ -171,7 +201,7 @@ fn every_icon_only_control_has_hover_text() {
             let r = req(&mut h, "ui.hoverWidget", json!({"id": id}));
             assert_eq!(r["ok"], true, "{}: hover {id}: {r}", s.name);
         }
-        scan(&mut h, s.name, &mut report);
+        scan(&mut h, s.name, &mut seen, &mut report);
     }
     for command in DIALOGS {
         let _ = req(&mut h, "ui.set", json!({"view": "photoGrid", "leftPanel": true}));
@@ -179,7 +209,7 @@ fn every_icon_only_control_has_hover_text() {
         if r["ok"] != true {
             continue;
         }
-        scan(&mut h, command, &mut report);
+        scan(&mut h, command, &mut seen, &mut report);
         let _ = req(&mut h, "ui.key", json!({"key": "Escape"}));
         settle(&mut h);
     }

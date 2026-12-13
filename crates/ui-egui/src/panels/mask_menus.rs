@@ -190,7 +190,7 @@ pub fn confirm_window(app: &mut LightcraftApp, ctx: &egui::Context) {
     if let Some(w) = &shown {
         crate::widgets::announce_dialog(ctx, &w.response, crate::widgets::Modal::Alert);
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if crate::widgets::escape_pressed(ctx) {
         answer = Some(false);
     }
     if let Some(yes) = answer {

@@ -8,11 +8,19 @@ use serde_json::{Value, json};
 
 use self::rules_move::MAX_GROUP_DEPTH;
 use self::rules_reorder as reorder;
+
 use crate::album_picker::{AlbumEntry, AlbumPicker};
 use crate::date_picker::{DatePicker, PickedDate};
 use crate::theme::Tokens;
-use crate::widgets::dropdown_search::{self, Searchable};
-use crate::widgets::register;
+use crate::widgets::dropdown_search::{self, Searchable as _};
+
+mod controls;
+
+fn register(ui: &egui::Ui, id: impl Into<String>, rect: egui::Rect) {
+    if !controls::measuring(ui) {
+        crate::widgets::register(ui, id, rect);
+    }
+}
 
 pub mod rules_move;
 pub mod rules_reorder;
@@ -35,12 +43,12 @@ pub fn default_value(field: &str, op: &str) -> Value {
         (Some(Kind::Number), _) => json!(if field == "rating" { 3 } else { 0 }),
         (Some(Kind::Choice(c)), _) => json!(c.first().map_or("", |c| c.0)),
         (Some(Kind::Bool), _) => json!(true),
-        // picked from the list
-        (Some(Kind::Album), _) => Value::Null,
         // the whole world: a rule that means something, to narrow from
         (Some(Kind::Area), _) => lightcraft_catalog::rules::GpsArea::WORLD.to_value(),
         // a kilometre around 0, 0: a valid circle to move from
         (Some(Kind::Circle), _) => json!({"lat": 0.0, "lon": 0.0, "radius": 1000.0}),
+        // picked from the list
+        (Some(Kind::Album), _) => Value::Null,
         _ => json!(""),
     }
 }
@@ -61,18 +69,14 @@ fn match_combo(ui: &mut egui::Ui, salt: &str, m: &mut Match) {
         Match::Any => "any",
         Match::None => "none",
     };
-    let current = *m;
-    let (combo, chosen) = dropdown_search::pick(
-        ui,
-        &format!("{salt}-match"),
-        |c| c.width(64.0).selected_text(crate::i18n::tr(label(current))),
-        &[Match::All, Match::Any, Match::None],
-        |x| *x == current,
-        |x| crate::i18n::tr(label(*x)).to_string(),
-    );
-    crate::widgets::name_combo(&combo, crate::i18n::tr("Match"));
-    if let Some(x) = chosen.and_then(|i| [Match::All, Match::Any, Match::None].get(i).copied()) {
-        *m = x;
+    let options: Vec<_> =
+        [Match::All, Match::Any, Match::None].into_iter().map(|m| (label(m).to_owned(), crate::i18n::tr(label(m)).to_owned())).collect();
+    if let Some(pick) = controls::select(ui, &format!("ruleMatch:{salt}"), "Match", label(*m), &options, 72.0) {
+        *m = match pick.as_str() {
+            "any" => Match::Any,
+            "none" => Match::None,
+            _ => Match::All,
+        };
     }
 }
 
@@ -82,15 +86,15 @@ fn text_value(ui: &mut egui::Ui, v: &mut Value, width: f32, hint: &str, salt: &s
         Value::Null => String::new(),
         other => other.to_string(),
     };
-    let r = ui.add(egui::TextEdit::singleline(&mut s).hint_text(crate::i18n::tr(hint)).desired_width(width));
-    register(ui, format!("field:{salt}"), r.rect);
-    if r.changed() {
+    let before = s.clone();
+    controls::text(ui, &format!("field:{salt}"), &mut s, width, hint);
+    if !controls::measuring(ui) && s != before {
         *v = json!(s);
     }
 }
 
-fn number_value(ui: &mut egui::Ui, v: &mut Value, field: &str) {
-    let mut n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0);
+fn number_value(ui: &mut egui::Ui, v: &mut Value, field: &str, salt: &str) {
+    let n = v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0);
     let (lo, hi, speed) = match field {
         "rating" => (0.0, 5.0, 0.05),
         "iso" => (0.0, 409_600.0, 10.0),
@@ -103,9 +107,9 @@ fn number_value(ui: &mut egui::Ui, v: &mut Value, field: &str) {
     let whole = matches!(field, "rating" | "iso" | "keywordCount" | "personCount" | "longEdge" | "shortEdge");
     // the range limits dragging; a stored value outside it (a rating of 9 from an agent) is shown
     // as it is, marked by the check, not quietly clamped to something that matches
-    let dv = egui::DragValue::new(&mut n).range(lo..=hi).clamp_existing_to_range(false).speed(speed);
-    let dv = if whole { dv.fixed_decimals(0) } else { dv.max_decimals(2) };
-    if ui.add(dv).changed() {
+    if let Some(n) =
+        controls::number(ui, &format!("field:{salt}"), field_label(field).unwrap_or(field), n, controls::Span { lo, hi, step: speed, whole })
+    {
         *v = if whole { json!(n.round() as i64) } else { json!(n) };
     }
 }
@@ -147,8 +151,10 @@ fn album_value(ui: &mut egui::Ui, v: &mut Value, salt: &str, env: &Env) {
     }
 }
 
-/// A GPS Area rule's value: south, west, north, east in degrees. A value that isn't an area is
-/// shown as the whole world and kept until an edge is changed, so the check can mark it.
+/// A GPS Area rule's value: south, west, north, east in degrees. A stored edge out of range is
+/// shown as it is, not clamped (and saved) on sight, so the rule check can still mark it; a value
+/// that isn't an area shows the whole world and is written only when an edge is changed. Ported
+/// from PR #819.
 fn area_value(ui: &mut egui::Ui, v: &mut Value) {
     let edge = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).unwrap_or(d);
     let w = lightcraft_catalog::rules::GpsArea::WORLD;
@@ -157,7 +163,6 @@ fn area_value(ui: &mut egui::Ui, v: &mut Value) {
     for (i, (name, max)) in [("South", 90.0), ("West", 180.0), ("North", 90.0), ("East", 180.0)].into_iter().enumerate() {
         ui.label(crate::i18n::tr(name));
         if let Some(x) = e.get_mut(i) {
-            // a stored edge out of range is shown as it is, not clamped (and saved) on sight
             changed |= ui.add(egui::DragValue::new(x).range(-max..=max).clamp_existing_to_range(false).speed(0.1).max_decimals(6)).changed();
         }
     }
@@ -167,18 +172,18 @@ fn area_value(ui: &mut egui::Ui, v: &mut Value) {
     }
 }
 
-/// A GPS Radius rule's centre (degrees) and radius (metres).
+/// A GPS Radius rule's centre (degrees) and radius (metres). (From PR #906.)
 fn circle_value(ui: &mut egui::Ui, v: &mut Value) {
     let n = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite()).unwrap_or(d);
     let (mut lat, mut lon, mut radius) = (n("lat", 0.0), n("lon", 0.0), n("radius", 1000.0));
     let mut changed = false;
     ui.label(crate::i18n::tr("Latitude"));
-    changed |= ui.add(egui::DragValue::new(&mut lat).range(-90.0..=90.0).speed(0.01).max_decimals(6)).changed();
+    changed |= ui.add(egui::DragValue::new(&mut lat).range(-90.0..=90.0).clamp_existing_to_range(false).speed(0.01).max_decimals(6)).changed();
     ui.label(crate::i18n::tr("Longitude"));
-    changed |= ui.add(egui::DragValue::new(&mut lon).range(-180.0..=180.0).speed(0.01).max_decimals(6)).changed();
+    changed |= ui.add(egui::DragValue::new(&mut lon).range(-180.0..=180.0).clamp_existing_to_range(false).speed(0.01).max_decimals(6)).changed();
     ui.label(crate::i18n::tr("Radius (m)"));
     let (lo, hi) = (lightcraft_catalog::rules::MIN_RADIUS_M, lightcraft_catalog::rules::MAX_RADIUS_M);
-    changed |= ui.add(egui::DragValue::new(&mut radius).range(lo..=hi).speed(10.0).max_decimals(0)).changed();
+    changed |= ui.add(egui::DragValue::new(&mut radius).range(lo..=hi).clamp_existing_to_range(false).speed(10.0).max_decimals(0)).changed();
     if changed {
         *v = json!({"lat": lat, "lon": lon, "radius": radius});
     }
@@ -205,22 +210,19 @@ fn value_editor(ui: &mut egui::Ui, field: &str, op: &str, v: &mut Value, salt: &
             };
             let mut n = stored_n.unwrap_or(30.0);
             let mut unit = stored_unit.to_lowercase();
-            let mut changed =
-                ui.add(egui::DragValue::new(&mut n).range(1.0..=10_000.0).clamp_existing_to_range(false).speed(0.2).fixed_decimals(0)).changed();
-            const UNITS: [&str; 5] = ["hours", "days", "weeks", "months", "years"];
-            let shown = unit.clone();
-            let (combo, chosen) = dropdown_search::pick(
-                ui,
-                &format!("{salt}-unit"),
-                |c| c.width(70.0).selected_text(crate::i18n::tr(&shown)),
-                &UNITS,
-                |u| shown.trim_end_matches('s') == u.trim_end_matches('s'),
-                |u| crate::i18n::tr(u).to_string(),
-            );
-            crate::widgets::name_combo(&combo, crate::i18n::tr("Unit"));
-            if let Some(u) = chosen.and_then(|i| UNITS.get(i)) {
-                unit = u.to_string();
-                changed = true;
+            let number =
+                controls::number(ui, &format!("field:{salt}-n"), "Value", n, controls::Span { lo: 1.0, hi: 10_000.0, step: 1.0, whole: true });
+            let options: Vec<_> =
+                ["hours", "days", "weeks", "months", "years"].into_iter().map(|u| (u.to_owned(), crate::i18n::tr(u).to_owned())).collect();
+            // Catalog input also accepts singular and differently cased units; drawing preserves them.
+            let selected = options.iter().find(|o| unit.trim_end_matches('s') == o.0.trim_end_matches('s')).map_or(unit.as_str(), |o| o.0.as_str());
+            let picked = controls::select(ui, &format!("ruleUnit:{salt}"), "Unit", selected, &options, 88.0);
+            let changed = number.is_some() || picked.is_some();
+            if let Some(value) = number {
+                n = value;
+            }
+            if let Some(value) = picked {
+                unit = value;
             }
             if changed {
                 *v = json!({"n": n.round(), "unit": unit});
@@ -237,9 +239,9 @@ fn value_editor(ui: &mut egui::Ui, field: &str, op: &str, v: &mut Value, salt: &
                 ui.label(crate::i18n::tr("and"));
                 text_value(ui, hi, 60.0, "1/125", &format!("{salt}-b"));
             } else if k == Kind::Number {
-                number_value(ui, lo, field);
+                number_value(ui, lo, field, &format!("{salt}-a"));
                 ui.label(crate::i18n::tr("and"));
-                number_value(ui, hi, field);
+                number_value(ui, hi, field, &format!("{salt}-b"));
             } else if k == Kind::Date {
                 // each date's picker stops at the other one, so the two stay in order
                 let (lo_date, hi_date) = (lo.as_str().and_then(PickedDate::parse), hi.as_str().and_then(PickedDate::parse));
@@ -260,20 +262,12 @@ fn value_editor(ui: &mut egui::Ui, field: &str, op: &str, v: &mut Value, salt: &
         }
         // camera notation: 1/250, 0.5, 2"
         (Some(Kind::Number), _) if field == "shutterSpeed" => text_value(ui, v, 70.0, "1/250", salt),
-        (Some(Kind::Number), _) => number_value(ui, v, field),
+        (Some(Kind::Number), _) => number_value(ui, v, field, salt),
         (Some(Kind::Choice(c)), _) => {
             let cur = v.as_str().unwrap_or("").to_string();
-            let (combo, chosen) = dropdown_search::pick(
-                ui,
-                &format!("{salt}-choice"),
-                |combo| combo.width(120.0).selected_text(crate::i18n::choice_text(field, &cur)),
-                c,
-                |(id, _)| cur == *id,
-                |(id, _)| crate::i18n::choice_text(field, id).to_string(),
-            );
-            crate::widgets::name_combo(&combo, crate::i18n::tr(field_label(field).unwrap_or(field)));
-            if let Some((id, _)) = chosen.and_then(|i| c.get(i)) {
-                *v = json!(id);
+            let options: Vec<_> = c.iter().map(|(id, _)| (id.to_string(), crate::i18n::choice_text(field, id).to_string())).collect();
+            if let Some(picked) = controls::select(ui, &format!("ruleChoice:{salt}"), field_label(field).unwrap_or(field), &cur, &options, 120.0) {
+                *v = json!(picked);
             }
         }
         (Some(Kind::Bool), _) => {
@@ -281,17 +275,10 @@ fn value_editor(ui: &mut egui::Ui, field: &str, op: &str, v: &mut Value, salt: &
             // shown as written and kept until a choice replaces it, so the dialog reports it
             let cur = bool_value(v);
             let text = cur.map_or_else(|| v.to_string(), |b| crate::i18n::bool_text(b).to_string());
-            let (combo, chosen) = dropdown_search::pick(
-                ui,
-                &format!("{salt}-bool"),
-                |c| c.width(60.0).selected_text(text),
-                &[true, false],
-                |b| cur == Some(*b),
-                |b| crate::i18n::bool_text(*b).to_string(),
-            );
-            crate::widgets::name_combo(&combo, crate::i18n::tr(field_label(field).unwrap_or(field)));
-            if let Some(b) = chosen.and_then(|i| [true, false].get(i)) {
-                *v = json!(b);
+            let options: Vec<_> = [true, false].into_iter().map(|b| (b.to_string(), crate::i18n::bool_text(b).to_string())).collect();
+            let current = cur.map_or(text, |b| b.to_string());
+            if let Some(picked) = controls::select(ui, &format!("ruleBool:{salt}"), field_label(field).unwrap_or(field), &current, &options, 72.0) {
+                *v = json!(picked == "true");
             }
         }
         (Some(Kind::Date), _) => {
@@ -360,7 +347,9 @@ fn field_menu(ui: &mut egui::Ui, salt: &str, field: &mut String, op: &mut String
     });
     crate::widgets::name_combo(&r.response, crate::i18n::tr("Field"));
     r.response.clone().on_hover_text(crate::i18n::tr("Choose Field"));
-    register(ui, format!("ruleField:{salt}"), r.response.rect);
+    if !crate::widgets::measuring(ui) {
+        crate::widgets::register_response(format!("ruleField:{salt}"), r.response.rect, &r.response);
+    }
     let Some(Some(id)) = r.inner else { return };
     if field == id {
         return;
@@ -373,10 +362,8 @@ fn field_menu(ui: &mut egui::Ui, salt: &str, field: &mut String, op: &mut String
     *value = default_value(field, op);
 }
 
-/// How wide `ui.small_button(text)` is: its text and the button's padding.
-fn small_button_width(ui: &egui::Ui, text: &str) -> f32 {
-    let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button);
-    galley.size().x + 2.0 * ui.spacing().button_padding.x
+fn action_width(ui: &egui::Ui, label: &str) -> f32 {
+    controls::button_width(ui, label, label, 72.0)
 }
 
 /// A rule's problem, shown under it in the caution colour (`ruleProblem:<salt>` for tests and
@@ -388,9 +375,14 @@ fn problem_note(ui: &mut egui::Ui, problem: Option<&Problem>, salt: &str) {
     register(ui, format!("ruleProblem:{salt}"), r.rect);
 }
 
-/// Edit `rs` in place; `salt` keeps widget ids apart between groups, `path` is where `rs` sits
-/// (empty at the top) so each row finds its own problem in `env`.
-pub fn edit(ui: &mut egui::Ui, rs: &mut RuleSet, salt: &str, depth: usize, path: &[usize], env: &Env) {
+/// Edit the Smart Rules draft and carry focus to the moved row's next real pass.
+pub(crate) fn edit(ui: &mut egui::Ui, rs: &mut RuleSet, env: &Env, refocus: &mut reorder::Refocus) {
+    edit_group(ui, rs, "rules", &[], env, refocus);
+}
+
+/// `salt` keeps widget IDs apart between groups, and `path` locates each row's problem in `env`.
+fn edit_group(ui: &mut egui::Ui, rs: &mut RuleSet, salt: &str, path: &[usize], env: &Env, refocus: &mut reorder::Refocus) {
+    let depth = path.len();
     let t = Tokens::get(ui.ctx());
     if depth == 0 {
         reorder::begin(ui.ctx());
@@ -421,11 +413,12 @@ pub fn edit(ui: &mut egui::Ui, rs: &mut RuleSet, salt: &str, depth: usize, path:
                                 group: Some((mode, group.rules.len())),
                                 label: &|| reorder::group_heading(mode),
                             },
+                            refocus,
                         );
-                        if ui.small_button("−").on_hover_text(crate::i18n::tr("Remove this group")).clicked() {
+                        if controls::button(ui, &format!("button:ruleRemoveGroup-{rsalt}"), "−", "Remove this group", 24.0) {
                             remove = Some(i);
                         }
-                        ui.vertical(|ui| edit(ui, group, &rsalt, depth + 1, &here, env));
+                        ui.vertical(|ui| edit_group(ui, group, &rsalt, &here, env, refocus));
                     });
                     problem_note(ui, problem, &rsalt);
                 });
@@ -435,27 +428,16 @@ pub fn edit(ui: &mut egui::Ui, rs: &mut RuleSet, salt: &str, depth: usize, path:
                 let (row_left, row_top) = (ui.available_rect_before_wrap(), ui.cursor().top());
                 ui.horizontal(|ui| {
                     let label = || reorder::rule_text(field, op, value, &env.albums);
-                    reorder::grip(ui, &reorder::Row { salt: &rsalt, path: &here, count, group: None, label: &label });
+                    reorder::grip(ui, &reorder::Row { salt: &rsalt, path: &here, count, group: None, label: &label }, refocus);
                     field_menu(ui, &rsalt, field, op, value);
                     let kind = field_kind(field).unwrap_or(Kind::Text);
-                    let op_label = ops_for(kind).iter().find(|o| o.0 == op.as_str()).map_or(op.as_str(), |o| o.1).to_string();
-                    let ops = ops_for(kind);
-                    let (combo, chosen) = dropdown_search::pick(
-                        ui,
-                        &format!("{rsalt}-op"),
-                        |c| c.width(110.0).selected_text(crate::i18n::tr(&op_label)),
-                        ops,
-                        |(id, _)| op == id,
-                        |(_, l)| crate::i18n::tr(l).to_string(),
-                    );
-                    crate::widgets::name_combo(&combo, crate::i18n::tr("Operator"));
-                    combo.clone().on_hover_text(crate::i18n::tr("Choose Comparison"));
-                    if let Some((id, _)) = chosen.and_then(|i| ops.get(i))
-                        && op != id
+                    let options: Vec<_> = ops_for(kind).iter().map(|(id, label)| (id.to_string(), crate::i18n::tr(label).to_owned())).collect();
+                    if let Some(id) = controls::select(ui, &format!("ruleOp:{rsalt}"), "Operator", op, &options, 110.0)
+                        && *op != id
                     {
                         let was_special = matches!(op.as_str(), "between" | "inLast" | "notInLast" | "isEmpty" | "isNotEmpty");
-                        *op = id.to_string();
-                        if was_special || matches!(*id, "between" | "inLast" | "notInLast" | "isEmpty" | "isNotEmpty") {
+                        *op = id;
+                        if was_special || matches!(op.as_str(), "between" | "inLast" | "notInLast" | "isEmpty" | "isNotEmpty") {
                             *value = default_value(field, op);
                         }
                     }
@@ -463,16 +445,14 @@ pub fn edit(ui: &mut egui::Ui, rs: &mut RuleSet, salt: &str, depth: usize, path:
                     // − and + at the end of the row, after the value however long it is: a
                     // right-to-left layout put them over the value when the row had no room left
                     // (#2353), and the dialog widens to the row instead
-                    let buttons = small_button_width(ui, "−") + ui.spacing().item_spacing.x + small_button_width(ui, "+");
+                    let buttons = controls::button_width(ui, "−", "Remove this rule", 24.0)
+                        + controls::button_width(ui, "+", "Add a rule (⌥-click: a group)", 24.0)
+                        + ui.spacing().item_spacing.x;
                     ui.add_space((ui.available_width() - buttons).max(0.0));
-                    let del = ui.small_button("−").on_hover_text(crate::i18n::tr("Remove this rule"));
-                    register(ui, format!("button:ruleRemove-{rsalt}"), del.rect);
-                    if del.clicked() {
+                    if controls::button(ui, &format!("button:ruleRemove-{rsalt}"), "−", "Remove this rule", 24.0) {
                         remove = Some(i);
                     }
-                    let add = ui.small_button("+").on_hover_text(crate::i18n::tr("Add a rule (⌥-click: a group)"));
-                    register(ui, format!("button:ruleAdd-{rsalt}"), add.rect);
-                    if add.clicked() {
+                    if controls::button(ui, &format!("button:ruleAdd-{rsalt}"), "+", "Add a rule (⌥-click: a group)", 24.0) {
                         let group = ui.input(|i| i.modifiers.alt) && depth < 3;
                         insert = Some((
                             i + 1,
@@ -494,20 +474,23 @@ pub fn edit(ui: &mut egui::Ui, rs: &mut RuleSet, salt: &str, depth: usize, path:
     }
     if rs.rules.is_empty() || depth == 0 {
         ui.horizontal(|ui| {
-            let add = ui.small_button(crate::i18n::tr("+ Rule"));
-            register(ui, format!("button:ruleAddEnd-{salt}"), add.rect);
-            if add.clicked() {
+            let rule_width = action_width(ui, "+ Rule");
+            if controls::button(ui, &format!("button:ruleAddEnd-{salt}"), "+ Rule", "+ Rule", rule_width) {
                 rs.rules.push(new_rule());
             }
-            if depth < MAX_GROUP_DEPTH && ui.small_button(crate::i18n::tr("+ Group")).clicked() {
+            let group_width = action_width(ui, "+ Group");
+            if depth < MAX_GROUP_DEPTH && controls::button(ui, &format!("button:ruleAddGroup-{salt}"), "+ Group", "+ Group", group_width) {
                 rs.rules.push(Rule::Group { group: RuleSet { mode: Match::Any, rules: vec![new_rule()] } });
             }
         });
     }
     if depth == 0 {
-        reorder::finish(ui, rs, salt);
+        reorder::finish(ui, rs, salt, refocus);
     }
 }
+
+#[cfg(test)]
+mod rules_port155_tests;
 
 #[cfg(test)]
 mod tests {
@@ -540,9 +523,9 @@ mod tests {
                     Kind::Number if *field == "shutterSpeed" => v.as_str().and_then(lightcraft_catalog::parse_shutter_seconds).is_some(),
                     Kind::Number => v.is_number(),
                     Kind::Bool => v.is_boolean(),
-                    Kind::Album => v.is_null(),
                     Kind::Area => lightcraft_catalog::rules::GpsArea::parse(v).is_ok(),
                     Kind::Circle => lightcraft_catalog::rules::GpsCircle::parse(v).is_ok(),
+                    Kind::Album => v.is_null(),
                     Kind::Text | Kind::Keywords | Kind::Date => v.is_string(),
                 };
                 match *op {
@@ -576,5 +559,6 @@ mod tests {
             out.textures_delta.clear();
         }
         assert_eq!(v, stored);
+        assert_eq!(default_value("gpsArea", "inside"), lightcraft_catalog::rules::GpsArea::WORLD.to_value());
     }
 }

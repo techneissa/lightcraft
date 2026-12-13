@@ -161,6 +161,7 @@ fn cards(
             applied: false,
             dim: false,
             editing: edit.renaming.as_ref().is_some_and(|(id, _)| *id == p.id),
+            hosted: false,
         })
         .collect();
     Grid::new(("relightPresets", salt)).show(ui, &items, |ui, i, card| {

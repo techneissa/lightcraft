@@ -37,7 +37,7 @@ const HOOKS: [(&str, &str); 3] = [
     ("    // --- colour\n", "    let pre = d;\n"),
     (
         "    d = recolor_masks(d, i);\n",
-        "    if (ndc > 0u) {\n        d = dc_colour(pre, d, select(1.0, exp2(delta), delta != 0.0), x, y, i);\n    }\n",
+        "    if (ndc > 0u) {\n        d = dc_colour(pre, d, select(1.0, exp2(delta), delta != 0.0), base, x, y, i);\n    }\n",
     ),
 ];
 

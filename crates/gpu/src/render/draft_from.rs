@@ -70,7 +70,9 @@ pub(super) fn adopt(stages: Option<&GpuStages>, src: &Arc<Rgb32f>, plan: &mut Pl
     let from = stages?
         .lock()
         .iter()
-        .filter(|e| Arc::ptr_eq(&e.src, src) && e.full && e.shape == Some(shape) && e.size.0 >= w && e.size.1 >= h && e.size != (w, h))
+        .filter(|e| {
+            std::ptr::eq(e.src.as_ptr(), Arc::as_ptr(src)) && e.full && e.shape == Some(shape) && e.size.0 >= w && e.size.1 >= h && e.size != (w, h)
+        })
         .filter_map(|e| e.lin.as_ref().map(|(_, b)| Larger { lin: b.clone(), size: e.size }))
         .max_by_key(|f| f.size.0 * f.size.1)?;
     plan.use_keys(drafted);

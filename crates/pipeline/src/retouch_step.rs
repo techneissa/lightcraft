@@ -155,6 +155,7 @@ pub fn analysis(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<Ana
         spots_at: crate::spots_scale::At::default(),
         relight: None,
         depth: None,
+        frame_context: None,
         ..*p
     };
     let img = if sub.spots_after_wb || sub.settings.spots.is_empty() {

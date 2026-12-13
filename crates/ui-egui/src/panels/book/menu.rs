@@ -116,8 +116,11 @@ pub fn show_prompt(app: &mut LightcraftApp, ctx: &Context) {
             ui.set_min_width(320.0);
             ui.label(body);
             if matches!(prompt, Prompt::NewBook { .. }) {
-                let r =
-                    crate::text_field::TextField::singleline("field:bookNewName", &mut name).hint(crate::i18n::tr("Book name")).width(300.0).show(ui);
+                let r = crate::text_field::TextField::singleline("field:bookNewName", &mut name)
+                    .compact()
+                    .hint(crate::i18n::tr("Book name"))
+                    .width(300.0)
+                    .show(ui);
                 if !ctx.memory(|m| m.has_focus(crate::text_field::id("field:bookNewName"))) && !r.editing {
                     ctx.memory_mut(|m| m.request_focus(crate::text_field::id("field:bookNewName")));
                 }
@@ -141,7 +144,7 @@ pub fn show_prompt(app: &mut LightcraftApp, ctx: &Context) {
                     answer = Some("skip");
                 }
                 if Button::new(crate::i18n::tr("Cancel")).widget("button:bookPromptCancel").min_width(72.0).show(ui).clicked()
-                    || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    || crate::widgets::escape_pressed(ui.ctx())
                 {
                     answer = Some("cancel");
                 }
