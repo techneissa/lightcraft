@@ -65,6 +65,13 @@ pub(crate) fn run_item(app: &mut LightcraftApp, id: &str, params: &mut Value) ->
     if n == 0 {
         return None;
     }
+    // the menus offer this as soon as one selected photo is in Recently Deleted: the others never go with it (#551)
+    let deleted = ids.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| p.deleted)).count();
+    if deleted > 0 && deleted < n {
+        let why = crate::i18n::tr("Some selected photos are not in Recently Deleted: nothing was removed. Select only deleted photos.");
+        say(app, why);
+        return Some(Err(why.to_string()));
+    }
     let local = ids.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| p.local)).count();
     let Some(files) = app.ui.settings.delete_files.param() else {
         let ids = asked_about(app, id, params);

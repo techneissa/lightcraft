@@ -160,3 +160,19 @@ fn delete_permanently_removes_only_what_it_asked_about() {
     assert!(fake.0.lock().unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Issue #551: with a deleted photo and one of the library selected, the menus' Delete Permanently removes neither.
+#[test]
+fn delete_permanently_refuses_a_selection_with_a_photo_that_is_not_deleted() {
+    let (mut h, fake, dir) = app("mixed");
+    let ids: Vec<u64> = h.app.session.selected().iter().map(|id| id.0).collect();
+    h.app.run("photo.restore", json!({"ids": [ids[0]]})).unwrap();
+    h.app.run("library.select", json!({"ids": ids})).unwrap();
+    assert_eq!(h.app.session.selected().len(), 2);
+    let r = crate::menubar::run_item(&mut h.app, "photo.deletePermanently", json!({}));
+    assert!(r.is_err(), "{r:?}");
+    assert!(h.app.ui.dialog.is_none());
+    assert_eq!(h.app.session.catalog.len(), 2, "both photos stay");
+    assert!(fake.0.lock().unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
