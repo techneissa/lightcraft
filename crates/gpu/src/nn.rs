@@ -1026,7 +1026,10 @@ mod tests {
     use lightcraft_denoise::{onnx, reference, synthetic};
 
     fn net(tile: u64, ch: u64, depth: usize, seed: u64) -> Net {
-        let path = std::env::temp_dir().join(format!("lc-nn-{}-{tile}-{ch}-{depth}-{seed}.onnx", std::process::id()));
+        // (a file of its own for every call: tests that run side by side ask for the same network)
+        static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("lc-nn-{}-{call}.onnx", std::process::id()));
         std::fs::write(&path, synthetic::unet_onnx(tile, ch, depth, seed)).unwrap();
         let n = onnx::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
