@@ -779,12 +779,14 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
             }
             // A colour probe uses the same resolved ops, truncated at its target.
             // Only the B&W mix follows the mask's saturation and hue.
-            if let Stop::Color(input) = stop {
+            // (a Recolor or Keep Color probe comes after them: it stops further down)
+            use crate::colorops::ColorInput;
+            if let Stop::Color(input @ (ColorInput::Mixer | ColorInput::Point | ColorInput::Bw)) = stop {
                 let value = match input {
-                    crate::colorops::ColorInput::Mixer => pre,
-                    crate::colorops::ColorInput::Point => fp.ops.apply(pre, 0.0, 0.0),
+                    ColorInput::Mixer => pre,
+                    ColorInput::Point => fp.ops.apply(pre, 0.0, 0.0),
                     // The B&W probe needs the band angle even at zero chroma.
-                    crate::colorops::ColorInput::Bw => fp.ops.bw_input(pre, local.values[11], local.values[12]),
+                    _ => fp.ops.bw_input(pre, local.values[11], local.values[12]),
                 };
                 *px = store(vx_u + x, vy_u + y, value);
                 continue;
@@ -796,14 +798,25 @@ pub(crate) fn finish_with<T: Copy + Default + Send>(
                     d = lightcraft_color::perceptual::oklab_to_2020([lab[0], lab[1] + dir[0] * 0.08 * amt, lab[2] + dir[1] * 0.08 * amt]);
                 }
                 let d = recolor_pixel(p, &terms, &active, x, y, d, over);
+                if stop == Stop::Color(ColorInput::MaskRecolor) {
+                    return d;
+                }
                 grade_pixel(p, &terms, &active, x, y, d, over)
             };
             let mut d = colour(pre, &local, None);
             if !hits.is_empty() {
                 d = crate::decontam::pixel::colour(&cx, &hits, &layers, (pre, d, g), &|c| to_curved(to_tone(c, base)), &colour);
             }
+            if stop == Stop::Color(ColorInput::MaskRecolor) {
+                *px = store(vx_u + x, vy_u + y, d);
+                continue;
+            }
             // --- Recolor (fork, issue #460), after the masks' Recolor and a decontaminated edge's two colours
             d = fp.swaps.apply_at(d, fp.swaps.position(x, y));
+            if stop == Stop::Color(ColorInput::KeepColor) {
+                *px = store(vx_u + x, vy_u + y, d);
+                continue;
+            }
             // --- Keep Color (fork, issue #492): keep picked colours, turn the rest black and white
             d = fp.keep_color.apply_at(d, fp.keep_color.position(x, y));
 
@@ -1316,7 +1329,7 @@ fn out_of_gamut(r: [f32; 3], t: f32) -> bool {
 }
 
 #[inline]
-fn mul3(m: &[[f32; 3]; 3], d: [f32; 3]) -> [f32; 3] {
+pub(crate) fn mul3(m: &[[f32; 3]; 3], d: [f32; 3]) -> [f32; 3] {
     [
         m[0][0] * d[0] + m[0][1] * d[1] + m[0][2] * d[2],
         m[1][0] * d[0] + m[1][1] * d[1] + m[1][2] * d[2],

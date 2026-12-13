@@ -56,7 +56,7 @@ fn the_eyedropper_takes_a_colour_from_another_photo() {
     s.execute("library.select", &json!({"ids": [ids[0]], "active": ids[0]})).unwrap();
     let m = new_mask(&mut s);
     let other = PhotoId(ids[1]);
-    let want = super::color_at(&mut s, other, 0.3, 0.6, "test").unwrap();
+    let want = super::color_at(&mut s, other, &json!({"x": 0.3, "y": 0.6}), "test", super::ColorInput::MaskRecolor, |_| {}).unwrap();
     let v = s.execute("mask.recolorPick", &json!({"x": 0.3, "y": 0.6, "photo": ids[1]})).unwrap();
     assert_eq!(v["color"], lightcraft_pipeline::recolor::to_hex(want));
     let a = adjust(&s, m);

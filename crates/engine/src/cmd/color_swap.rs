@@ -7,11 +7,12 @@
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::DevelopSettings;
 use lightcraft_develop::color_swap::{ColorSwap, MAX_NAME, MAX_SWAPS, SwapArea};
+use lightcraft_pipeline::colorops::ColorInput;
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::{Value, json};
 
-use super::mask_recolor::color_at_with;
-use super::{CommandSpec, bad, cmd, f64_req, has_active, index_req};
+use super::mask_recolor::color_at;
+use super::{CommandSpec, bad, cmd, has_active, index_req};
 use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -49,7 +50,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Pick Photo Recolor Color",
             [],
             None,
-            "{x, y, index?, target?: \"from\"|\"to\", photo?: photo id} — takes the colour at (x, y) (each 0..1 across the uncropped photo; outside is an error) of `photo` as developed (default: the active photo; a From colour is read without the photo's swaps, so it is the colour the swap will see). With `index` it sets that swap's `target` (default `from`); without, it adds a swap from this colour (at most 8); answers `{index, color}`",
+            "{x, y, index?, target?: \"from\"|\"to\", photo?: photo id, edge?} — takes the colour at (x, y) (each 0..1 across the uncropped photo; outside is an error) of `photo` (default: the active photo) where Recolor works, before Keep Color, vignette and grain (a From colour is read after the swaps before this one, so it is the colour the swap will see; another photo's without its swaps). `edge` reads one pixel of a render with that long edge instead of a small area. With `index` it sets that swap's `target` (default `from`); without, it adds a swap from this colour (at most 8); answers `{index, color}`",
             has_active,
             pick
         ),
@@ -252,7 +253,6 @@ fn move_to(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "colorSwap.pick";
-    let (x, y) = (f64_req(p, "x", c)?, f64_req(p, "y", c)?);
     let active = s.active().ok_or_else(|| bad(c, "no active photo"))?;
     let photo = match p.get("photo").filter(|v| !v.is_null()) {
         None => active,
@@ -272,8 +272,13 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
         None if target == "to" => return Err(bad(c, "name the swap (`index`) to give a To colour")),
         None => None,
     };
-    // a From colour is the one the swap will see: the photo as developed without its swaps
-    let rgb = if target == "from" { color_at_with(s, photo, x, y, c, |d| d.color_swaps.clear())? } else { color_at_with(s, photo, x, y, c, |_| {})? };
+    // a From colour is the one the swap will see: what the swaps before it made (on another photo, without its swaps)
+    let before = match (target, index) {
+        ("from", _) if photo != active => 0,
+        ("from", Some(i)) => i,
+        _ => MAX_SWAPS,
+    };
+    let rgb = color_at(s, photo, p, c, ColorInput::KeepColor, |d| d.color_swaps.truncate(before))?;
     let (_, mut d) = photo_settings(s, c)?;
     let i = match index {
         Some(i) => i,

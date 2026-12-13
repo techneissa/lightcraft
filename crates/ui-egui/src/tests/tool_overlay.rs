@@ -343,3 +343,53 @@ fn gradient_guides_hide_off_photo_and_show_on_hover_or_focus() {
     h.step();
     assert!(has_radial_guide(&h), "Keep Color radial guide shows with keyboard focus");
 }
+
+/// Issue #552: side by side, a tool on the photo works on the After pane only. Zoomed in, the After photo reaches past
+/// its pane, under the Before one: a drag there moves no Keep Color or Recolor area and paints no spot, nor when it
+/// ends on the After pane.
+#[test]
+fn a_drag_on_the_before_pane_reaches_no_tool_on_the_photo() {
+    for tool in ["keepColor", "colorSwap", "remove"] {
+        let mut h = detail(if tool == "remove" { "panel.remove" } else { "panel.edit" });
+        match tool {
+            "keepColor" => drop(exec(&mut h, "keepColor.set", json!({"area": {"rx": 0.45, "ry": 0.45}}))),
+            "colorSwap" => {
+                exec(&mut h, "colorSwap.add", json!({}));
+                exec(&mut h, "colorSwap.set", json!({"index": 0, "area": {"rx": 0.45, "ry": 0.45}}));
+            }
+            _ => h.app.ui.tool = "heal".into(),
+        }
+        if tool != "remove" {
+            exec(&mut h, &format!("section.{tool}"), json!({"solo": true}));
+        }
+        h.app.ui.before_after = crate::state::BeforeAfter::SideBySide;
+        exec(&mut h, "view.navigate", json!({"zoom": {"percent": 100}, "pan": [0.5, 0.5]}));
+        h.settle(Duration::from_secs(120));
+        let (img, after) = (h.app.image_rect.expect("the After photo"), h.app.after_pane.expect("the After pane"));
+        let from = egui::pos2(after.left() - 60.0, after.center().y);
+        assert!(img.contains(from) && !after.contains(from), "{tool}: {from:?} is on the After photo, under the Before pane");
+        let edit = |h: &Headless| {
+            let d = h.app.session.develop_of(h.app.session.active().expect("a photo")).unwrap_or_default();
+            json!([d.keep_color, d.color_swaps, d.spots])
+        };
+        let drag = |h: &mut Headless, a: egui::Pos2| {
+            let button =
+                |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            h.events.extend([egui::Event::PointerMoved(a), button(a, true)]);
+            h.step();
+            for dx in [40.0, 90.0] {
+                h.events.push(egui::Event::PointerMoved(a + egui::vec2(dx, 0.0)));
+                h.step();
+            }
+            h.events.push(button(a + egui::vec2(90.0, 0.0), false));
+            h.step();
+            // (a spot is filled in the background)
+            h.settle(Duration::from_secs(120));
+        };
+        let start = edit(&h);
+        drag(&mut h, from);
+        assert_eq!(edit(&h), start, "{tool}: the Before pane");
+        drag(&mut h, after.center());
+        assert_ne!(edit(&h), start, "{tool}: the After pane");
+    }
+}
