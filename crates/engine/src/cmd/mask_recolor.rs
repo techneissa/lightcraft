@@ -3,17 +3,16 @@
 //! active one or another in the library.
 
 use lightcraft_catalog::PhotoId;
+use lightcraft_develop::DevelopSettings;
+use lightcraft_geom::Point;
+use lightcraft_pipeline::colorops::ColorInput;
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
-use lightcraft_pipeline::{RenderRequest, render};
 use serde_json::{Value, json};
 
 use super::masks::{find, mask_id, masks_edit};
 use super::{CommandSpec, bad, cmd, f64_req, has_active};
 use crate::media::SourceLevel;
 use crate::{Result, Session};
-
-/// Long edge of the render [`pick`] samples.
-const PICK_EDGE: usize = 512;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -31,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Pick Recolor Color",
             [],
             None,
-            "{id?, x, y, photo?: photo id, target?: \"to\"|\"from\"} — sets the mask's Recolor color (`to`, the default) or its Colour to Replace (`from`) to the color at (x, y) (each 0..1 across the uncropped photo; outside is an error) of `photo` as developed (default: the active photo); answers `{color, amount, range, from}`",
+            "{id?, x, y, photo?: photo id, target?: \"to\"|\"from\", edge?} — sets the mask's Recolor color (`to`, the default) or its Colour to Replace (`from`) to the color at (x, y) (each 0..1 across the uncropped photo; outside is an error) of `photo` (default: the active photo) where a mask's Recolor works, before local grading, vignette and grain (`from` is read before this mask recolors). `edge` reads one pixel of a render with that long edge instead of a small area; answers `{color, amount, range, from}`",
             has_active,
             |s, p| pick(s, p)
         ),
@@ -119,69 +118,60 @@ fn recolor(s: &mut Session, p: &Value) -> Result<Value> {
     set(s, c, mid, ch)
 }
 
-/// The colour (sRGB 0..1) at normalized point `(x, y)` of photo `id` as developed: a 5 × 5 pixel average of a small
-/// uncropped render.
-pub(crate) fn color_at(s: &mut Session, id: PhotoId, x: f64, y: f64, c: &str) -> Result<[f64; 3]> {
-    color_at_with(s, id, x, y, c, |_| {})
-}
-
-/// [`color_at`] with the photo's settings changed by `neutral` first (Recolor picks a From colour from the photo
-/// without its swaps).
-pub(crate) fn color_at_with(
+/// The colour (sRGB 0..1) photo `id`, its settings changed by `edit`, brings to the tool named by `input` at the point
+/// `x`, `y` of `p`: what that tool compares a pixel with, before the curve, vignette and grain that follow it. `edge`
+/// in `p` (the long edge of the render on screen) asks for the one pixel there, else it is a small area's mean.
+pub(crate) fn color_at(
     s: &mut Session,
     id: PhotoId,
-    x: f64,
-    y: f64,
+    p: &Value,
     c: &str,
-    neutral: impl FnOnce(&mut lightcraft_develop::DevelopSettings),
+    input: ColorInput,
+    edit: impl FnOnce(&mut DevelopSettings),
 ) -> Result<[f64; 3]> {
+    let (x, y) = (f64_req(p, "x", c)?, f64_req(p, "y", c)?);
     if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
         return Err(bad(c, "`x` and `y` must be numbers 0..1 (a point on the photo)"));
     }
-    let src = s.source_now(id, SourceLevel::Thumb).map_err(|e| bad(c, e))?;
+    let edge = match p.get("edge").filter(|v| !v.is_null()) {
+        None => None,
+        Some(v) => Some(v.as_u64().filter(|e| (1..=65_535).contains(e)).ok_or_else(|| bad(c, "`edge` must be a whole number 1..65535"))? as usize),
+    };
+    // (the source the view was drawn from when it is still in memory: a click never waits for a raw to decode)
+    let level = [SourceLevel::Full, SourceLevel::Preview]
+        .into_iter()
+        .find(|l| edge.is_some_and(|e| l.max_edge() <= SourceLevel::for_size(e).max_edge()) && s.media.has_source(id, *l))
+        .unwrap_or(SourceLevel::Thumb);
+    let src = s.source_now(id, level).map_err(|e| bad(c, e))?;
     let info = s.source_info(id);
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
-    neutral(&mut d);
-    let req = RenderRequest { apply_crop: false, ..RenderRequest::fit(PICK_EDGE, PICK_EDGE) };
-    let img = render(&src, &info, &d, &req).image;
-    if img.width == 0 || img.height == 0 {
-        return Err(bad(c, "the photo has no pixels to pick from"));
-    }
-    let (w, h) = (img.width as isize, img.height as isize);
-    let (cx, cy) = ((x * img.width as f64) as isize, (y * img.height as f64) as isize);
-    let mut acc = [0.0f64; 3];
-    let mut n = 0.0;
-    for dy in -2..=2isize {
-        for dx in -2..=2isize {
-            let (px, py) = ((cx + dx).clamp(0, w - 1) as usize, (cy + dy).clamp(0, h - 1) as usize);
-            if let Some(p) = img.data.get(py * img.width + px) {
-                for (a, v) in acc.iter_mut().zip(p) {
-                    *a += f64::from(*v) / 255.0;
-                }
-                n += 1.0;
-            }
-        }
-    }
-    if n == 0.0 {
-        return Err(bad(c, "no pixel at that point"));
-    }
-    Ok(acc.map(|a| a / n))
+    edit(&mut d);
+    lightcraft_pipeline::colorops::sample_srgb(&src, &info, &d, Point::new(x, y), input, edge).map_err(|e| bad(c, e))
 }
 
 fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "mask.recolorPick";
     let mid = mask_id(p, s.active_mask, c)?;
-    let (x, y) = (f64_req(p, "x", c)?, f64_req(p, "y", c)?);
     let photo = match p.get("photo").filter(|v| !v.is_null()) {
         None => s.active().ok_or_else(|| bad(c, "no active photo"))?,
         Some(v) => PhotoId(v.as_u64().ok_or_else(|| bad(c, "`photo` must be a photo id (a whole number)"))?),
     };
-    let rgb = color_at(s, photo, x, y, c)?;
-    match p.get("target").and_then(Value::as_str).unwrap_or("to") {
-        "to" => set(s, c, mid, Change { to: Some(rgb), ..Change::default() }),
-        "from" => set(s, c, mid, Change { from: Some(Some(rgb)), ..Change::default() }),
-        other => Err(bad(c, format!("unknown target {other:?} (to|from)"))),
-    }
+    let from = match p.get("target").and_then(Value::as_str).unwrap_or("to") {
+        "to" => false,
+        "from" => true,
+        other => return Err(bad(c, format!("unknown target {other:?} (to|from)"))),
+    };
+    let here = s.active() == Some(photo);
+    // the Colour to Replace is what this mask's Recolor meets: the masks before it have recoloured, it has not (on
+    // another photo, none has)
+    let rgb = color_at(s, photo, p, c, ColorInput::MaskRecolor, |d| {
+        let first = if here { d.masks.iter().position(|m| m.id == mid).unwrap_or(0) } else { 0 };
+        for m in d.masks.iter_mut().skip(first).filter(|_| from) {
+            m.adjust.recolor = 0.0;
+        }
+    })?;
+    let ch = if from { Change { from: Some(Some(rgb)), ..Change::default() } } else { Change { to: Some(rgb), ..Change::default() } };
+    set(s, c, mid, ch)
 }
 
 #[cfg(test)]

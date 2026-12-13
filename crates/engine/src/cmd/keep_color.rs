@@ -5,11 +5,12 @@
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::keep_color::{KeepColor, MAX_COLORS};
 use lightcraft_develop::{DevelopSettings, SwapArea};
+use lightcraft_pipeline::colorops::ColorInput;
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::{Value, json};
 
-use super::mask_recolor::color_at_with;
-use super::{CommandSpec, bad, bool_or, cmd, f64_req, has_active, index_req};
+use super::mask_recolor::color_at;
+use super::{CommandSpec, bad, bool_or, cmd, has_active, index_req};
 use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -19,7 +20,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Pick Keep Color",
             [],
             None,
-            "{x, y, add?: bool, index?: 0..4, photo?: photo id} — picks the colour at (x, y) (0..1 across the photo, read without Keep Color applied). With `index` replaces that colour; with `add: true` appends (up to 5); otherwise replaces the list with that one colour. Answers `{color, colors}`",
+            "{x, y, add?: bool, index?: 0..4, photo?: photo id, edge?} — picks the colour at (x, y) (0..1 across the photo, read where Keep Color works: before it, the vignette and the grain; `edge` reads one pixel of a render with that long edge instead of a small area). With `index` replaces that colour; with `add: true` appends (up to 5); otherwise replaces the list with that one colour. Answers `{color, colors}`",
             has_active,
             pick
         ),
@@ -220,7 +221,6 @@ fn apply_changes(kc: &mut KeepColor, p: &Value, c: &str) -> Result<()> {
 
 fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "keepColor.pick";
-    let (x, y) = (f64_req(p, "x", c)?, f64_req(p, "y", c)?);
     let active = s.active().ok_or_else(|| bad(c, "no active photo"))?;
     let photo = match p.get("photo").filter(|v| !v.is_null()) {
         None => active,
@@ -240,8 +240,8 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     if index.is_none() && add && d0.keep_color.colors.len() >= MAX_COLORS {
         return Err(bad(c, format!("at most {MAX_COLORS} kept colors")));
     }
-    // Read the colour as developed without Keep Color applied, so the pick sees the true colour.
-    let rgb = color_at_with(s, photo, x, y, c, |d| d.keep_color.colors.clear())?;
+    // the colour Keep Color compares with: before it, the vignette and the grain
+    let rgb = color_at(s, photo, p, c, ColorInput::KeepColor, |_| {})?;
     let (_, mut d) = photo_settings(s, c)?;
     if let Some(i) = index {
         if let Some(slot) = d.keep_color.colors.get_mut(i) {

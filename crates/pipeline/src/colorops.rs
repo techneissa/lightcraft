@@ -16,7 +16,50 @@ pub enum ColorInput {
     /// A new Point Color entry follows any existing entries.
     Point,
     Bw,
+    /// Fork (issue #555): a mask's Recolor that follows the ones the settings have on.
+    MaskRecolor,
+    /// Fork (issue #555): Keep Color, and a Recolor entry that follows the ones the settings have.
+    KeepColor,
 }
+
+/// Fork (issue #555): the sRGB-encoded colour (0..1) a colour matcher meets at `pos` (normalized photo coordinates) on
+/// its way into `input`. With `edge`, the one pixel there of a render that long, as the eyedropper's magnifier
+/// outlines it; without, the mean of [`sample`]'s small footprint.
+pub fn sample_srgb(
+    src: &lightcraft_raster::Rgb32f,
+    info: &crate::SourceInfo,
+    settings: &DevelopSettings,
+    pos: lightcraft_geom::Point,
+    input: ColorInput,
+    edge: Option<usize>,
+) -> Result<[f64; 3], String> {
+    use lightcraft_color::{perceptual, transfer};
+    // the frame the view shows, unless the point is cropped away
+    let mut req = crate::RenderRequest::fit(edge.unwrap_or(PROBE_EDGE), edge.unwrap_or(PROBE_EDGE));
+    let on_frame = |req: &crate::RenderRequest| {
+        let frame = crate::frame_for(src, info, &settings.effective(), req.apply_crop);
+        let (w, h) = req.size(&frame);
+        (frame.norm_to_out(w, h).apply(pos), w, h)
+    };
+    let (mut q, mut w, mut h) = on_frame(&req);
+    if q.x < 0.0 || q.y < 0.0 || q.x > w as f64 || q.y > h as f64 {
+        req.apply_crop = false;
+        (q, w, h) = on_frame(&req);
+    }
+    if edge.is_some() {
+        // (the stages that read around the pixel grow the window themselves)
+        let at = |v: f64, n: usize| v.floor().clamp(0.0, n.saturating_sub(1) as f64) as usize;
+        req.window = Some(crate::PixelWindow { x: at(q.x, w), y: at(q.y, h), w: 1, h: 1 });
+    }
+    let [l, c, hue] = sample_with(src, info, settings, pos, input, &req, if edge.is_some() { 0 } else { 1 })?;
+    let lin = perceptual::oklab_to_2020([l, c * hue.cos(), c * hue.sin()]);
+    let space = crate::OutputSpace::Srgb;
+    let (rgb, _) = crate::finish::gamut_map_to(crate::finish::mul3(&space.from_working(), lin), space.luma(), 1.0);
+    Ok(rgb.map(|v| f64::from(transfer::linear_to_srgb(v.clamp(0.0, 1.0)))))
+}
+
+/// Long edge of the proxy a small footprint is sampled on.
+const PROBE_EDGE: usize = 384;
 
 /// OkLCh from mean OkLab over a 3×3 footprint of the SDR proxy, at normalized photo coordinates.
 /// Sample in working space before output gamut mapping, encoding and dithering.
@@ -27,14 +70,26 @@ pub fn sample(
     pos: lightcraft_geom::Point,
     input: ColorInput,
 ) -> Result<[f32; 3], String> {
+    sample_with(src, info, settings, pos, input, &crate::RenderRequest::fit(PROBE_EDGE, PROBE_EDGE), 1)
+}
+
+/// [`sample`] on the proxy `req` asks for, over the pixels within `reach` of the one at `pos`.
+fn sample_with(
+    src: &lightcraft_raster::Rgb32f,
+    info: &crate::SourceInfo,
+    settings: &DevelopSettings,
+    pos: lightcraft_geom::Point,
+    input: ColorInput,
+    req: &crate::RenderRequest,
+    reach: i32,
+) -> Result<[f32; 3], String> {
     use crate::finish::{FinishParams, FinishParamsInput, Stop, finish_with};
     use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020};
-    let req = crate::RenderRequest::fit(384, 384);
     let effective = settings.effective();
-    let rendition = crate::settings_for(&effective, &req);
-    crate::check_brush_budget(src, info, &rendition, &req)?;
-    let plan = crate::plan(src, info, &rendition, &req);
-    let p = crate::prepare_cpu(&crate::Src::Borrowed(src), info, &plan, &req, None, false, &mut None).prep;
+    let rendition = crate::settings_for(&effective, req);
+    crate::check_brush_budget(src, info, &rendition, req)?;
+    let plan = crate::plan(src, info, &rendition, req);
+    let p = crate::prepare_cpu(&crate::Src::Borrowed(src), info, &plan, req, None, false, &mut None).prep;
     let (w, h) = (plan.w, plan.h);
     let mut fp = FinishParams::new(FinishParamsInput {
         settings: &plan.settings,
@@ -48,8 +103,10 @@ pub fn sample(
     });
     // Truncate after profile expansion, which can itself add curves, mixer edits and grading.
     let ops = &mut fp.ops.0;
-    ops.bw = None;
-    ops.grading = None;
+    if !matches!(input, ColorInput::MaskRecolor | ColorInput::KeepColor) {
+        ops.bw = None;
+        ops.grading = None;
+    }
     if input == ColorInput::Point {
         ops.vibrance = 0.;
         ops.saturation = 0.;
@@ -58,10 +115,11 @@ pub fn sample(
     let q = plan.frame.norm_to_out(w, h).apply(pos);
     let mut lab = [0.; 3];
     let mut direction = [0.; 2];
-    for dy in -1..=1 {
-        for dx in -1..=1 {
-            let x = (q.x.floor() + dx as f64).clamp(0., (w - 1) as f64) as usize;
-            let y = (q.y.floor() + dy as f64).clamp(0., (h - 1) as f64) as usize;
+    let n = (2 * reach + 1).pow(2) as f32;
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let x = (q.x.floor() + f64::from(dx)).clamp(0., (w - 1) as f64) as usize;
+            let y = (q.y.floor() + f64::from(dy)).clamp(0., (h - 1) as f64) as usize;
             let value = pixels[y * w + x];
             let v = if input == ColorInput::Bw {
                 // The B&W stop carries OkLCh, including hue at zero chroma.
@@ -74,7 +132,7 @@ pub fn sample(
                 oklab_from_2020(value)
             };
             for i in 0..3 {
-                lab[i] += v[i] / 9.;
+                lab[i] += v[i] / n;
             }
         }
     }

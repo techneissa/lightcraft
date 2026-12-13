@@ -15,6 +15,7 @@ use crate::theme::Tokens;
 use crate::widgets::{register, register_geometry};
 use lightcraft_engine::media::QuickSource;
 
+mod after_pane;
 mod brush;
 mod brush_outline;
 mod brush_panel;
@@ -252,8 +253,9 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let mut img_rect = animated_rect(ui.ctx(), &mut app.ui.zoom_anim, target_rect);
     let in_pane = |pane: Rect, image: Rect| image.translate(pane.center() - main_area.center());
     // fork (issue #299): a scroll over a Relight handle moves that light in depth; the view doesn't take it
-    relight::claim_scroll(app, ui, &resp, &CanvasMap::new(&frame, img_rect), d);
-    brush_wheel(app, ui, &resp, right);
+    let on_photo = after_pane::response(&resp, if split { main_area } else { canvas });
+    relight::claim_scroll(app, ui, &on_photo, &CanvasMap::new(&frame, img_rect), d);
+    brush_wheel(app, ui, &on_photo, right);
     let navigating = areas.iter().any(|&view_area| {
         let view_img = in_pane(view_area, img_rect);
         navigate_gesture(app, ui, &resp, view_area, view_img, native) || middle_pan(app, ui, &resp, view_area, view_img)
@@ -1121,37 +1123,60 @@ fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
     relight::release_if_hidden(app, ui, d);
     if let Some(target) = super::mask_recolor::pick_target(&app.ui.tool) {
         // Recolor's eyedroppers (Masking): a click sets the selected mask's colour, or its Colour to Replace, from
-        // that point (kept on the photo)
+        // that point (kept on the photo), read where the mask's Recolor works (#555)
         if resp.clicked()
             && let Some(q) = resp.interact_pointer_pos()
         {
-            let n = map.norm(q);
-            let (x, y) = (n.x.clamp(0.0, 1.0), n.y.clamp(0.0, 1.0));
-            // the pixel the magnifier outlined, exactly; without one (no pixels on screen yet) the engine reads the point
-            let run = match app.eyedropper.as_ref().and_then(|m| m.patch.hex()) {
-                Some(hex) => {
-                    let key = if target == "from" { "from" } else { "color" };
-                    app.run("mask.recolor", json!({ key: hex }))
-                }
-                None => app.run("mask.recolorPick", json!({"x": x, "y": y, "target": target})),
-            };
-            if let Err(e) = run {
+            let n = pointer_view(resp, tv, v).0.norm(q);
+            let mut p = json!({"x": n.x.clamp(0.0, 1.0), "y": n.y.clamp(0.0, 1.0), "target": target});
+            eyedropper::read_at(app, &mut p);
+            if let Err(e) = app.run("mask.recolorPick", p) {
                 app.toast(ui.ctx(), e);
             }
             app.ui.tool.clear();
         }
         return;
     }
-    // fork feature (fork/refine-brush.md): the Portrait tab's Refine strokes, and its brush when one is in hand
-    if tv.right == RightPanel::Portrait {
-        super::portrait::refine_overlay(app, ui, map, d, tv.id);
-        if super::portrait::refine_canvas(app, ui, resp, map) {
-            return;
-        }
-    }
     match tv.right {
         RightPanel::Crop => crop_overlay(app, ui, resp, map, tv.frame, d, tv.id),
         RightPanel::Masking => mask_overlay(app, ui, resp, map, d, if tv.split { v.main_area } else { v.canvas }),
+        _ => {
+            // (#552: every other tool is drawn, and takes the pointer, on the pane of the edited photo only)
+            let pane = if tv.split { v.main_area } else { v.canvas };
+            let clip = ui.clip_rect();
+            ui.set_clip_rect(clip.intersect(pane));
+            let taken = photo_tool(app, ui, &after_pane::response(resp, pane), tv);
+            ui.set_clip_rect(clip);
+            if !taken {
+                let (map, img, canvas) = pointer_view(resp, tv, v);
+                general_interaction(app, ui, resp, &map, &PhotoPlacement { img, canvas, native: tv.native, aspect: tv.aspect });
+            }
+        }
+    }
+}
+
+/// The view the pointer is in, as (its map, the photo's rectangle, its pane). Side by side / stacked, Before shows the
+/// same frame, so a click in its view (white balance, colour samples, targeted adjustment) means the same point of the
+/// photo. Zoomed in, a view's image reaches past its pane: what counts is the pane clicked. A click-zoom there centres
+/// both views on the point clicked (#1742).
+fn pointer_view(resp: &egui::Response, tv: &ToolView, v: &Views) -> (CanvasMap, Rect, Rect) {
+    let (img, pane) = match (tv.split, v.areas.first(), resp.interact_pointer_pos().or(resp.hover_pos())) {
+        (true, Some(before), Some(q)) if before.contains(q) => (v.before_img, *before),
+        _ => (v.img_rect, v.main_area),
+    };
+    (CanvasMap::new(tv.frame, img), img, pane)
+}
+
+/// The panel's tool drawn on the edited photo, with `resp` and `ui` kept to its pane. True when the tool has the photo:
+/// the general interactions then wait.
+fn photo_tool(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, tv: &ToolView) -> bool {
+    let (map, d) = (tv.map, tv.d);
+    match tv.right {
+        // fork feature (fork/refine-brush.md): the Portrait tab's Refine strokes, and its brush when one is in hand
+        RightPanel::Portrait => {
+            super::portrait::refine_overlay(app, ui, map, d, tv.id);
+            return super::portrait::refine_canvas(app, ui, resp, map);
+        }
         // fork feature (fork/glare-highlights.md): the Reflections section's boxes and glare brush come first
         RightPanel::Remove => {
             if !crate::reflections_glare::overlay(app, ui, resp, map, d) {
@@ -1167,19 +1192,9 @@ fn tool_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Res
         RightPanel::Edit if color_swap_area::overlay(app, ui, resp, map, d) => {}
         // fork (issue #492): Keep Color's oval area, dragged on the photo while its section is open
         RightPanel::Edit if keep_color_area::overlay(app, ui, resp, map, d) => {}
-        _ => {
-            // side by side / stacked: Before shows the same frame, so a click in its view (white
-            // balance, colour samples, targeted adjustment) means the same point of the photo.
-            // Zoomed in, a view's image reaches past its pane: what counts is the pane clicked.
-            // A click-zoom there centres both views on the point clicked (#1742).
-            let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
-            let (map, img, pane) = match (tv.split, v.areas.first(), pointer) {
-                (true, Some(before), Some(q)) if before.contains(q) => (CanvasMap::new(tv.frame, v.before_img), v.before_img, *before),
-                _ => (CanvasMap::new(tv.frame, v.img_rect), v.img_rect, v.main_area),
-            };
-            general_interaction(app, ui, resp, &map, &PhotoPlacement { img, canvas: pane, native: tv.native, aspect: tv.aspect })
-        }
+        _ => return false,
     }
+    true
 }
 
 /// The loupe's render plan, without a window for a view the GPU already refused one for.
@@ -1693,7 +1708,7 @@ fn photo_overlays(app: &mut LightcraftApp, ui: &mut egui::Ui, p: &egui::Painter,
     let (canvas, img_rect) = (o.canvas, o.img_rect);
     // fork (issue #294): ⌥ while a Relight control is dragged: where the light reaches, over the photo
     if relight_alt::active(app) {
-        relight_alt::draw(app, ui, p, o.map, o.d, o.photo.id, img_rect.intersect(canvas));
+        relight_alt::draw(app, ui, p, o.map, o.d, o.photo.id, img_rect.intersect(app.after_pane.unwrap_or(canvas)));
     }
     // (an Alt-drag preview already is a clipping or greyscale picture: the overlay would mark its own pixels)
     if o.clipping && !o.fullscreen && crate::panels::clipping::alt_overlay(app).is_none() && !relight_alt::active(app) {
@@ -2148,19 +2163,12 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
         {
             let n = map.norm(q);
             let to = side == crate::panels::edit::ColorSwapSide::To;
-            // the New Color is the colour the magnifier showed; the Color to Replace is read from the photo without its swaps
-            // (the colour the swap will see), at the same point
-            let shown = app.eyedropper.as_ref().and_then(|m| m.patch.hex()).filter(|_| to && index.is_some());
-            let run = match (shown, index) {
-                (Some(hex), Some(i)) => app.run("colorSwap.set", json!({"index": i, "to": hex})),
-                _ => {
-                    let mut p = json!({"x": n.x, "y": n.y, "target": if to { "to" } else { "from" }});
-                    if let Some(i) = index {
-                        p["index"] = json!(i);
-                    }
-                    app.run("colorSwap.pick", p)
-                }
-            };
+            let mut p = json!({"x": n.x, "y": n.y, "target": if to { "to" } else { "from" }});
+            if let Some(i) = index {
+                p["index"] = json!(i);
+            }
+            eyedropper::read_at(app, &mut p);
+            let run = app.run("colorSwap.pick", p);
             match run {
                 Ok(r) => app.ui.color_swap = r["index"].as_u64().map_or(app.ui.color_swap, |i| i as usize),
                 Err(e) => app.toast(ui.ctx(), e),
@@ -2180,6 +2188,7 @@ fn general_interaction(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::
             if let Some(i) = index {
                 p["index"] = json!(i);
             }
+            eyedropper::read_at(app, &mut p);
             if let Err(e) = app.run("keepColor.pick", p) {
                 app.toast(ui.ctx(), e);
             }

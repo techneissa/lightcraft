@@ -4,6 +4,8 @@
 
 Delete Permanently asks about the files: a dialog (Move to Trash / Remove from Library / Cancel) on Delete Permanently and Empty Recently Deleted, and Settings ▸ General ▸ Culling ▸ Delete Permanently (Ask Each Time, Move Files to Trash, Remove from Library Only; `deleteFiles` in `ui.json`). Trash moves the files and XMP sidecars with the `trash` crate (MIT; `NSFileManager` on macOS), never a file another photo still uses. Commands take `files: keep|trash`, default `keep`.
 
+An open question remembers the library and the photos it counted (`Asked`, issue #551). When another library is open or the photos differ at the confirm, nothing is removed and a message says so.
+
 ## Branch
 
 `fix/delete-permanently-trash`

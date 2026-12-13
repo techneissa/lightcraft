@@ -16,6 +16,17 @@ use crate::widgets::magnifier::{self, Patch};
 pub struct Magnified {
     pub patch: Patch,
     pub at: Pos2,
+    /// The long edge (pixels) of the whole frame the patch's pixels are of.
+    pub long: usize,
+}
+
+/// Ask the pick command with parameters `p` for the pixel the magnifier outlines: at the size of the render it was read
+/// from. The command reads it where its own tool works, so a curve, vignette or grain after the tool is in the
+/// magnifier but not in the colour kept (#555). Without a magnifier the command reads a small area.
+pub(super) fn read_at(app: &LightcraftApp, p: &mut serde_json::Value) {
+    if let Some(m) = &app.eyedropper {
+        p["edge"] = serde_json::json!(m.long);
+    }
 }
 
 /// An on-canvas tool that picks a colour or a neutral from the photo.
@@ -38,8 +49,10 @@ pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views:
     let Some(&(img, _)) = views.iter().find(|(img, pane)| pane.contains(q) && img.contains(q)) else { return };
     // the render on screen, read back from the GPU when it is drawn from there: the zoom window over the pointer, else
     // the whole frame
-    let zoomed = window.filter(|w| w.shown.contains(q)).and_then(|w| Some((w.rect, w.origin, app.renderer.view_pixels(Slot::Region, id)?)));
-    let Some((shown, origin, view)) = zoomed.or_else(|| app.renderer.view_pixels(Slot::Main, id).map(|v| (fit_texture_rect(img, v.size), [0, 0], v)))
+    let zoomed =
+        window.filter(|w| w.shown.contains(q)).and_then(|w| Some((w.rect, w.origin, app.renderer.view_pixels(Slot::Region, id)?, Some(w.long))));
+    let Some((shown, origin, view, long)) =
+        zoomed.or_else(|| app.renderer.view_pixels(Slot::Main, id).map(|v| (fit_texture_rect(img, v.size), [0, 0], v, None)))
     else {
         return;
     };
@@ -57,7 +70,8 @@ pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views:
         // a monitor profile: what is on screen is the display's device values, turned back into sRGB for the value
         patch.set_srgb(patch.shown_rgb().and_then(|rgb| display.profile.device_pixel_to_srgb(rgb)));
     }
-    app.eyedropper = Some(Magnified { patch, at: q });
+    let long = long.unwrap_or(view.pixels.width().max(view.pixels.height()));
+    app.eyedropper = Some(Magnified { patch, at: q, long });
 }
 
 /// Draw the magnifier read by [`read`] (after the tools, so its cursor is the one that counts).

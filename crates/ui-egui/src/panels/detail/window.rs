@@ -176,6 +176,8 @@ pub(super) struct DrawnWindow {
     pub(super) shown: Rect,
     /// The pixel of the window's frame at the texture's top left.
     pub(super) origin: [usize; 2],
+    /// The long edge (pixels) of the whole frame the window is part of.
+    pub(super) long: usize,
 }
 
 /// Draw `v`'s window texture over the whole-frame render, if it is the one asked for (or, in a
@@ -206,5 +208,5 @@ pub(super) fn draw_window(
         // (until the window's own planes come: the whole frame's, magnified, over the part of it the window covers)
         app.renderer.tints.paint(&p.with_clip_rect(dst.intersect(p.clip_rect())), Slot::Main, c.id, main.key, v.img);
     }
-    Some(DrawnWindow { rect: dst, shown: dst.intersect(p.clip_rect()), origin: [tile.window.x, tile.window.y] })
+    Some(DrawnWindow { rect: dst, shown: dst.intersect(p.clip_rect()), origin: [tile.window.x, tile.window.y], long: tile.full.0.max(tile.full.1) })
 }

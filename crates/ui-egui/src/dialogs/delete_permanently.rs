@@ -35,9 +35,20 @@ fn targets(app: &LightcraftApp, id: &str, params: &Value) -> Vec<PhotoId> {
     }
 }
 
-/// The photos of Recently Deleted, as Empty Recently Deleted asks about them.
-fn asked_about(app: &LightcraftApp) -> Vec<PhotoId> {
-    let mut ids = targets(app, EMPTY, &Value::Null);
+/// What an open question is about. Anything else there by the time it is answered, and nothing is removed.
+#[derive(Clone, Debug)]
+pub struct Asked {
+    /// `Session::library_generation`.
+    library: u64,
+    /// What the command was run with.
+    params: Value,
+    /// The photos counted, sorted.
+    ids: Vec<PhotoId>,
+}
+
+/// The photos the command would remove, in the order [`Asked`] keeps them.
+fn asked_about(app: &LightcraftApp, id: &str, params: &Value) -> Vec<PhotoId> {
+    let mut ids = targets(app, id, params);
     ids.sort_unstable_by_key(|id| id.0);
     ids
 }
@@ -54,9 +65,17 @@ pub(crate) fn run_item(app: &mut LightcraftApp, id: &str, params: &mut Value) ->
     if n == 0 {
         return None;
     }
+    // the menus offer this as soon as one selected photo is in Recently Deleted: the others never go with it (#551)
+    let deleted = ids.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| p.deleted)).count();
+    if deleted > 0 && deleted < n {
+        let why = crate::i18n::tr("Some selected photos are not in Recently Deleted: nothing was removed. Select only deleted photos.");
+        say(app, why);
+        return Some(Err(why.to_string()));
+    }
     let local = ids.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| p.local)).count();
     let Some(files) = app.ui.settings.delete_files.param() else {
-        app.ui.empty_asked = (id == EMPTY).then(|| (app.session.library_generation(), asked_about(app)));
+        let ids = asked_about(app, id, params);
+        app.ui.delete_asked = Some(Asked { library: app.session.library_generation(), params: params.clone(), ids });
         app.ui.dialog = Some(Dialog::DeletePermanently { count: n, local, empty: id == EMPTY, files: "trash".into() });
         return Some(Ok(Value::Null));
     };
@@ -195,20 +214,26 @@ pub(super) fn keep_files(dlg: &mut Dialog) {
 pub(crate) fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, String> {
     let Dialog::DeletePermanently { empty, files, .. } = dlg else { return Ok(Value::Null) };
     let id = if *empty { EMPTY } else { DELETE };
-    if let Some((library, asked)) = app.ui.empty_asked.take().filter(|_| *empty) {
-        // another library opened, or photos trashed or restored meanwhile (an agent, a command):
-        // the question no longer says what would be removed (#4894)
-        if library != app.session.library_generation() {
+    let mut params = json!({});
+    if let Some(asked) = app.ui.delete_asked.take() {
+        // another library opened, or photos trashed, restored or selected meanwhile (an agent, a command):
+        // the question no longer says what would be removed (#4894, fork issue #551)
+        if asked.library != app.session.library_generation() {
             return Err(crate::i18n::tr("Another library was opened since you were asked: nothing was removed").to_string());
         }
-        if asked_about(app) != asked {
-            return Err(crate::i18n::tr(
-                "Recently Deleted changed since you were asked: nothing was removed. Choose Empty Recently Deleted again to see what it holds now.",
-            )
-            .to_string());
+        if asked_about(app, id, &asked.params) != asked.ids {
+            let why = if *empty {
+                crate::i18n::tr(
+                    "Recently Deleted changed since you were asked: nothing was removed. Choose Empty Recently Deleted again to see what it holds now.",
+                )
+            } else {
+                crate::i18n::tr("The selected photos changed since you were asked: nothing was removed. Choose Delete Permanently again.")
+            };
+            return Err(why.to_string());
         }
+        params = asked.params;
     }
     // (the error is told in the toast: the dialog closes either way)
-    let _ = run(app, id, json!({}), files);
+    let _ = run(app, id, params, files);
     Ok(Value::Null)
 }
