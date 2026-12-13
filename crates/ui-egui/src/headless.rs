@@ -586,12 +586,6 @@ impl Headless {
     /// waiting took about half the CPU of ui-egui's test binary on a loaded machine, away from the
     /// very renders they waited for, and the waits ran past their limits (#3981).
     fn wait_for_work(&mut self) {
-        // The simulated clock moves with the frames, so on a slow machine a message could run out while the work after
-        // it is waited for, before the test reads it: frames spent waiting don't age it.
-        #[cfg(test)]
-        if let Some((_, until, _)) = &mut self.app.ui.toast {
-            *until += FRAME_DT;
-        }
         let t0 = Instant::now();
         // (no render on the workers to wait for: a merge, file checks, input, an offload)
         if !self.app.renderer.wait_for_worker(BUSY_PAUSE) {

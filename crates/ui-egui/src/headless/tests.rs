@@ -4570,6 +4570,9 @@ fn import_copy_with_a_backup_folder() {
     }
     let r = h.request("ui.dialog.confirm", json!({}), t);
     assert_eq!(r["ok"], true, "{r}");
+    // Read the summary as it appears: on a slow machine the frames that settle the new photos outlast it.
+    let toast = |h: &Headless| h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    assert!(h.step_until(SETTLE, |h| toast(h).contains("3 backed up")), "{}", toast(&h));
     h.settle(SETTLE);
     assert!(h.app.import.is_none(), "finished");
     let names = |d: &std::path::Path| {
@@ -4579,8 +4582,6 @@ fn import_copy_with_a_backup_folder() {
     };
     assert_eq!(names(&dest).len(), 3);
     assert_eq!(names(&backup), names(&dest), "the backup has the destination's names");
-    let toast = h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
-    assert!(toast.contains("3 backed up"), "{toast}");
     let _ = std::fs::remove_dir_all(&base);
 }
 
