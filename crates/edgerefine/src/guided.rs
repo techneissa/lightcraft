@@ -132,12 +132,13 @@ fn tile(img: &Rgb<'_>, a: &[f32], (x0, y0, x1, y1): (usize, usize, usize, usize)
             let v = if near_edge.get(i).copied().unwrap_or(0.0) > 0.0 {
                 let q = ma[0][i] * ch[0][i] + ma[1][i] * ch[1][i] + ma[2][i] * ch[2][i] + mb[i];
                 let q = if q.is_finite() { q.clamp(0.0, 1.0) } else { old };
-                // (only as far as the pixel itself is uncertain: the filter averages over its window, so where the
-                // photo's colours can't explain the edge (a busy background) it would blur an edge already crisp)
-                let q = old + unsure(old) * (q - old);
                 // against a plain background, the pixel's place between the two sides' colours
                 let (c, k) = sides.as_ref().map_or((0.0, 0.0), |s| s.split(i, [ch[0][i], ch[1][i], ch[2][i]]));
-                k * c + (1.0 - k) * q
+                // (only as far as the pixel itself is uncertain: the filter averages over its window, so where the
+                // photo's colours can't explain the edge (a busy background) it would blur an edge already crisp; and a
+                // part of the subject coloured between it and the background (a pale rim, a lit edge) is no mix of the
+                // two, so the split would print it into the selection as a line of grey spots, issue #562)
+                old + unsure(old) * (k * c + (1.0 - k) * q - old)
             } else {
                 old
             };
