@@ -134,11 +134,13 @@ fn tile(img: &Rgb<'_>, a: &[f32], (x0, y0, x1, y1): (usize, usize, usize, usize)
                 let q = if q.is_finite() { q.clamp(0.0, 1.0) } else { old };
                 // against a plain background, the pixel's place between the two sides' colours
                 let (c, k) = sides.as_ref().map_or((0.0, 0.0), |s| s.split(i, [ch[0][i], ch[1][i], ch[2][i]]));
-                // (only as far as the pixel itself is uncertain: the filter averages over its window, so where the
-                // photo's colours can't explain the edge (a busy background) it would blur an edge already crisp; and a
-                // part of the subject coloured between it and the background (a pale rim, a lit edge) is no mix of the
-                // two, so the split would print it into the selection as a line of grey spots, issue #562)
-                old + unsure(old) * (k * c + (1.0 - k) * q - old)
+                // (the filter only as far as the pixel itself is uncertain: it averages over its window, so where the
+                // photo's colours can't explain the edge (a busy background) it would blur an edge already crisp)
+                let filtered = unsure(old) * (q - old);
+                // (the split fully where the pixel has one side's colour; a colour between the two (a pale rim, a lit
+                // edge of the subject) is no mix of them, so it moves only as far as the pixel is uncertain)
+                let split = unsure(old).max(pure(c)) * (c - old);
+                old + k * split + (1.0 - k) * filtered
             } else {
                 old
             };
@@ -175,6 +177,11 @@ const SIDES: usize = 3;
 /// How uncertain a coverage is: 1 between 15 % and 85 %, falling to 0 at fully in or out.
 fn unsure(a: f64) -> f64 {
     smooth(0.0, 0.15, a.min(1.0 - a))
+}
+
+/// How plainly a colour's place `c` between the two sides' colours is one side's: 1 at either side, 0 halfway.
+fn pure(c: f64) -> f64 {
+    (2.0 * c - 1.0).powi(2)
 }
 
 fn smooth(e0: f64, e1: f64, x: f64) -> f64 {

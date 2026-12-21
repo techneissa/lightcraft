@@ -659,9 +659,8 @@ impl SegGrid {
     }
 
     /// The bilinearly sampled coverage at normalized image point `n`: each cell's coverage, not its logit, interpolated.
-    /// A grid drawn from the photo ([`REFINED`]) keeps each cell's mean coverage; interpolating its logits instead
-    /// would turn a cell that is partly covered among full ones into a hard-edged dip and a soft edge into steps a
-    /// cell wide (issue #562).
+    /// A grid drawn from the photo ([`REFINED`]) keeps each cell's mean coverage, so this reads between two cells'
+    /// coverages, as the photo's edge was.
     pub fn coverage(&self, n: Point) -> f32 {
         self.bilinear(n, |l| 1.0 / (1.0 + (-l).exp()))
     }
@@ -757,9 +756,8 @@ fn sample_seg(seg: Option<&SegMask>, detail: &[SegMask], gain: f32, frame: &Fram
 
 /// [`sample_seg`] for grids drawn from the photo ([`SegGrid::exact`]): their coverage, interpolated as coverage
 /// ([`SegGrid::coverage`]), as logits (times `gain`). Where a pixel spans more than a cell (a fitted view of a fine
-/// grid) it takes the mean coverage of up to 4 × 4 points over it, not the one at its centre, so the edge is drawn
-/// smooth at every size instead of in steps a pixel high (issue #562).
-#[allow(clippy::too_many_arguments)]
+/// grid) it takes the mean coverage of up to 4 × 4 points over it, so each pixel reads the share of it the grid
+/// covers.
 fn sample_coverage(coarse: Option<&SegGrid>, patches: &[SegGrid], gain: f32, frame: &Frame, w: usize, h: usize, out: &mut Plane) {
     let m = frame.out_to_mask(w, h);
     let at = |x: f64, y: f64| {
@@ -1348,7 +1346,7 @@ pub fn refine_band(sigma: f32) -> f32 {
     (0.5 * sigma).max(0.5)
 }
 
-/// How far Refine Edges may move the alpha in a window (issue #562), from the window's mean alpha `m_p` and the guide's
+/// How far Refine Edges may move the alpha in a window, from the window's mean alpha `m_p` and the guide's
 /// mean per-channel variance `var` there (`eps`: [`REFINE_EPS`]): only where the window straddles the mask's edge (mean
 /// alpha between 0 and 1) and the photo has an edge to follow (variance well over `eps`). A window wholly inside or
 /// outside the mask, or over a flat part of the photo, keeps the alpha as it was: no texture printed into the mask, no

@@ -239,9 +239,8 @@ fn closing_seams_fills_thin_dips_inside_and_keeps_wide_gaps() {
     assert!(a.data[20 * w + 2] < 0.01 && a.data[20 * w + 77] < 0.01, "outside stays out");
 }
 
-/// Issue #562: a part of the subject coloured between it and a plain background (a pale rim along its edge, a lit
-/// border) is no mix of the two: snapping keeps it selected where the selection was sure of it, instead of printing it
-/// into the selection as a line of grey spots.
+/// A part of the subject coloured between it and a plain background (a pale rim along its edge, a lit
+/// border) is no mix of the two: snapping keeps it selected where the selection was sure of it.
 #[test]
 fn a_pale_rim_inside_the_edge_stays_selected() {
     let (w, h) = (240usize, 160usize);
@@ -269,4 +268,28 @@ fn a_pale_rim_inside_the_edge_stays_selected() {
     }
     // and the edge itself still lands on the photo's
     assert!(alpha.data[80 * w + 118] > 0.5 && alpha.data[80 * w + 121] < 0.5, "{} / {}", alpha.data[80 * w + 118], alpha.data[80 * w + 121]);
+}
+
+/// A pixel of the plain sky the selection holds almost wholly (a coarse edge spilling a few pixels out) is the sky's
+/// colour: snapping clears it, however sure the selection was of it.
+#[test]
+fn sky_coloured_pixels_the_selection_spilled_onto_are_cleared() {
+    let (w, h) = (240usize, 160usize);
+    let rgb: Vec<u8> = (0..w * h).flat_map(|i| if i % w < 120 { [60u8, 60, 60] } else { [200u8, 200, 200] }).collect();
+    // sure inside up to x = 120, then four sky pixels held at 88 to 97 %, then the sure sky
+    let spill = [0.97f32, 0.94, 0.91, 0.88];
+    let data = (0..w * h)
+        .map(|i| match i % w {
+            x if x < 120 => 1.0,
+            x if x < 124 => spill[x - 120],
+            _ => 0.0,
+        })
+        .collect();
+    let mut alpha = Alpha { w, h, data };
+    snap(&Rgb { data: &rgb, w, h }, &mut alpha, radius_for(6.0), &|| false).expect("not stopped");
+    for x in 120..124 {
+        let a = alpha.data[80 * w + x];
+        assert!(a < 0.1, "sky pixel {x} held at {} stays at {a}", spill[x - 120]);
+    }
+    assert!(alpha.data[80 * w + 110] > 0.95, "inside: {}", alpha.data[80 * w + 110]);
 }

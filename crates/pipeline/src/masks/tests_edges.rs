@@ -1,4 +1,4 @@
-//! Issue #562: a mask's edge as masked edits see it. Refine Edges moves the alpha only where it straddles the mask's
+//! A mask's edge as masked edits see it. Refine Edges moves the alpha only where it straddles the mask's
 //! edge over an edge of the photo, and a grid drawn from the photo is sampled as the coverage it stores.
 
 use super::*;
@@ -14,8 +14,7 @@ fn one(shape: MaskShape, refine: f64) -> Mask {
 
 /// A dark disc striped light and dark (radius 70 px, centred) on a plain light background, `n × n`, and a hard mask on
 /// the disc. Refine Edges at its widest must leave the disc's stripes out of the mask a little way in from its edge,
-/// and spread no glow over the plain background a little way out (both did: the whole band of the old window took
-/// the photo's texture, and the plain area the blurred mask).
+/// and spread no glow over the plain background a little way out.
 #[test]
 fn refine_edges_prints_no_texture_inside_and_no_glow_outside() {
     let n = 256usize;
@@ -44,12 +43,11 @@ fn refine_edges_prints_no_texture_inside_and_no_glow_outside() {
     let glow = (15..=25).map(|k| at(&refined, sigma * k as f64 / 10.0)).fold(0.0, f32::max);
     assert!(texture < 0.05, "the stripes inside stay out of the mask: alpha moves by {texture}");
     assert!(glow < 0.02, "no glow over the plain background: alpha {glow}");
-    // and it still works on the edge: within a pixel of it the mask changed
-    assert!((at(&refined, 0.5) - at(&plain, 0.5)).abs() + (at(&refined, -1.5) - at(&plain, -1.5)).abs() > 0.0);
+    // and the edge stays on the photo's: selected just inside it, not just outside
+    assert!(at(&refined, -1.5) > 0.5 && at(&refined, 2.5) < 0.5, "{} / {}", at(&refined, -1.5), at(&refined, 2.5));
 }
 
-/// Over a plain photo there is no edge to follow: Refine Edges leaves a hard step as it was, in place and hard (it
-/// used to blur it into a band as wide as its window, a halo once Exposure moved).
+/// Over a plain photo there is no edge to follow: Refine Edges leaves a hard step as it was, in place and hard.
 #[test]
 fn refine_edges_leaves_a_step_over_a_plain_photo_alone() {
     let (w, h) = (512usize, 64usize);
@@ -66,8 +64,7 @@ fn refine_edges_leaves_a_step_over_a_plain_photo_alone() {
 }
 
 /// A grid drawn from the photo (`+refined`) holds each cell's mean coverage. Sampled between two cells it reads
-/// between them, about their mean, never jumping to one side (a logit interpolation reads 0.9998 halfway between a
-/// full cell and a 75 % one, so a soft edge drew as steps a cell wide and a part-covered cell as a hard grey square).
+/// between them, about their mean, never jumping to one side.
 #[test]
 fn a_refined_grid_reads_its_coverage_between_cells() {
     let side = 16usize;
@@ -94,7 +91,7 @@ fn a_refined_grid_reads_its_coverage_between_cells() {
 }
 
 /// Drawn smaller than its cells (a fitted view of a fine grid), a pixel over a refined edge reads the share of it the
-/// grid covers, not the cell its centre falls in (which drew the edge in steps a pixel high).
+/// grid covers, not the cell its centre falls in.
 #[test]
 fn a_refined_grid_drawn_small_reads_each_pixels_share() {
     let side = 64usize;
