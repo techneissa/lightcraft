@@ -119,6 +119,76 @@ fn nrcj_samples(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgr
     dst[o + 1u] = max(brightness, 0.0);
 }
 
+fn jwb(c: vec3<f32>) -> vec3<f32> {
+    var v = c;
+    if (pu(4u) != 0u) {
+        let m = array<vec3<f32>, 3>(
+            vec3<f32>(pf(5u), pf(6u), pf(7u)),
+            vec3<f32>(pf(8u), pf(9u), pf(10u)),
+            vec3<f32>(pf(11u), pf(12u), pf(13u)),
+        );
+        v = mul3(m, c);
+    }
+    return max(v, vec3<f32>(0.0));
+}
+
+fn jyuv_wb(i: u32) -> vec3<f32> {
+    let c = jwb(ja(i));
+    let y = lum2020(c);
+    return vec3<f32>(y, c.x - y, c.z - y);
+}
+
+// Noise samples of fixed sub-rectangles of whole-frame image `a` (before white balance),
+// mirroring `lightcraft_pipeline::colour_noise` on the GPU.
+// `b` holds 4 u32s (stored as f32 bits) per tile: [tx, ty, tw, th].
+// P[0] = total slots (n_tiles * per_tile), P[1] = per_tile, P[2] = stride, P[3] = img_w,
+// P[4] = has_wb, P[5..14] = 3×3 row-major WB matrix.
+@compute @workgroup_size(256)
+fn nrcj_tile_samples(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
+    let slot = lin_index(g, nw);
+    if (slot >= pu(0u)) {
+        return;
+    }
+    let per_tile = pu(1u);
+    let ti = slot / per_tile;
+    let k = slot % per_tile;
+    let o = 11u * slot;
+    let tx = bitcast<u32>(b[4u * ti]);
+    let ty = bitcast<u32>(b[4u * ti + 1u]);
+    let tw = bitcast<u32>(b[4u * ti + 2u]);
+    let th = bitcast<u32>(b[4u * ti + 3u]);
+    let index = k * pu(2u);
+    if (index >= tw * th || tw < 3u || th < 3u) {
+        dst[o] = 0.0;
+        return;
+    }
+    let x = index % tw;
+    let y = index / tw;
+    if (x == 0u || y == 0u || x + 1u == tw || y + 1u == th) {
+        dst[o] = 0.0;
+        return;
+    }
+    let img_w = pu(3u);
+    let gi = (ty + y) * img_w + (tx + x);
+    let c = jyuv_wb(gi);
+    var brightness = 0.0;
+    for (var s = 0u; s < 3u; s++) {
+        let d = min(min(min(min(1u << s, x), y), tw - x - 1u), th - y - 1u);
+        var m = vec3<f32>(0.0);
+        m = m + 0.25 * jyuv_wb(gi - d);
+        m = m + 0.25 * jyuv_wb(gi + d);
+        m = m + 0.25 * jyuv_wb(gi - d * img_w);
+        m = m + 0.25 * jyuv_wb(gi + d * img_w);
+        let r = c - m;
+        dst[o + 2u + 3u * s] = r.x * r.x;
+        dst[o + 3u + 3u * s] = r.y * r.y;
+        dst[o + 4u + 3u * s] = r.z * r.z;
+        brightness += m.x / 3.0;
+    }
+    dst[o] = 1.0;
+    dst[o + 1u] = max(brightness, 0.0);
+}
+
 // `nrc_joint::median8`: the same 19-comparator network, on plain variables (a private array indexed in a
 // loop ends up in slow local memory on some GPUs).
 fn med8(v0: f32, v1: f32, v2: f32, v3: f32, v4: f32, v5: f32, v6: f32, v7: f32) -> f32 {

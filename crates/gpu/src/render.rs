@@ -1085,8 +1085,10 @@ pub enum Output {
 pub enum Want<'a> {
     /// Pixels in host memory.
     Image,
-    /// A texture on the window's device when [`can_display`], else pixels.
-    Display,
+    /// A texture on the window's device when [`can_display`], else pixels. `fit` optionally shrinks
+    /// the finished picture on the device with a Lanczos3 filter (as `Want::ImageFit` does); `curves`
+    /// optionally applies a matrix/TRC display profile's per-channel proxy → device tone curves.
+    Display { fit: Option<(usize, usize)>, curves: Option<&'a [[u8; 256]; 3]> },
     /// Pixels, and the picture shrunk to fit this size with a Lanczos filter on the device before it is read back (the CPU's
     /// `fit_for_display`, in the same colour space), when the picture is larger and nothing is drawn over it on the CPU.
     ImageFit((usize, usize)),
@@ -1438,8 +1440,10 @@ pub fn render(
         Want::ImageFit(max) if plan.keep.is_none() && req.overlay == lightcraft_pipeline::Overlay::None => fit_on_device(&mut cx, &out, (w, h), max),
         _ => None,
     };
-    if want == Want::Display && can_display(gpu, &plan, req) {
-        let shown = to_texture(&mut cx, &out, w, h);
+    if let Want::Display { fit, curves } = want
+        && can_display(gpu, &plan, req)
+    {
+        let shown = to_texture(&mut cx, &out, (w, h), req.display.as_ref(), fit, curves);
         if shown.is_some() {
             keep_last();
         }
@@ -1489,7 +1493,7 @@ pub fn render(
         return None;
     }
     let region = plan.keep.map_or((0, 0, w, h), |k| (k.x, k.y, k.w, k.h));
-    let histogram = histogram(&mut cx, &out, w, region);
+    let histogram = histogram(&mut cx, &out, w, region, None);
     lap("histogram", &mut t, &mut cx);
     // An entirely black result (upstream work that did not run would give that too): redo it on
     // the CPU, which costs time only for the rare photo that really is black.
@@ -1669,7 +1673,10 @@ fn linear_stage(cx: &mut Cx<'_>, at: &ViewAt<'_>, sampled: &Buf, info: &SourceIn
     }
     draft_from::note_linear();
     if colour_noise.is_none() {
-        colour_noise = lightcraft_pipeline::colour_noise(src, info, plan).map(|n| (plan.noise_key, n));
+        let memo = at.stages.map(|g| &g.noise).or_else(|| at.read_stages.map(|g| &g.noise));
+        colour_noise = gpu_colour_noise(cx, sampled, info, plan)
+            .or_else(|| lightcraft_pipeline::colour_noise_memo(src, info, plan, memo))
+            .map(|n| (plan.noise_key, n));
         if let (Some(g), Some(n)) = (at.stages, colour_noise) {
             g.noise.put(n);
         }
@@ -1831,36 +1838,50 @@ fn read_deep(cx: &mut Cx<'_>, out: &Buf, plan: &Plan<'_>, req: &RenderRequest) -
     Some(Rendered { image, histogram, deep: Some(deep) })
 }
 
-/// The finished output `out` (`w × h` packed RGBA8) as a texture on the device, with its
+/// The finished output `out` (`w × h` packed RGBA8) as a texture on the device, with its sRGB
 /// histogram; the same checks as a readback (every pixel written, not entirely black), done on
-/// the device: only the histogram and a pixel count come back.
-fn to_texture(cx: &mut Cx<'_>, out: &Buf, w: usize, h: usize) -> Option<(DisplayFrame, Histogram)> {
+/// the device in a single 4 KiB readback: only the histogram and unwritten count come back.
+/// Optionally shrinks `out` on the device to fit `fit` (Lanczos3) and applies matrix/TRC display
+/// `curves` before copying into the texture.
+fn to_texture(
+    cx: &mut Cx<'_>,
+    out: &Buf,
+    (w, h): (usize, usize),
+    display: Option<&lightcraft_pipeline::DisplaySpace>,
+    fit: Option<(usize, usize)>,
+    curves: Option<&[[u8; 256]; 3]>,
+) -> Option<(DisplayFrame, Histogram)> {
     let n = w * h;
     let unwritten = cx.zeroed(1);
     cx.run("unwritten", &[n as u32], &[Some(out), None, Some(&unwritten)], groups1(n));
-    let histogram = histogram(cx, out, w, (0, 0, w, h));
-    let left = cx.read::<u32>(&unwritten, 1).first().copied().unwrap_or(0);
-    if crate::ctx::failed() {
-        return None;
-    }
-    if left > 0 {
-        fail(FailKind::Fatal, format!("the GPU returned an incomplete image ({left} of {n} pixels unwritten)"));
-        return None;
-    }
-    if n >= 4096 && [&histogram.r, &histogram.g, &histogram.b].iter().all(|c| c.first() == Some(&histogram.total)) {
-        fail(FailKind::Blank, "the GPU result is entirely black; rendering it on the CPU to be sure".into());
-        return None;
-    }
-    // texture copies take rows of a multiple of 256 bytes: pad them unless they already are
-    let stride = w.next_multiple_of(64);
-    let padded = (stride != w).then(|| {
-        let b = cx.gpu.buffer(stride * h);
-        cx.run("pad_rows", &[w as u32, h as u32, stride as u32], &[Some(out), Some(&b), None], groups2(w, h, [16, 16]));
+    let bins = cx.zeroed(4 * Histogram::BINS + 2);
+    record_histogram(cx, out, w, (0, 0, w, h), display, &bins);
+    cx.copy_range(&unwritten, 0, &bins, 4 * Histogram::BINS + 1, 1);
+    // Record the optional Lanczos fit, curve LUT / row padding, and texture copy in the same
+    // submission as `unwritten` + `histogram` so the GPU runs them back to back with no bubble.
+    let fitted = fit.and_then(|max| fit_on_device(cx, out, (w, h), max));
+    let (src_buf, tw, th) = match &fitted {
+        Some((b, (fw, fh))) => (b, *fw, *fh),
+        None => (out, w, h),
+    };
+    let stride = tw.next_multiple_of(64);
+    let padded = (stride != tw || curves.is_some()).then(|| {
+        let b = cx.gpu.buffer(stride * th);
+        let mut p = Vec::with_capacity(if curves.is_some() { 196 } else { 4 });
+        p.extend_from_slice(&[tw as u32, th as u32, stride as u32, curves.is_some() as u32]);
+        if let Some(tabs) = curves {
+            for tab in tabs {
+                for &chunk in tab.as_chunks::<4>().0 {
+                    p.push(u32::from_le_bytes(chunk));
+                }
+            }
+        }
+        cx.run("pad_rows", &p, &[Some(src_buf), Some(&b), None], groups2(tw, th, [16, 16]));
         b
     });
     let texture = cx.gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("lightcraft view"),
-        size: wgpu::Extent3d { width: w as u32, height: h as u32, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d { width: tw as u32, height: th as u32, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -1869,12 +1890,22 @@ fn to_texture(cx: &mut Cx<'_>, out: &Buf, w: usize, h: usize) -> Option<(Display
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
-    cx.copy_to_texture(padded.as_ref().unwrap_or(out), stride, &texture, w, h);
-    cx.flush();
+    cx.copy_to_texture(padded.as_ref().unwrap_or(src_buf), stride, &texture, tw, th);
+    let v: Vec<u32> = cx.read(&bins, 4 * Histogram::BINS + 2);
     if crate::ctx::failed() {
         return None;
     }
-    Some((DisplayFrame { texture, width: w, height: h }, histogram))
+    let left = v.get(4 * Histogram::BINS + 1).copied().unwrap_or(0);
+    if left > 0 {
+        fail(FailKind::Fatal, format!("the GPU returned an incomplete image ({left} of {n} pixels unwritten)"));
+        return None;
+    }
+    let histogram = histogram_from_words(&v);
+    if n >= 4096 && [&histogram.r, &histogram.g, &histogram.b].iter().all(|c| c.first() == Some(&histogram.total)) {
+        fail(FailKind::Blank, "the GPU result is entirely black; rendering it on the CPU to be sure".into());
+        return None;
+    }
+    Some((DisplayFrame { texture, width: tw, height: th }, histogram))
 }
 
 /// Pixels whose alpha is not 255 (cheap: no early exit, so it vectorizes).
@@ -2089,16 +2120,34 @@ fn auto_source(cx: &mut Cx<'_>, img: &Buf, w: usize, h: usize, target: (f32, f32
     spots::rank(&cands, &scores).first().copied().unwrap_or_else(|| spots::fallback_source(r))
 }
 
-/// The output's histogram (`Histogram::of_srgb8` of the `region` x, y, w, h of the `w`-wide
-/// packed RGBA8 `out`, on the same sampling grid), counted on the device.
-fn histogram(cx: &mut Cx<'_>, out: &Buf, w: usize, region: (usize, usize, usize, usize)) -> Histogram {
+/// Record the histogram kernel into `bins` (zeroed, at least `4 * Histogram::BINS + 1` words).
+/// When `display` is `Some`, each sampled pixel (sRGB-curve encoded in `display`'s primaries) is
+/// converted into sRGB before binning so the histogram stays sRGB.
+fn record_histogram(
+    cx: &mut Cx<'_>,
+    out: &Buf,
+    w: usize,
+    region: (usize, usize, usize, usize),
+    display: Option<&lightcraft_pipeline::DisplaySpace>,
+    bins: &Buf,
+) {
     let (x0, y0, rw, rh) = region;
     let step = (((rw * rh) as f64 / 1_000_000.0).sqrt().ceil() as usize).max(1);
     let (nx, ny) = (rw.div_ceil(step), rh.div_ceil(step));
-    let bins = cx.zeroed(4 * Histogram::BINS + 1);
-    let p = [w, x0, y0, nx, ny, step].map(|v| v as u32);
-    cx.run("histogram", &p, &[Some(out), Some(&bins)], groups2(nx, ny, [16, 16]));
-    let v: Vec<u32> = cx.read(&bins, 4 * Histogram::BINS + 1);
+    let mut p = vec![w as u32, x0 as u32, y0 as u32, nx as u32, ny as u32, step as u32, display.is_some() as u32];
+    if let Some(d) = display {
+        let srgb = lightcraft_pipeline::OutputSpace::Srgb.from_working();
+        for row in 0..3 {
+            for col in 0..3 {
+                let v: f32 = (0..3).map(|k| srgb[row][k] * d.to_working[k][col]).sum();
+                p.push(v.to_bits());
+            }
+        }
+    }
+    cx.run("histogram", &p, &[Some(out), Some(bins)], groups2(nx, ny, [16, 16]));
+}
+
+fn histogram_from_words(v: &[u32]) -> Histogram {
     let part = |k: usize| v.get(k * Histogram::BINS..(k + 1) * Histogram::BINS).map_or_else(|| vec![0; Histogram::BINS], <[u32]>::to_vec);
     // (SDR bins: an HDR edit's histogram is made after the render, `media::develop`)
     Histogram {
@@ -2110,6 +2159,21 @@ fn histogram(cx: &mut Cx<'_>, out: &Buf, w: usize, region: (usize, usize, usize,
         hdr: None,
         hdr_union: None,
     }
+}
+
+/// The output's histogram (`Histogram::of_srgb8` of the `region` x, y, w, h of the `w`-wide
+/// packed RGBA8 `out`, on the same sampling grid), counted on the device.
+fn histogram(
+    cx: &mut Cx<'_>,
+    out: &Buf,
+    w: usize,
+    region: (usize, usize, usize, usize),
+    display: Option<&lightcraft_pipeline::DisplaySpace>,
+) -> Histogram {
+    let bins = cx.zeroed(4 * Histogram::BINS + 1);
+    record_histogram(cx, out, w, region, display, &bins);
+    let v: Vec<u32> = cx.read(&bins, 4 * Histogram::BINS + 1);
+    histogram_from_words(&v)
 }
 
 /// Noise reduction (`local::denoise`). `colour_noise`: the whole frame's noise model for the joint colour
@@ -2150,6 +2214,69 @@ pub(crate) fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, colour_noise: 
         img = out;
     }
     img
+}
+
+/// Measure the whole frame's joint colour NR noise model (`lightcraft_pipeline::colour_noise`)
+/// directly on the GPU from the already-sampled whole-frame buffer `sampled`, avoiding CPU
+/// resampling and white-balancing of the 144 tiles on Temperature / Tint edits. Returns `None`
+/// when the render is a window or needs per-tile spatial work (local tone / luminance NR), so the
+/// caller falls back to [`lightcraft_pipeline::colour_noise_memo`].
+fn gpu_colour_noise(cx: &mut Cx<'_>, sampled: &Buf, info: &SourceInfo, plan: &Plan<'_>) -> Option<JointNoise> {
+    use lightcraft_pipeline::nrc_joint;
+    let s = &*plan.settings;
+    if !local::joint_colour_nr(s) || local::nrc_params(s, plan.detail_scale).is_none() {
+        return None;
+    }
+    let (_, fw, fh) = &plan.full;
+    if (plan.w, plan.h) != (*fw, *fh) {
+        return None;
+    }
+    let (lum, _) = local::nr_params(s, plan.detail_scale);
+    if lum.is_some() || lightcraft_pipeline::local_tone::enabled(info, s) {
+        return None;
+    }
+    let windows = nrc_joint::tiles(*fw, *fh);
+    if windows.len() == 1 && !lightcraft_pipeline::retouch_step::touches(s, info) {
+        return None;
+    }
+    let total: usize = windows.iter().map(|t| t.w * t.h).sum();
+    let stride = nrc_joint::noise_sample_stride(total);
+    let per_tile = windows.iter().map(|t| (t.w * t.h).div_ceil(stride)).max().unwrap_or(0);
+    let total_slots = windows.len().checked_mul(per_tile)?;
+    if total_slots == 0 || !cx.gpu.fits(11usize.checked_mul(total_slots)?) {
+        return None;
+    }
+    lightcraft_pipeline::note_noise_measured();
+    let started = profiling().then(std::time::Instant::now);
+    let tile_words: Vec<f32> = windows.iter().flat_map(|t| [t.x as u32, t.y as u32, t.w as u32, t.h as u32]).map(f32::from_bits).collect();
+    let tiles_buf = cx.gpu.upload(&tile_words);
+    let wb = local::wb_matrix_for(info, s);
+    let mut p = Vec::with_capacity(14);
+    p.extend_from_slice(&[total_slots as u32, per_tile as u32, stride as u32, plan.w as u32, wb.is_some() as u32]);
+    if let Some(m) = wb {
+        p.extend(m.iter().flatten().map(|v| v.to_bits()));
+    } else {
+        p.extend([0u32; 9]);
+    }
+    let smp = cx.gpu.buffer(11 * total_slots);
+    nrcj(cx, "nrcj_tile_samples", total_slots, &p, sampled, Some(&tiles_buf), &smp);
+    let raw: Vec<f32> = cx.read(&smp, 11 * total_slots);
+    drop((smp, tiles_buf));
+    if crate::ctx::failed() {
+        return None;
+    }
+    let samples: Vec<nrc_joint::NoiseSample> = raw
+        .as_chunks::<11>()
+        .0
+        .iter()
+        .filter(|s| s[0] == 1.0 && s.iter().all(|v| v.is_finite()))
+        .map(|s| (s[1], [[s[2], s[3], s[4]], [s[5], s[6], s[7]], [s[8], s[9], s[10]]]))
+        .collect();
+    let noise = if samples.is_empty() { nrc_joint::noise_of_tiles(&[]) } else { nrc_joint::noise_from_samples(samples) };
+    if let Some(t) = started {
+        eprintln!("  gpu colour noise ({} tiles): {:.1} ms", windows.len(), t.elapsed().as_secs_f64() * 1e3);
+    }
+    Some(noise)
 }
 
 /// Run a `nrcj.wgsl` kernel on `n` items with inputs `a`, `b` and output `out`.
@@ -2300,17 +2427,22 @@ fn color_nr_joint(
         return None;
     };
     let out = cx.gpu.buffer(3 * n);
+    let multi_band = core < h;
     let mut y0 = 0;
     while y0 < h {
         let y1 = (y0 + core).min(h);
         let (b0, b1) = if core >= h { (0, h) } else { (y0.saturating_sub(halo), (y1 + halo).min(h)) };
-        let filtered = joint_band(cx, img, w, b0, b1 - b0, &noise, brake, &plan);
+        let filtered = joint_band_inner(cx, img, w, b0, b1 - b0, &noise, brake, &plan, multi_band);
         let kept = (y1 - y0) * w;
         nrcj(cx, "nrcj_recon", kept, &[kept as u32, strength.to_bits(), (y0 * w) as u32, (b0 * w) as u32], img, Some(&filtered), &out);
         drop(filtered);
-        // wait: the driver frees a dropped buffer only once the GPU is done with it, and a band's
-        // buffers are large (without waiting, freed memory piled up to the whole 4 GB of a Quadro M2200)
-        cx.sync();
+        // wait between bands on multi-band renders so the driver frees each band's buffers before
+        // the next allocates (4 GB GPUs); single-band renders fit in budget and avoid the stall
+        if multi_band {
+            cx.sync();
+        } else {
+            cx.flush();
+        }
         y0 = y1;
     }
     Some(out)
@@ -2337,6 +2469,21 @@ pub(crate) fn joint_band(
     brake: lightcraft_pipeline::nrc_joint::SpeckBrake,
     plan: &[(usize, f32)],
 ) -> Buf {
+    joint_band_inner(cx, img, w, b0, bh, noise, brake, plan, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn joint_band_inner(
+    cx: &mut Cx<'_>,
+    img: &Buf,
+    w: usize,
+    b0: usize,
+    bh: usize,
+    noise: &lightcraft_pipeline::nrc_joint::JointNoise,
+    brake: lightcraft_pipeline::nrc_joint::SpeckBrake,
+    plan: &[(usize, f32)],
+    sync_each: bool,
+) -> Buf {
     let n = w * bh;
     let mut np = vec![n as u32, w as u32, bh as u32];
     np.extend(noise.model.alpha.iter().chain(&noise.model.beta).chain(&noise.ymax).map(|v| v.to_bits()));
@@ -2358,7 +2505,11 @@ pub(crate) fn joint_band(
     nrcj(cx, "nrcj_uv", n, &[n as u32], &yuv, None, &filtered);
     drop(yuv);
     // dropped buffers only become reusable (and their memory free) once the GPU is done with them
-    cx.sync();
+    if sync_each {
+        cx.sync();
+    } else {
+        cx.flush();
+    }
     // paths (exp(−path), as on the CPU) and pair weights; the next scale's paths go to the scratch buffer,
     // free after the diffusion steps, as on the CPU
     let mut paths = cx.gpu.buffer(2 * n);
@@ -2385,7 +2536,11 @@ pub(crate) fn joint_band(
         }
     }
     drop((scratch, paths, links, guide));
-    cx.sync();
+    if sync_each {
+        cx.sync();
+    } else {
+        cx.flush();
+    }
     filtered
 }
 

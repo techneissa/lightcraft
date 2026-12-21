@@ -128,7 +128,9 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
     });
     app.region_tiles.insert((v.before, job.key), view);
     let planes_for = (!v.before).then(|| job.clone());
-    app.renderer.request(v.slot, job, 99);
+    // When zoomed in, the visible After window runs ahead of the hidden whole-frame `Slot::Main`.
+    let priority = if v.before { 99 } else { 101 };
+    app.renderer.request(v.slot, job, priority);
     if let Some(job) = planes_for {
         super::request_planes(app, (Slot::RegionAlpha, Slot::Region), &job, c.tint);
     }
@@ -209,4 +211,17 @@ pub(super) fn draw_window(
         app.renderer.tints.paint(&p.with_clip_rect(dst.intersect(p.clip_rect())), Slot::Main, c.id, main.key, v.img);
     }
     Some(DrawnWindow { rect: dst, shown: dst.intersect(p.clip_rect()), origin: [tile.window.x, tile.window.y], long: tile.full.0.max(tile.full.1) })
+}
+
+/// Draw the existing `Slot::Region` texture during a click-zoom-out animation while `img_rect` is
+/// still larger than `Slot::Main`, without requesting any new window render.
+pub(super) fn draw_zoom_out_window(p: &egui::Painter, app: &LightcraftApp, c: &WindowCtx, img_rect: Rect) -> bool {
+    let Some(tex) = app.renderer.textures.get(&Slot::Region).filter(|t| t.photo == c.id) else { return false };
+    let (look, _) = after_look(app, c);
+    let Some(tile) = app.region_tiles.get(&(false, tex.key)).filter(|t| t.photo == c.id && t.settings == look) else { return false };
+    let (fw, fh) = (tile.full.0.max(1) as f32, tile.full.1.max(1) as f32);
+    let at = img_rect.min + vec2(tile.window.x as f32 / fw * img_rect.width(), tile.window.y as f32 / fh * img_rect.height());
+    let dst = Rect::from_min_size(at, vec2(tile.window.w as f32 / fw * img_rect.width(), tile.window.h as f32 / fh * img_rect.height()));
+    p.image(tex.id(), dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+    true
 }

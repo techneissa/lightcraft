@@ -392,9 +392,10 @@ impl Frame {
                 bases.push((dims, resize(o, dims.0, dims.1, self.downscale)));
             }
         }
+        use rayon::prelude::*;
         plans
-            .into_iter()
-            .zip(windows)
+            .into_par_iter()
+            .zip(windows.par_iter())
             .map(|((frame, plan), t)| {
                 let base = match plan.prefilter.and_then(|dims| bases.iter().find(|b| b.0 == dims)) {
                     Some(b) => std::borrow::Cow::Borrowed(&b.1),

@@ -1072,25 +1072,45 @@ pub fn noise_measured() -> usize {
     NOISE_MEASURED.with(std::cell::Cell::get)
 }
 
+/// Record that a colour noise model was measured on this thread (for GPU-accelerated measurement).
+pub fn note_noise_measured() {
+    NOISE_MEASURED.with(|c| c.set(c.get().wrapping_add(1)));
+}
+
 /// The last noise model ([`colour_noise`]) a view measured, by [`Plan::noise_key`]: the key holds nothing of the window,
-/// so every window and pan of a frame takes it (issue #176: each new window measured it again).
+/// so every window and pan of a frame takes it (issue #176: each new window measured it again). Also holds the
+/// pre-white-balance sampled tiles of the last frame so Temperature / Tint edits reuse them without resampling.
 #[derive(Debug, Default)]
-pub struct NoiseMemo(Mutex<Option<(u64, nrc_joint::JointNoise)>>);
+pub struct NoiseMemo {
+    model: Mutex<Option<(u64, nrc_joint::JointNoise)>>,
+    tiles: Mutex<Option<(u64, Arc<Vec<Rgb32f>>)>>,
+}
 
 impl NoiseMemo {
     /// The model kept under `key`.
     pub fn get(&self, key: u64) -> Option<(u64, nrc_joint::JointNoise)> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).filter(|(k, _)| *k == key)
+        self.model.lock().unwrap_or_else(|e| e.into_inner()).filter(|(k, _)| *k == key)
     }
 
     /// Keep `model` (with its key).
     pub fn put(&self, model: (u64, nrc_joint::JointNoise)) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(model);
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = Some(model);
     }
 
-    /// Forget it.
+    /// The pre-WB sampled tiles kept under `key`.
+    pub fn get_tiles(&self, key: u64) -> Option<Arc<Vec<Rgb32f>>> {
+        self.tiles.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|(k, _)| *k == key).map(|(_, t)| t.clone())
+    }
+
+    /// Keep pre-WB sampled `tiles` (with their geometry key).
+    pub fn put_tiles(&self, key: u64, tiles: Arc<Vec<Rgb32f>>) {
+        *self.tiles.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, tiles));
+    }
+
+    /// Forget both the model and the kept tiles.
     pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.model.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.tiles.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 }
 
@@ -1103,6 +1123,13 @@ impl NoiseMemo {
 /// (fork, `fork/perf-portrait-draft.md`): the retouching then changes no pixel's noise reduction away from the faces,
 /// and a Portrait slider never measures the noise again. [`Plan::noise_key`] holds which way it was measured.
 pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc_joint::JointNoise> {
+    colour_noise_memo(src, info, p, None)
+}
+
+/// [`colour_noise`], reusing pre-white-balance sampled tiles in `memo` across Temperature / Tint
+/// changes and sampling only the strided pixels when no per-tile spatial pass (local tone / lum NR)
+/// is active.
+pub fn colour_noise_memo(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, memo: Option<&NoiseMemo>) -> Option<nrc_joint::JointNoise> {
     let s = &*p.settings;
     if !local::joint_colour_nr(s) || local::nrc_params(s, p.detail_scale).is_none() {
         return None;
@@ -1112,46 +1139,130 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
     if (p.w, p.h) == (*fw, *fh) && windows.len() == 1 && !retouch_step::touches(s, info) {
         return None;
     }
-    NOISE_MEASURED.with(|c| c.set(c.get().wrapping_add(1)));
+    note_noise_measured();
     let t = profiling().then(std::time::Instant::now);
     let (lum, _) = local::nr_params(s, p.detail_scale);
-    // the source oriented and prefiltered once for all tiles
-    let sampled = full.sample_windows(src, *fw, *fh, &windows);
-    let tiles: Vec<Rgb32f> = windows
-        .into_iter()
-        .zip(sampled)
-        .map(|(t, mut img)| {
-            let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
-            let tile = Plan {
-                settings: Cow::Borrowed(s),
-                frame,
-                w: t.w,
-                h: t.h,
-                eyes: Vec::new(),
-                fixed_air: None,
-                keep: None,
-                mattes: None,
-                recolor: Vec::new(),
-                lens_subject: None,
-                full: p.full.clone(),
-                retouch_analysis: None,
-                spots_at: spots_scale::At::default(),
-                relight: None,
-                depth: None,
-                frame_context: None,
-                ..*p
-            };
-            local_tone::apply(&mut img, info, &tile);
-            local::white_balance(&mut img, info, s);
-            local::apply_nr(&mut img, lum, None);
-            img
-        })
-        .collect();
-    let noise = nrc_joint::noise_of_tiles(&tiles);
+    let tiles_key = hash_of((spots_scale::fingerprint(src), format!("{full:?}"), *fw, *fh));
+    let sampled = match memo.and_then(|m| m.get_tiles(tiles_key)) {
+        Some(cached) => cached,
+        None => {
+            let built = Arc::new(full.sample_windows(src, *fw, *fh, &windows));
+            if let Some(m) = memo {
+                m.put_tiles(tiles_key, built.clone());
+            }
+            built
+        }
+    };
+    let noise = if lum.is_none() && !local_tone::enabled(info, s) {
+        noise_from_wb_tiles(&sampled, local::wb_matrix_for(info, s))
+    } else {
+        let tiles: Vec<Rgb32f> = windows
+            .into_iter()
+            .zip(sampled.iter().cloned())
+            .map(|(t, mut img)| {
+                let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
+                let tile = Plan {
+                    settings: Cow::Borrowed(s),
+                    frame,
+                    w: t.w,
+                    h: t.h,
+                    eyes: Vec::new(),
+                    fixed_air: None,
+                    keep: None,
+                    mattes: None,
+                    recolor: Vec::new(),
+                    lens_subject: None,
+                    full: p.full.clone(),
+                    retouch_analysis: None,
+                    spots_at: spots_scale::At::default(),
+                    relight: None,
+                    depth: None,
+                    frame_context: None,
+                    ..*p
+                };
+                local_tone::apply(&mut img, info, &tile);
+                local::white_balance(&mut img, info, s);
+                local::apply_nr(&mut img, lum, None);
+                img
+            })
+            .collect();
+        nrc_joint::noise_of_tiles(&tiles)
+    };
     if let Some(t) = t {
-        eprintln!("    nr colour noise model ({} tiles): {:.0} ms", tiles.len(), t.elapsed().as_secs_f64() * 1e3);
+        eprintln!("    nr colour noise model ({} tiles): {:.0} ms", sampled.len(), t.elapsed().as_secs_f64() * 1e3);
     }
     Some(noise)
+}
+
+/// Evaluate white balance + YUV + high-pass noise residuals directly on the strided sample pixels
+/// of `tiles` (bit-identical to `local::white_balance` + `nrc_joint::noise_of_tiles`, without
+/// cloning or transforming the ~95 % of pixels the stride skips).
+fn noise_from_wb_tiles(tiles: &[Rgb32f], wb: Option<[[f32; 3]; 3]>) -> nrc_joint::JointNoise {
+    let total: usize = tiles.iter().map(Rgb32f::len).sum();
+    let stride = nrc_joint::noise_sample_stride(total);
+    let yuv_at = |tile: &Rgb32f, idx: usize| -> [f32; 3] {
+        let Some(&p) = tile.data.get(idx) else { return [0.0; 3] };
+        let c = match &wb {
+            Some(m) => [
+                (m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2]).max(0.0),
+                (m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2]).max(0.0),
+                (m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2]).max(0.0),
+            ],
+            None => [p[0].max(0.0), p[1].max(0.0), p[2].max(0.0)],
+        };
+        let y = lightcraft_color::luminance_2020(c);
+        [y, c[0] - y, c[2] - y]
+    };
+    let sample_tile = |tile: &Rgb32f| -> Vec<nrc_joint::NoiseSample> {
+        let mut out = Vec::new();
+        if tile.width < 3 || tile.height < 3 {
+            return out;
+        }
+        let w = tile.width;
+        let h = tile.height;
+        out.reserve(tile.len().div_ceil(stride));
+        for index in (0..tile.len()).step_by(stride) {
+            let (x, y) = (index % w, index / w);
+            if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                continue;
+            }
+            let c = yuv_at(tile, index);
+            let mut residual = [[0.0f32; 3]; 3];
+            let mut brightness = 0.0;
+            let mut valid = true;
+            for (scale, delta) in [1usize, 2, 4].into_iter().enumerate() {
+                let d = delta.min(x).min(y).min(w - x - 1).min(h - y - 1);
+                let ns = [yuv_at(tile, index - d), yuv_at(tile, index + d), yuv_at(tile, index - d * w), yuv_at(tile, index + d * w)];
+                let mut m = [0.0f32; 3];
+                for p in ns {
+                    for i in 0..3 {
+                        m[i] += 0.25 * p[i];
+                    }
+                }
+                for i in 0..3 {
+                    let diff = c[i] - m[i];
+                    residual[scale][i] = diff * diff;
+                }
+                brightness += m[0] / 3.0;
+                valid &= c.iter().chain(m.iter()).all(|v| v.is_finite());
+            }
+            if valid {
+                out.push((brightness.max(0.0), residual));
+            }
+        }
+        out
+    };
+    use rayon::prelude::*;
+    let per_tile: Vec<Vec<nrc_joint::NoiseSample>> = tiles.par_iter().map(sample_tile).collect();
+    let count: usize = per_tile.iter().map(Vec::len).sum();
+    if count == 0 {
+        return nrc_joint::noise_of_tiles(&[]);
+    }
+    let mut samples = Vec::with_capacity(count);
+    for mut chunk in per_tile {
+        samples.append(&mut chunk);
+    }
+    nrc_joint::noise_from_samples(samples)
 }
 
 /// Whether the scene-linear stage needs work only the CPU does (defringe, spot removal).
@@ -1410,7 +1521,7 @@ fn prepare_cpu(
             }
             retouch_step::apply(&mut img, info, plan);
             if colour_noise.is_none() {
-                colour_noise = self::colour_noise(src_img, info, plan).map(|n| (plan.noise_key, n));
+                colour_noise = self::colour_noise_memo(src_img, info, plan, cache.map(|c| &c.noise)).map(|n| (plan.noise_key, n));
                 if let (Some(c), Some(n)) = (cache, colour_noise) {
                     c.noise.put(n);
                 }

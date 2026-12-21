@@ -408,6 +408,7 @@ pub struct Ask {
 /// Once per loupe frame: let go of a picture that is not the photo's look any more, ask for one when the loupe is at
 /// rest, and say which level to draw (`Some`) when the picture covers the view.
 pub fn update(app: &mut LightcraftApp, ctx: &egui::Context, a: &Ask) -> Option<u8> {
+    let was_on_screen = app.renderer.full.on_screen;
     app.renderer.full.on_screen = false;
     if !app.renderer.full.enabled || app.renderer.has_offload() {
         return None;
@@ -440,8 +441,18 @@ pub fn update(app: &mut LightcraftApp, ctx: &egui::Context, a: &Ask) -> Option<u
     let job = picture_job(app, a.id, a.native, a.with_crop)?;
     let key = job.key;
     let store = &app.renderer.full;
-    // another look: the old picture is never drawn again, and what was being made for it stops
-    if store.held().is_some_and(|(_, k)| k != key) || store.running.as_ref().is_some_and(|r| r.key != key && !r.by_us) {
+    // another look: stop any build for the old look; drop the old picture at once except during a
+    // zoomed-in slider drag while it was already on screen and `Slot::Region` has not arrived yet
+    // (so the 100 % view doesn't flash blurry before the first window draft lands).
+    let running_stale = store.running.as_ref().is_some_and(|r| r.key != key && !r.by_us);
+    let held_stale = store.held().is_some_and(|(_, k)| k != key);
+    let keep_as_stand_in = held_stale
+        && !running_stale
+        && a.zoomed
+        && app.session.interaction.is_some()
+        && (was_on_screen || app.renderer.is_pending(Slot::Region))
+        && !app.renderer.textures.get(&Slot::Region).is_some_and(|t| t.photo == a.id);
+    if running_stale || (held_stale && !keep_as_stand_in) {
         app.renderer.cancel_full();
     }
     let drawn_long = a.img_rect.width().max(a.img_rect.height()) * a.ppp;
@@ -453,6 +464,27 @@ pub fn update(app: &mut LightcraftApp, ctx: &egui::Context, a: &Ask) -> Option<u
     }
     ask(app, ctx, a, job, level.is_some());
     level
+}
+
+/// Level of a held full-size picture of `id` that can stand in during a click-zoom-out animation
+/// (matching look) or the opening frames of a 100 % slider drag until `Slot::Region` renders.
+pub fn stand_in_level(app: &mut LightcraftApp, id: PhotoId, img_rect: Rect, visible: Rect, ppp: f32, require_key: Option<u64>) -> Option<u8> {
+    let (photo, held_key) = app.renderer.full.held()?;
+    if photo != id || require_key.is_some_and(|k| k != held_key) {
+        return None;
+    }
+    let drawn_long = img_rect.width().max(img_rect.height()) * ppp;
+    let view = fractions(img_rect, visible);
+    app.renderer.full.ready_for(id, held_key, drawn_long, view)
+}
+
+/// Drop a held full-size picture whose look is no longer `id`'s current look (called once
+/// `Slot::Region` has drawn over it).
+pub fn drop_stale(app: &mut LightcraftApp, id: PhotoId, with_crop: bool, native: [usize; 2]) {
+    let Some((photo, held_key)) = app.renderer.full.held() else { return };
+    if photo != id || picture_job(app, id, native, with_crop).is_none_or(|j| j.key != held_key) {
+        app.renderer.cancel_full();
+    }
 }
 
 /// Ask for the picture when the loupe is at rest and none is held or coming: from disk at once, rendered after

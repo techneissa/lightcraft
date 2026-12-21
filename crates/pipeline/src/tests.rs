@@ -1222,3 +1222,33 @@ fn overlay_alphas_all_shows_every_rendered_mask() {
     assert_eq!(img.data[15], [255; 4]);
     assert_eq!(img.data[5], [0, 0, 0, 255]);
 }
+
+/// Fast strided `colour_noise_memo` matches `local::white_balance` + `nrc_joint::noise_of_tiles`
+/// bit-for-bit across neutral and shifted white balance, and reuses the sampled tiles in `NoiseMemo`.
+#[test]
+fn colour_noise_memo_matches_direct_tiles() {
+    let src = colour_noise_scene(600, 400, 120);
+    let info = SourceInfo { raw: true, as_shot_temp: 5500.0, as_shot_tint: 0.0, ..Default::default() };
+    let memo = crate::NoiseMemo::default();
+    for (temp, tint) in [(5500.0, 0.0), (6800.0, 15.0), (4200.0, -20.0)] {
+        let mut s = DevelopSettings::default();
+        s.detail.nr_color = 25.0;
+        s.wb.mode = lightcraft_develop::WbMode::Custom;
+        s.wb.temp = temp;
+        s.wb.tint = tint;
+        // Windowed request forces `colour_noise_memo` to measure the full frame's tiles.
+        let req = RenderRequest { window: Some(crate::PixelWindow { x: 100, y: 80, w: 200, h: 160 }), ..RenderRequest::fit(600, 400) };
+        let p = crate::plan(&src, &info, &s, &req);
+        let got = crate::colour_noise_memo(&src, &info, &p, Some(&memo)).expect("noise model");
+        let (full, fw, fh) = &p.full;
+        let windows = crate::nrc_joint::tiles(*fw, *fh);
+        let mut tiles = full.sample_windows(&src, *fw, *fh, &windows);
+        for t in &mut tiles {
+            crate::local::white_balance(t, &info, &s);
+        }
+        let want = crate::nrc_joint::noise_of_tiles(&tiles);
+        assert_eq!(got.model.alpha, want.model.alpha, "temp={temp} tint={tint}");
+        assert_eq!(got.model.beta, want.model.beta, "temp={temp} tint={tint}");
+        assert_eq!(got.ymax, want.ymax, "temp={temp} tint={tint}");
+    }
+}

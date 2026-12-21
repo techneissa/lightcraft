@@ -104,7 +104,9 @@ const PRIORITY: u32 = 80;
 /// readout is on and the pointer is over the photo (only then: the readout alone costs no render
 /// while the pointer is elsewhere). Only the pass that draws for real asks.
 pub(crate) fn request_frame(app: &mut LightcraftApp, ui: &egui::Ui, id: PhotoId) {
-    let needed = !app.ui.scopes.is_empty() || (app.ui.pixel_values && hovered_point(app, ui.ctx()).is_some());
+    // When no scope is open, defer the hover pixel-readout render while a slider drag is active so
+    // it never competes with the live loupe / zoom window on the GPU.
+    let needed = !app.ui.scopes.is_empty() || (app.ui.pixel_values && app.session.interaction.is_none() && hovered_point(app, ui.ctx()).is_some());
     if needed && crate::panels::detail::host::live(ui) {
         request(app, id);
     }
