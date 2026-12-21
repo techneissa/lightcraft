@@ -61,9 +61,17 @@ fn cguided_pre(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workg
     }
 }
 
+// How far Refine Edges may move the alpha in a window (`masks::refine_reach`): where it straddles the mask's edge
+// and the photo has an edge to follow.
+fn refine_reach(m_p: f32, v: f32, eps: f32) -> f32 {
+    let o = 1.0 - abs(2.0 * m_p - 1.0);
+    let spread = max(v, 0.0);
+    return clamp(o * o * smoothstep(0.02, 0.3, spread / (spread + eps)), 0.0, 1.0);
+}
+
 // Solve the 3×3 colour guided-filter linear system `(Σ + eps·I) a = cov(I, p)`, `b = mp - dot(a, mi)`.
 // Inputs: g = mi (3), p = mp (1), u = mip (3), v = mii_d (3), w = mii_o (3); P[1] = eps.
-// Outputs: dst0 = a (3), dst1 = b (1).
+// Outputs: dst0 = a (3), dst1 = interleaved (b, reach) (2).
 @compute @workgroup_size(256)
 fn cguided_ab(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = lin_index(gid, nw);
@@ -99,22 +107,28 @@ fn cguided_ab(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgr
         );
     }
     st3_0(i, k);
-    dst1[i] = m_p - dot(k, m);
+    dst1[2u * i] = m_p - dot(k, m);
+    dst1[2u * i + 1u] = refine_reach(m_p, (s00 + s11 + s22) / 3.0 - eps, eps);
 }
 
-// Apply `q = clamp(dot(ma, I) + mb, 0, 1)`, blended with `p` by `P[1] = mix`.
-// Inputs: g = guide I (3), p = alpha (1), u = ma (3), v = mb (1); Output: dst0 (1).
+// Apply `q = clamp(dot(ma, I) + mb, 0, 1)`, moved from `p` only as far as `masks::refine_moves` says from the windows'
+// reach `mr` and the alpha blurred over `masks::refine_band`, then blended with `p` by `P[1] = mix`.
+// Inputs: g = guide I (3), p = alpha (1), u = ma (3), v = interleaved (mb, mr) (2), w = blurred alpha (1); Output: dst0 (1).
 @compute @workgroup_size(256)
 fn cguided_apply(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let i = lin_index(gid, nw);
     if (i >= pu(0u)) {
         return;
     }
-    let q = clamp(dot(ld3_u(i), ld3_g(i)) + v[i], 0.0, 1.0);
+    let old = p[i];
+    // (`masks::refine_moves`)
+    let near = 1.0 - abs(2.0 * w[i] - 1.0);
+    let moves = clamp(clamp(3.0 * v[2u * i + 1u], 0.0, 1.0) * near, 0.0, 1.0);
+    let q = old + moves * (clamp(dot(ld3_u(i), ld3_g(i)) + v[2u * i], 0.0, 1.0) - old);
     let mix = pf(1u);
     if (mix >= 1.0) {
         dst0[i] = q;
     } else {
-        dst0[i] = p[i] + (q - p[i]) * mix;
+        dst0[i] = old + (q - old) * mix;
     }
 }
