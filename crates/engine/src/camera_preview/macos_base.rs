@@ -1,12 +1,12 @@
 //! The tone of a macOS Colour photo (`files::macos`): the Mac's decoder gives an upright linear Rec.2020 picture with the
 //! camera's colours already in it, so only the tone and chroma curves are fitted to the camera JPEG, with the identity
 //! colour model, as for a DNG's own colours (`fit_dng_tone`).
-use super::colour::PROXY;
-use super::look_fit::{FIT_PREVIEW_MAX_PIXELS, with_dro_off_tone};
-use super::pairs::{Attempt, TONE_FITS, fit_attempt};
-use super::proxy::reference_at;
-use super::tone::{HighlightCheck, highlights};
-use super::{CameraLook, Filter, Mat3, Rgb32f, fit};
+use crate::camera_preview::colour::PROXY;
+use crate::camera_preview::look_fit::{FIT_PREVIEW_MAX_PIXELS, with_dro_off_tone};
+use crate::camera_preview::pairs::{Attempt, TONE_FITS, fit_attempt};
+use crate::camera_preview::proxy::reference_at;
+use crate::camera_preview::tone::{HighlightCheck, highlights};
+use crate::camera_preview::{CameraLook, Filter, Mat3, Rgb32f, fit};
 
 /// The camera JPEG of a raw, small (the fit works on a [`PROXY`]-pixel picture), in the raw's sensor orientation, and
 /// whether the camera rendered it with DRO. Decoded before the Mac's decoder runs, so the file can be let go of.

@@ -1,7 +1,7 @@
 //! LT5 / LT6: the local profile choice's colour (`super::local`).
-use super::local::{LocalOutcome, fit_local_look_with, local_colour_with};
-use super::look_fit::StartColour;
-use super::*;
+use crate::camera_preview::local::{LocalOutcome, fit_local_look_with, local_colour_with};
+use crate::camera_preview::look_fit::StartColour;
+use crate::camera_preview::*;
 use crate::camera_profiles::{self, CameraProfile, LocalUnavailable};
 use lightcraft_pipeline::ColourNote;
 
@@ -196,7 +196,7 @@ fn the_local_fit_never_retries_with_the_photos_own_colour() {
 /// the default tone). Camera Matching's tags differ.
 #[test]
 fn a_dng_of_a_local_profile_photo_carries_the_profiles_colour() {
-    use super::colour::starting_colour_tags_with;
+    use crate::camera_preview::colour::starting_colour_tags_with;
     let d = dir("dng");
     camera_profiles::save_named(&profile("ILCE-7M5"), &d, "A7 V Chart").unwrap();
     let _d = camera_profiles::use_dir_for_tests(&d);

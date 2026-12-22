@@ -5,8 +5,8 @@ use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, ObjectBox};
 use lightcraft_geom::Point;
 use serde_json::json;
 
-use super::worker::Kind;
 use crate::Session;
+use crate::segment::worker::Kind;
 
 /// The demo session with a model folder that looks installed and a stub segmenter that keeps what reaches it.
 fn stubbed(name: &str) -> (Session, std::path::PathBuf) {

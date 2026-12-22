@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use super::source::DecodedSource;
+use crate::media::source::DecodedSource;
 
 /// A decode running: its result once there (`None` while it runs), and the signal that it is.
 #[derive(Default)]
@@ -51,7 +51,7 @@ pub(crate) fn mark_decoding() {
 }
 
 /// `decode()`, or the result of the same decode (`key`) another job is running now.
-pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSource, String>) -> Result<DecodedSource, String> {
+pub(in crate::media) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSource, String>) -> Result<DecodedSource, String> {
     if rayon::current_thread_index().is_some() {
         return decode();
     }
@@ -81,7 +81,7 @@ pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSo
         running.waiting.fetch_add(1, Ordering::SeqCst);
         while done.is_none() {
             if crate::memory::is_stopped() {
-                return Err(super::render::STOPPED.to_string());
+                return Err(crate::media::render::STOPPED.to_string());
             }
             let _wait = (!running.decoding.load(Ordering::Acquire)).then(crate::memory::note_waiting);
             done = running.finished.wait_timeout(done, std::time::Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
@@ -109,7 +109,7 @@ pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSo
 }
 
 /// Jobs that joined the decode running under `key` (0 once it has ended).
-pub(super) fn waiting(key: u128) -> usize {
+pub(in crate::media) fn waiting(key: u128) -> usize {
     let all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
     all.iter().find(|(k, _)| *k == key).map_or(0, |(_, r)| r.waiting.load(std::sync::atomic::Ordering::SeqCst))
 }

@@ -15,7 +15,7 @@
 //! slider always blends two pictures of the same colour.
 use lightcraft_color::{Mat3, REC2020, SRGB};
 
-use super::Rgb32f;
+use crate::camera_preview::Rgb32f;
 
 /// Changes when the fit gives other transfers for the same photos, so pictures saved from the old ones are made anew
 /// (`files::transfer_key`). 1: the gain and the matrix solved together, and the brightest quarter's gate (#359).

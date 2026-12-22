@@ -10,6 +10,11 @@ use serde_json::{Value, json};
 use super::{CommandSpec, always, bad, bool_or, cmd, f64_or, f64_req, has_active, has_clipboard, has_selection, index_req, ok, opt_crop, str_param};
 use crate::{Result, Session, media::SourceLevel};
 
+mod fork;
+pub(crate) use fork::{InitialRatio, STRAIGHTEN, lock_untouched};
+use fork::{camera_colour_param, paste_settings, profile_label, queue_denoise_given};
+pub(super) use fork::{fit_locked_ratio, pasted_ops};
+
 /// Strokes one Lens Blur refinement brush keeps (a document can't grow without bound).
 const MAX_LENS_BLUR_STROKES: usize = 2000;
 
@@ -239,15 +244,6 @@ fn suggestion_lock(s: &Session, id: PhotoId, p: &Value, guard: &Value) -> Result
     initial_ratio(p, CMD)
 }
 
-/// The ratio the crop tool shows for a photo that has no crop yet (`initialAspect`): it belongs to the tool until a crop
-/// is stored, so a command that stores the first one is given it, and locks the crop to it (issue #568).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum InitialRatio {
-    /// The photo's own shape.
-    Original,
-    Of(u32, u32),
-}
-
 pub(super) fn initial_ratio(p: &Value, c: &str) -> Result<Option<InitialRatio>> {
     match p.get("initialAspect") {
         None | Some(Value::Null) => Ok(None),
@@ -257,27 +253,6 @@ pub(super) fn initial_ratio(p: &Value, c: &str) -> Result<Option<InitialRatio>> 
             _ => Err(bad(c, "initialAspect needs a width and height, or \"original\"")),
         },
     }
-}
-
-/// Lock a crop nobody has touched on a `w × h` photo to `ratio`, turned like the photo, and fit it. Whether it was.
-pub(crate) fn lock_untouched(d: &mut DevelopSettings, w: f64, h: f64, ratio: Option<InitialRatio>) -> bool {
-    let Some(ratio) = ratio.filter(|_| d.crop == lightcraft_develop::Crop::default()) else { return false };
-    let aspect = match ratio {
-        InitialRatio::Original => ((w * 100.0) as u32, (h * 100.0) as u32),
-        InitialRatio::Of(aw, ah) => (aw, ah),
-    };
-    set_aspect(d, w, h, Some(aspect), Turn::LikeCrop);
-    true
-}
-
-/// The largest crop of the locked ratio inside `d`'s crop, about its centre, turned as the crop was before (`was`, in
-/// pixels). Without a lock the crop stays.
-pub(super) fn fit_locked_ratio(d: &mut DevelopSettings, was: Rect, w: f64, h: f64) {
-    let Some((aw, ah)) = d.crop.aspect.filter(|(aw, ah)| *aw > 0 && *ah > 0) else { return };
-    let ratio = f64::from(aw) / f64::from(ah);
-    let ratio = if (ratio > 1.0) == (was.width() > was.height()) || was.width() == was.height() { ratio } else { 1.0 / ratio };
-    let r = d.crop.geometry.rect_px(w, h).fit_aspect(ratio);
-    d.crop.geometry.rect = Rect { x0: r.x0 / w, y0: r.y0 / h, x1: r.x1 / w, y1: r.y1 / h };
 }
 
 /// After a generic control write (`develop.set`, `develop.adjust`, …) that touched `crop.angle`:
@@ -290,9 +265,6 @@ fn refit_crop_angle(touched: bool, before: CropGeometry, d: &mut DevelopSettings
 }
 
 const CROP_ANGLE: &str = "crop.angle";
-
-/// The undo label of a turn by the crop angle, from `crop.straighten` and the Straighten slider alike.
-pub(crate) const STRAIGHTEN: &str = "Straighten";
 
 /// The mean colour of the 5×5 neighbourhood at normalized `(x, y)` of the oriented source, with
 /// `convert` applied to each pixel before the mean (a negative's positive): how the pickers (white
@@ -403,33 +375,6 @@ pub(crate) fn merge_settings_for_photo(
         lightcraft_pipeline::local::normalize_wb(&mut out, info);
     }
     Ok(out)
-}
-
-/// The ops of a paste that carries neither a profile nor a conversion (Paste Masks, Paste Portrait Settings).
-pub(super) fn pasted_ops(s: &mut Session, ids: &[PhotoId], partial: &Value, label: &str) -> Vec<Op> {
-    paste_ops(s, ids, None, partial, label).0
-}
-
-/// Paste, Paste from Previous and Sync: `partial` onto `ids` in one undo step. `source` is the profile of the photo the
-/// settings come from, when known ([`Session::carried_onto`]). The AI mask parts it brings wait to be found on each photo
-/// (fork, `fork/adaptive-masks.md`). `{changed}`, with the photos a conversion could not be measured on (`notMeasured`).
-fn paste_settings(s: &mut Session, ids: &[PhotoId], source: Option<&str>, partial: &Value, label: &str) -> Result<Value> {
-    let (ops, failed) = paste_ops(s, ids, source, partial, label);
-    let n = ops.len();
-    // nothing to change: no empty undo step, which would clear the redo history
-    if n > 0 {
-        s.commit(label, Op::Batch { ops })?;
-    }
-    failed.remember(s);
-    queue_denoise_given(s, ids, partial);
-    Ok(pasted(n, &failed.listed))
-}
-
-/// Photos were given settings `partial` (a paste, a sync, a preset): when it carries AI Denoise, queue their denoised pictures.
-fn queue_denoise_given(s: &mut Session, ids: &[PhotoId], partial: &Value) {
-    if partial.get("enhance").is_some() {
-        s.denoise_queue_given(ids);
-    }
 }
 
 /// `v` as a list of numbers; `None` unless it is an array of nothing but numbers.
@@ -1277,33 +1222,7 @@ pub fn specs() -> Vec<CommandSpec> {
             has_active,
             |s, p| {
                 let id = str_param(p, "id").map(str::to_string);
-                let colour = match str_param(p, "camera_colour") {
-                    None => None,
-                    Some("auto") => Some(lightcraft_develop::CameraColour::Auto),
-                    Some("colorimetric") => Some(lightcraft_develop::CameraColour::Colorimetric),
-                    Some("local") => Some(lightcraft_develop::CameraColour::Local),
-                    Some("macos") => Some(lightcraft_develop::CameraColour::Macos),
-                    Some(other) => {
-                        return Err(bad("develop.profile", format!("unknown camera_colour `{other}` (auto, colorimetric, local or macos)")));
-                    }
-                };
-                // the local profile's id travels with `local` and with nothing else, so no stale id is left behind
-                let camera_profile = match (colour, str_param(p, "camera_profile")) {
-                    (Some(lightcraft_develop::CameraColour::Local), Some(name)) => {
-                        let name = name.trim();
-                        if !crate::camera_profiles::valid_id(name) {
-                            return Err(bad("develop.profile", format!("camera_profile `{name}` is not a profile id (a file name without .json)")));
-                        }
-                        Some(Some(name.to_string()))
-                    }
-                    (Some(lightcraft_develop::CameraColour::Local), None) => {
-                        return Err(bad("develop.profile", "camera_colour `local` needs camera_profile (the profile's id)"));
-                    }
-                    (Some(_), Some(_)) => return Err(bad("develop.profile", "camera_profile goes with camera_colour `local` only")),
-                    (Some(_), None) => Some(None),
-                    (None, Some(_)) => return Err(bad("develop.profile", "camera_profile needs camera_colour `local`")),
-                    (None, None) => None,
-                };
+                let (colour, camera_profile) = camera_colour_param(p)?;
                 if id.is_none() && colour.is_none() {
                     return Err(bad("develop.profile", "missing id"));
                 }
@@ -1328,15 +1247,7 @@ pub fn specs() -> Vec<CommandSpec> {
                         return Err(bad("develop.profile", why));
                     }
                 }
-                // a local profile is named in the history (`Profile: A7 V Chart`), like the Switch step
-                let label = match (&id, camera_profile.as_ref().and_then(Option::as_deref)) {
-                    (_, Some(file)) => {
-                        let name = crate::camera_profiles::local_profile(file).map_or_else(|| file.to_owned(), |l| l.name.clone());
-                        format!("Profile: {name}")
-                    }
-                    (None, None) => super::macos_colour::colour_label(colour).to_owned(),
-                    (Some(_), None) => "Profile".to_owned(),
-                };
+                let label = profile_label(id.as_deref(), camera_profile.as_ref().and_then(Option::as_deref), colour);
                 let leaving_macos = super::macos_colour::leaving_as_shot(s, colour);
                 edit(s, "develop.profile", &label, |d| {
                     if let Some(as_shot) = leaving_macos {

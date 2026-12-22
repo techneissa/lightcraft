@@ -3,13 +3,13 @@
 //! the base colour, as for a camera profile in Camera Matching; only the tone and chroma curves are fitted to the
 //! file's JPEG. Unlike Camera Matching there is no retry with the photo's own colour, and no partial look: that is the
 //! point of a separate choice. A missing, unusable or other-camera file gives Camera Matching, with a note.
-use super::colour::{PROXY, colour_choice_offered, starting_colour, starting_colour_at_file_gain};
-use super::look_fit::{with_dro_off_tone, without_clipped};
-use super::mono::{fit_tone_only_with, monochrome};
-use super::pairs::{Attempt, TONE_FITS, fit_attempt};
-use super::proxy::{LensGeometry, proxies};
-use super::tone::{HighlightCheck, clipped_highlights, highlights};
-use super::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, Rgb32f, Xy};
+use crate::camera_preview::colour::{PROXY, colour_choice_offered, starting_colour, starting_colour_at_file_gain};
+use crate::camera_preview::look_fit::{with_dro_off_tone, without_clipped};
+use crate::camera_preview::mono::{fit_tone_only_with, monochrome};
+use crate::camera_preview::pairs::{Attempt, TONE_FITS, fit_attempt};
+use crate::camera_preview::proxy::{LensGeometry, proxies};
+use crate::camera_preview::tone::{HighlightCheck, clipped_highlights, highlights};
+use crate::camera_preview::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, Rgb32f, Xy};
 use crate::camera_profiles::LocalUnavailable;
 use lightcraft_develop::CameraColour;
 
@@ -55,7 +55,7 @@ pub(crate) fn starting_colour_choice(
 
 /// [`starting_colour_choice`] for a local profile, with the tone fit and Camera Matching passed in (tests pin the order
 /// with them). `None`: the file has colour matrices of its own, so the choice does not apply.
-pub(super) fn local_colour_with(
+pub(in crate::camera_preview) fn local_colour_with(
     raw: &mut RawImage,
     profile_key: u128,
     fit: impl FnOnce(&RawImage, &CameraTransform, &(Mat3, Option<HsvTable>)) -> Option<CameraLook>,
@@ -121,7 +121,7 @@ fn fit_local_look(
 /// The profile-colour attempts of Camera Matching's search and nothing else: per tone fit, all pixels then the ones
 /// away from edges, then the same without the clipped pixels; a black-and-white JPEG gives its tone alone. The colour
 /// in the look is always `colour`.
-pub(super) fn fit_local_look_with(
+pub(in crate::camera_preview) fn fit_local_look_with(
     sensor: &Rgb32f,
     reference: &Rgb32f,
     clipped: &[bool],

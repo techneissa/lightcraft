@@ -8,21 +8,21 @@ use std::time::Duration;
 
 use web_time::Instant;
 
-use super::{Job, Kind, Shared, State, Tag};
 use crate::segment::MaskModels;
+use crate::segment::worker::{Job, Kind, Shared, State, Tag};
 
 /// Which of SAM 3 (or a remote worker) and BiRefNet `state` holds.
-pub(super) fn loaded(state: &State) -> MaskModels {
+pub(in crate::segment::worker) fn loaded(state: &State) -> MaskModels {
     MaskModels { sam3: state.model.is_some() || state.remote.is_some(), birefnet: state.birefnet.is_some(), matting: false }
 }
 
 /// When the loaded models go: `idle` after the last request; `None` when none is loaded.
-pub(super) fn unload_at(last: Instant, idle: Duration, loaded: MaskModels) -> Option<Instant> {
+pub(in crate::segment::worker) fn unload_at(last: Instant, idle: Duration, loaded: MaskModels) -> Option<Instant> {
     loaded.any().then(|| last + idle)
 }
 
 /// Let `models`' SAM 3 (with its encoded photo and warm-up) and BiRefNet go.
-pub(super) fn let_go(state: &mut State, shared: &Shared, models: MaskModels) {
+pub(in crate::segment::worker) fn let_go(state: &mut State, shared: &Shared, models: MaskModels) {
     let had = loaded(state);
     let mut freed = false;
     if models.sam3 && had.sam3 {
@@ -44,7 +44,7 @@ pub(super) fn let_go(state: &mut State, shared: &Shared, models: MaskModels) {
 }
 
 /// The message that makes the worker let `models` go after the requests queued before it.
-pub(super) fn release_job(models: MaskModels) -> Job {
+pub(in crate::segment::worker) fn release_job(models: MaskModels) -> Job {
     let (reply, _) = std::sync::mpsc::channel();
     Job {
         id: 0,

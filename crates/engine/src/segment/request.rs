@@ -12,7 +12,7 @@ use crate::Session;
 /// A request in flight.
 pub(crate) struct TextRequest {
     #[cfg(feature = "sam")]
-    rx: std::sync::mpsc::Receiver<super::worker::Outcome>,
+    rx: std::sync::mpsc::Receiver<crate::segment::worker::Outcome>,
 }
 
 impl TextRequest {
@@ -33,7 +33,7 @@ impl TextRequest {
                         }
                         return o.result;
                     }
-                    Err(RecvTimeoutError::Timeout) if start.elapsed() < super::WAIT => {}
+                    Err(RecvTimeoutError::Timeout) if start.elapsed() < crate::segment::WAIT => {}
                     Err(RecvTimeoutError::Timeout) => return Err("the AI model took too long; try again".into()),
                     Err(RecvTimeoutError::Disconnected) => return Err("the AI mask worker stopped".into()),
                 }
@@ -55,7 +55,7 @@ impl Session {
         #[cfg(feature = "sam")]
         {
             let (tx, rx) = std::sync::mpsc::channel();
-            let job = self.segment_job(id, super::worker::Kind::Text(text.trim().to_string()), super::Tag::Wait, tx, None)?;
+            let job = self.segment_job(id, crate::segment::worker::Kind::Text(text.trim().to_string()), crate::segment::Tag::Wait, tx, None)?;
             self.segmenter.worker.submit(job)?;
             Ok(TextRequest { rx })
         }

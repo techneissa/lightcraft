@@ -5,13 +5,13 @@
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{MaskShape, SegMask};
 
-use super::clicks_of;
 use crate::Session;
+use crate::segment::clicks_of;
 
 /// What the model is asked (opaque outside the worker's module).
 pub(crate) struct Request {
     #[cfg(feature = "sam")]
-    kind: super::worker::Kind,
+    kind: crate::segment::worker::Kind,
     /// The part of the photo the model sees (a Describe limited to one, issue #281: rendered zoomed in); `None`, all of it.
     #[cfg(feature = "sam")]
     region: Option<[f64; 4]>,
@@ -32,7 +32,7 @@ pub(crate) enum Ask {
 /// Replies of the model requests sent with [`Session::adaptive_submit`].
 pub(crate) struct Replies {
     #[cfg(feature = "sam")]
-    channel: (std::sync::mpsc::Sender<super::worker::Outcome>, std::sync::mpsc::Receiver<super::worker::Outcome>),
+    channel: (std::sync::mpsc::Sender<crate::segment::worker::Outcome>, std::sync::mpsc::Receiver<crate::segment::worker::Outcome>),
 }
 
 // (derivable only without the `sam` feature: the channel has no Default)
@@ -85,7 +85,7 @@ impl Session {
                 }
             }
             MaskShape::Object { hint, exclude, boxes, .. } => {
-                if super::check_object_prompt(&clicks_of(hint, exclude), boxes).is_err() {
+                if crate::segment::check_object_prompt(&clicks_of(hint, exclude), boxes).is_err() {
                     return Ask::Missing("the object has no clicks to find it by".into());
                 }
                 if let Err(e) = self.segmenter.model_dir() {
@@ -93,7 +93,7 @@ impl Session {
                 }
                 #[cfg(feature = "sam")]
                 {
-                    let kind = super::worker::Kind::Clicks(Self::model_clicks(&clicks_of(hint, exclude)), Self::model_boxes(boxes));
+                    let kind = crate::segment::worker::Kind::Clicks(Self::model_clicks(&clicks_of(hint, exclude)), Self::model_boxes(boxes));
                     Ask::Model { request: Request { kind, region: None }, invert: false }
                 }
                 #[cfg(not(feature = "sam"))]
@@ -113,7 +113,7 @@ impl Session {
                 #[cfg(feature = "sam")]
                 {
                     // (a Describe limited to a part of the photo looks there, zoomed in, as when it was made: issue #281)
-                    let (kind, region) = super::text_kind(text, shape.region());
+                    let (kind, region) = crate::segment::text_kind(text, shape.region());
                     Ask::Model { request: Request { kind, region }, invert: false }
                 }
                 #[cfg(not(feature = "sam"))]
@@ -145,7 +145,7 @@ impl Session {
     ) -> Result<(u64, std::sync::Arc<std::sync::atomic::AtomicBool>), String> {
         #[cfg(feature = "sam")]
         {
-            let job = self.segment_job(id, request.kind, super::Tag::Wait, replies.channel.0.clone(), request.region)?;
+            let job = self.segment_job(id, request.kind, crate::segment::Tag::Wait, replies.channel.0.clone(), request.region)?;
             let out = (job.id, job.cancel.clone());
             self.segmenter.worker.submit(job)?;
             Ok(out)
@@ -178,10 +178,10 @@ mod tests {
         let shape = MaskShape::Prompt { text: "eye".into(), seg: None, detail: Vec::new(), edge: 0.0, region: Some(area) };
         let Ask::Model { request, .. } = s.adaptive_ask(id, &shape) else { panic!("asked of the model") };
         assert_eq!(request.region, Some(area));
-        assert!(matches!(request.kind, super::super::worker::Kind::Detail { region, .. } if region == area));
+        assert!(matches!(request.kind, crate::segment::worker::Kind::Detail { region, .. } if region == area));
         let whole = MaskShape::prompt("eye");
         let Ask::Model { request, .. } = s.adaptive_ask(id, &whole) else { panic!("asked of the model") };
-        assert!(request.region.is_none() && matches!(request.kind, super::super::worker::Kind::Text(_)));
+        assert!(request.region.is_none() && matches!(request.kind, crate::segment::worker::Kind::Text(_)));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

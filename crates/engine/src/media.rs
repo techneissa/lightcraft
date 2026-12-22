@@ -28,14 +28,10 @@ pub use lightcraft_raw::dcp::DcpProfile;
 use serde::{Deserialize, Serialize};
 
 mod cache;
-pub mod dirty;
-mod full_decode;
 mod quick;
 mod render;
 mod session;
 mod settings_hash;
-pub(crate) mod shared_decode;
-mod smart_editing;
 mod source;
 mod tone_match;
 
@@ -160,3 +156,8 @@ mod tests;
 
 #[cfg(test)]
 mod curve_input_tests;
+
+mod fork;
+pub use fork::modules::dirty;
+pub(crate) use fork::modules::shared_decode;
+use fork::modules::{full_decode, smart_editing};

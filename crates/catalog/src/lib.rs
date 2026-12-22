@@ -15,20 +15,13 @@
 
 pub mod bursts;
 pub mod dates;
-mod delta;
-mod delta_strokes;
-pub mod exif_override;
 #[cfg(not(target_arch = "wasm32"))]
 #[doc(hidden)]
 pub mod fault;
 pub mod folders;
-pub mod fork_format;
-mod history_serde;
 mod index;
 pub mod journal;
-mod journal_delta;
 pub mod keywords;
-pub mod lens_limits;
 pub mod local;
 pub mod lock;
 #[cfg(not(target_arch = "wasm32"))]
@@ -36,7 +29,6 @@ mod log_writer;
 pub mod model;
 pub mod opened_folder;
 pub mod query;
-pub mod quick_filter;
 pub mod rules;
 pub mod safe_file;
 pub mod shared;
@@ -1901,8 +1893,6 @@ mod tests_background;
 #[cfg(test)]
 mod tests_custom_order;
 #[cfg(test)]
-mod tests_delta_strokes;
-#[cfg(test)]
 mod tests_folder_index;
 #[cfg(test)]
 mod tests_folder_records;
@@ -1917,8 +1907,6 @@ mod tests_index;
 #[cfg(test)]
 mod tests_journal;
 #[cfg(test)]
-mod tests_journal_delta;
-#[cfg(test)]
 mod tests_local;
 #[cfg(test)]
 mod tests_lock;
@@ -1930,8 +1918,6 @@ mod tests_looping_albums;
 mod tests_opened_folder;
 #[cfg(test)]
 mod tests_policy;
-#[cfg(test)]
-mod tests_quick_filter;
 #[cfg(test)]
 mod tests_repair;
 #[cfg(test)]
@@ -1946,3 +1932,7 @@ mod tests_shared;
 mod tests_tally;
 #[cfg(test)]
 mod tests_torn_append;
+
+mod fork;
+use fork::modules::{delta, delta_strokes, history_serde, journal_delta};
+pub use fork::modules::{exif_override, fork_format, lens_limits, quick_filter};

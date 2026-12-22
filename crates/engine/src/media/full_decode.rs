@@ -8,8 +8,8 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use super::source::{DecodedSource, LoadOptions, SourceRef};
-use super::{Hash128, PhotoId, SourceLevel};
+use crate::media::source::{DecodedSource, LoadOptions, SourceRef};
+use crate::media::{Hash128, PhotoId, SourceLevel};
 
 /// Where a [`FullDecodeJob`] is: waiting at the memory gate, decoding, or stopped. Shared by the job and whoever
 /// started it; each move happens once, so a window that stops a queued job and the job that starts decoding never
@@ -103,7 +103,7 @@ impl crate::Session {
         if !matches!(source, SourceRef::File { .. }) {
             return None;
         }
-        Some(FullDecodeJob { photo: id, source_key: super::quick::source_identity(&p), source })
+        Some(FullDecodeJob { photo: id, source_key: crate::media::quick::source_identity(&p), source })
     }
 
     /// Keep what a [`FullDecodeJob`] decoded as photo `photo`'s original, unless the photo changed meanwhile (its file,
@@ -116,8 +116,8 @@ impl crate::Session {
     /// Whether `src` (decoded for photo `id` at `level`, from the file `source_key` names) still serves the photo.
     pub(crate) fn loaded_serves(&self, id: PhotoId, source_key: Option<Hash128>, src: &DecodedSource) -> bool {
         let photo = self.catalog.photo(id);
-        source_key.is_none_or(|key| photo.is_some_and(|p| super::quick::source_identity(p) == key))
+        source_key.is_none_or(|key| photo.is_some_and(|p| crate::media::quick::source_identity(p) == key))
             // (not a source decoded with settings the photo no longer has: one decoded for them replaces it)
-            && photo.is_none_or(|p| src.serves(LoadOptions::of(&p.develop)) && src.fits_lens(super::cache::chosen_lens(p).as_deref()))
+            && photo.is_none_or(|p| src.serves(LoadOptions::of(&p.develop)) && src.fits_lens(crate::media::cache::chosen_lens(p).as_deref()))
     }
 }

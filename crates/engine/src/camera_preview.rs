@@ -17,11 +17,8 @@ use lightcraft_raw::{
 };
 
 mod colour;
-pub(crate) mod colour_transfer;
 mod hue_sat;
-mod local;
 mod look_fit;
-mod macos_base;
 mod mono;
 mod pairs;
 pub(crate) use pairs::plausible_matrix;
@@ -142,6 +139,8 @@ pub(crate) struct CameraLook {
 }
 
 #[cfg(test)]
-mod local_tests;
-#[cfg(test)]
 mod tests;
+
+mod fork;
+pub(crate) use fork::modules::colour_transfer;
+use fork::modules::{local, macos_base};

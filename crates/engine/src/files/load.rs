@@ -7,6 +7,12 @@ use super::{
 };
 use crate::media::RawDecode;
 
+mod fork;
+pub(super) use fork::Loaded;
+pub(crate) use fork::load_file;
+pub use fork::load_vec_with;
+use fork::{MacosStart, fitted_at_all, start_macos};
+
 /// Decode a file into a linear Rec.2020 image no larger than `max_edge`, oriented.
 ///
 /// Runs on a rayon worker: its many short parallel loops then start on the worker's own queue
@@ -35,13 +41,6 @@ pub fn load_vec(bytes: Vec<u8>, max_edge: usize) -> Result<(Rgb32f, SourceInfo),
     load_vec_with(bytes, max_edge, LoadOptions::default(), RawDecode::default())
 }
 
-/// [`load_vec`] with the photo's settings the decode depends on, decoding a raw file as `with` says.
-pub fn load_vec_with(bytes: Vec<u8>, max_edge: usize, options: LoadOptions, with: RawDecode<'_>) -> Result<(Rgb32f, SourceInfo), String> {
-    rayon::scope(move |_| {
-        load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, None, false, options, with, &macos::System).map(|(img, _, info, _)| (img, info))
-    })
-}
-
 /// [`load_vec`] for a thumbnail: a DNG that keeps reduced-resolution copies of its raw image (Lightroom's HDR and
 /// panorama merges) develops the smallest that covers `max_edge` instead of the whole image. The flag says whether
 /// it did: such a picture is not the full image, and an export never renders from it.
@@ -68,22 +67,6 @@ pub fn load_vec_pair(
     })
 }
 
-/// The filesystem loaders' decode of `path`, whose `bytes` were read: as [`load_vec_with`], [`load_vec_reduced`]
-/// (`allow_reduced`) and [`load_vec_pair`] (`denoise`), with the job's cancel flag and, for macOS Colour, the decoder
-/// reading the file itself once its bytes are let go (`macos::FileJob`).
-pub(crate) fn load_file(
-    path: &std::path::Path,
-    bytes: Vec<u8>,
-    max_edge: usize,
-    denoise: Option<&DenoiseSpec>,
-    allow_reduced: bool,
-    options: LoadOptions,
-    with: RawDecode<'_>,
-) -> Result<Loaded, String> {
-    let job = macos::FileJob::current(path);
-    rayon::scope(move |_| load_bytes_now(std::borrow::Cow::Owned(bytes), max_edge, denoise, allow_reduced, options, with, &job))
-}
-
 /// The denoised camera RGB of `raw` from its cached product, as the plain development would have it: the default
 /// crop, and `factor` × `factor` blocks averaged into one pixel when the plain one was binned. Unbinned twins are
 /// already RGB (cell-protected by the product), so highlight reconstruction on them is value-based; binned twins
@@ -107,9 +90,6 @@ fn denoised_camera_rgb(raw: &lightcraft_raw::RawImage, spec: &DenoiseSpec, facto
     }
 }
 
-/// A decoded picture, its denoised twin, the source facts, and whether a reduced copy was developed.
-pub(super) type Loaded = (Rgb32f, Option<Rgb32f>, SourceInfo, bool);
-
 pub(super) fn load_bytes_now(
     mut bytes: std::borrow::Cow<'_, [u8]>,
     max_edge: usize,
@@ -121,46 +101,13 @@ pub(super) fn load_bytes_now(
 ) -> Result<Loaded, String> {
     let dcp = with.dcp;
     if lightcraft_raw::probe(&bytes).is_some() {
-        // macOS Colour: the Mac's decoder makes the picture from the file's header alone (the mosaic is never
-        // unpacked); when it cannot, the photo is decoded as Camera Matching below and says why
-        // (with AI Denoise on, the denoised picture can only come from LightCraft's develop: both pictures are then
-        // developed here and carried over to macOS's colours, fitted to a small picture of macOS's, `macos::transfer_for`)
-        // (an imported camera profile replaces the raw's colour model below: macOS's decoder can't apply it, so the
-        // photo develops here with the profile)
-        let (macos_note, target) = match options.colour {
-            _ if dcp.is_some() => (None, None),
-            lightcraft_develop::CameraColour::Macos if denoise.is_some() => {
-                let t = web_time::Instant::now();
-                match macos::transfer_target(&bytes, backend) {
-                    Ok(target) => {
-                        if lightcraft_pipeline::profiling() {
-                            eprintln!(
-                                "[profile] macOS Colour with AI Denoise: macOS picture at {} px {:.1} ms",
-                                macos::TRANSFER_EDGE,
-                                t.elapsed().as_secs_f64() * 1e3
-                            );
-                        }
-                        (None, Some(target))
-                    }
-                    Err(_) if macos::cancelled(backend) => return Err("cancelled".into()),
-                    Err(why) => (Some(why), None),
-                }
-            }
-            lightcraft_develop::CameraColour::Macos => match macos_source(std::mem::take(&mut bytes), max_edge, backend) {
-                Ok(found) => return Ok(found),
-                Err((why, back)) => {
-                    if macos::cancelled(backend) {
-                        return Err("cancelled".into());
-                    }
-                    bytes = match (back, backend.path()) {
-                        (Some(back), _) => back,
-                        (None, Some(path)) => macos::reread(path)?,
-                        (None, None) => return Err("the raw's bytes are gone".into()),
-                    };
-                    (Some(why), None)
-                }
+        // (fork: macOS Colour)
+        let (macos_note, target) = match dcp {
+            Some(_) => (None, None),
+            None => match start_macos(&mut bytes, max_edge, denoise.is_some(), options.colour, backend)? {
+                MacosStart::Done(found) => return Ok(*found),
+                MacosStart::Decode(note, target) => (note, target),
             },
-            _ => (None, None),
         };
         // a thumbnail (`allow_reduced`, never an export) of a DNG that keeps smaller copies of its raw image
         // (Lightroom's merges) develops the smallest that covers it; a denoised photo's twin needs the full mosaic
@@ -451,56 +398,6 @@ pub(super) fn load_bytes_now(
     Ok((img.into_oriented(Orientation::from_exif(orientation)), None, SourceInfo::default(), false))
 }
 
-/// Why a macOS Colour source was not made, and the raw's bytes when they are still here (`None` after the decoder read
-/// the file from its path: the caller reads it again for the Camera Matching decode).
-type NoMacos<'a> = (lightcraft_pipeline::MacosUnavailable, Option<std::borrow::Cow<'a, [u8]>>);
-
-/// The macOS Colour source of the raw in `bytes` (`files::macos`): its base fitted to `max_edge`, upright, no twin.
-/// Everything read from the bytes (header, camera JPEG, lens) is read first; a load with a path ([`Backend::path`])
-/// then lets its own copy of the file go and has the decoder read the file.
-fn macos_source<'a>(bytes: std::borrow::Cow<'a, [u8]>, max_edge: usize, backend: &dyn Backend) -> Result<Loaded, NoMacos<'a>> {
-    use lightcraft_pipeline::MacosUnavailable;
-    let t0 = web_time::Instant::now();
-    let Ok(info) = lightcraft_raw::probe_info(&bytes) else { return Err((MacosUnavailable::Unreadable, Some(bytes))) };
-    let ready = match macos::prepare(&bytes, &info, backend) {
-        Ok(ready) => ready,
-        Err(why) => return Err((why, Some(bytes))),
-    };
-    // the camera JPEG the tone is fitted to, small, read before the decoder runs
-    let reference = crate::camera_preview::base_reference(&bytes);
-    let lens = crate::lens_profiles::for_raw(&info, || lightcraft_meta::extract(&bytes));
-    let path = backend.path().filter(|_| matches!(bytes, std::borrow::Cow::Owned(_)));
-    let base = match path {
-        Some(path) => {
-            drop(bytes);
-            macos::render_base(&ready, lightcraft_macraw::Input::Path(path), max_edge, backend).map_err(|why| (why, None))?
-        }
-        None => match macos::render_base(&ready, lightcraft_macraw::Input::Bytes { data: &bytes, uti: ready.uti() }, max_edge, backend) {
-            Ok(base) => base,
-            Err(why) => return Err((why, Some(bytes))),
-        },
-    };
-    let rendered = t0.elapsed();
-    let look = reference.as_ref().and_then(|r| crate::camera_preview::fit_base_tone(r, info.orientation, &base.image));
-    if lightcraft_pipeline::profiling() {
-        let fit = if look.is_some() { "tone fit accepted" } else { "tone fit refused" };
-        let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
-        eprintln!(
-            "[profile] raw source {}×{} (max {max_edge}): macos {:.1} ms, {fit} {:.1} ms",
-            base.image.width,
-            base.image.height,
-            ms(rendered),
-            ms(t0.elapsed().saturating_sub(rendered))
-        );
-    }
-    let source = macos::source_info(&base, lens);
-    let (img, camera_tone) = macos::toned(base.image, look);
-    let source = SourceInfo { camera_tone, ..source };
-    // (the decoder already scaled it; a size gate rounding can leave it a pixel long)
-    let img = if img.width.max(img.height) > max_edge { fit(&img, max_edge, max_edge, Filter::Box) } else { img };
-    Ok((img, None, source, false))
-}
-
 /// Which white-balance scale a raw is edited on, decided from the file alone, the way the catalog decides it from
 /// the photo's format and camera (`lightcraft_catalog::relative_wb_camera`; a test keeps the two in step).
 ///
@@ -667,14 +564,6 @@ pub(crate) fn dng_tone_curve(curve: &lightcraft_raw::profile::ToneCurve) -> Opti
         [x, curve.eval(x).min(0.9995)]
     });
     lightcraft_pipeline::tone::CameraTone::new(knots)
-}
-
-/// Whether the starting colour of `raw` is fitted to its camera JPEG at all (else it comes from the file's own colour
-/// matrices and tone curve, and there is no fit to keep): it has no colour matrices of its own, or it is a DNG whose
-/// tone is fitted (`camera_preview::dng_tone_eligible`).
-fn fitted_at_all(raw: &lightcraft_raw::RawImage) -> bool {
-    let t = lightcraft_raw::color::camera_transform(raw, lightcraft_raw::color::as_shot_white_xy(raw));
-    t.matrix_is_fallback || crate::camera_preview::dng_tone_eligible(raw, &t)
 }
 
 /// Apple ProRAW: a DNG whose EXIF `Make` is Apple and that carries a `ProfileToneCurve`, the one
