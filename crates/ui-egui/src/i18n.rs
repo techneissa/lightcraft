@@ -10,6 +10,8 @@ use std::{cell::RefCell, collections::BTreeMap, sync::OnceLock};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod fork;
+
 /// The language table.
 ///
 /// The source language comes first and alone: it is the text the UI is authored in, which every
@@ -71,7 +73,9 @@ macro_rules! language_table {
                             .iter()
                             .map(|language| {
                                 let catalog = match *language { $(Self::$variant => Some($catalog),)* _ => None };
-                                (*language, parse(catalog))
+                                let mut messages = parse(catalog);
+                                messages.extend(parse(fork::catalog(language.code())));
+                                (*language, messages)
                             })
                             .collect()
                     })

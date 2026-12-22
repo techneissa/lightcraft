@@ -87,17 +87,17 @@ fn every_language_has_a_name_a_script_and_its_own_code() {
 /// no catalog, and a repeated key silently drops one of its translations.
 #[test]
 fn catalogs_load() {
-    let files = catalog_files();
+    let files = catalog_files("locales");
     assert_eq!(files.len(), 2 * (Locale::ALL.len() - 1), "a plain and a formats catalog per translation");
-    for path in files {
+    for path in files.into_iter().chain(catalog_files("locales/fork")) {
         let repeated = repeated_keys(&path);
         assert_eq!(repeated, Ok(Vec::new()), "{}", path.display());
     }
 }
 
-/// `locales/*.json`, sorted.
-fn catalog_files() -> Vec<std::path::PathBuf> {
-    let dir = lightcraft_testkit::manifest_dir(env!("CARGO_MANIFEST_DIR")).join("locales");
+/// The `*.json` files of `folder` (`locales`, or `locales/fork` for the fork's own messages), sorted.
+fn catalog_files(folder: &str) -> Vec<std::path::PathBuf> {
+    let dir = lightcraft_testkit::manifest_dir(env!("CARGO_MANIFEST_DIR")).join(folder);
     let mut files: Vec<std::path::PathBuf> =
         std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_some_and(|ext| ext == "json")).collect();
     files.sort();
@@ -251,6 +251,21 @@ fn switching_language_translates_and_restores() {
         assert_eq!(tr("develop.set"), "develop.set");
         assert_eq!(tr("A string no catalog has"), "A string no catalog has");
     }
+    // The fork's own files are read too: every one of their messages shows as its file has it.
+    for path in catalog_files("locales/fork") {
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let Some(language) = Locale::parse(name) else {
+            assert!(name.strip_suffix("-formats").and_then(Locale::parse).is_some(), "{name}: no such language");
+            continue;
+        };
+        let own: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        for (source, text) in &own {
+            assert_eq!(language.tr(source), text, "{name}: {source:?}");
+        }
+    }
+    set_language(Locale::De);
+    let own = formats_catalog("de").remove("{n} more tracks").expect("one of the fork's messages with a value");
+    assert_eq!(tr_format!("{n} more tracks", n = 3), own.replace("{n}", "3"));
     set_language(Locale::En);
     assert_eq!(tr("Exposure"), "Exposure");
 }
@@ -369,12 +384,7 @@ const UNPAINTABLE: [char; 4] = ['▸', '▾', '✕', '⋯'];
 
 #[test]
 fn translated_catalogs_do_not_use_missing_menu_triangles() {
-    let dir = lightcraft_testkit::manifest_dir(env!("CARGO_MANIFEST_DIR")).join("locales");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_none_or(|ext| ext != "json") {
-            continue;
-        }
+    for path in catalog_files("locales").into_iter().chain(catalog_files("locales/fork")) {
         let messages: BTreeMap<String, String> = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         for (source, text) in messages {
             for bad in UNPAINTABLE {
@@ -1525,12 +1535,16 @@ fn whats_new_lines() -> Vec<&'static str> {
         .collect()
 }
 
-/// `locales/<code>-formats.json` (the catalog `build.rs` compiles into `tr_format!`), without
-/// empty translations.
+/// `locales/<code>-formats.json` with the fork's `locales/fork/<code>-formats.json` over it (the catalog `build.rs`
+/// compiles into `tr_format!`), without empty translations.
 fn formats_catalog(code: &str) -> BTreeMap<String, String> {
-    let path = lightcraft_testkit::manifest_dir(env!("CARGO_MANIFEST_DIR")).join(format!("locales/{code}-formats.json"));
-    let mut messages: BTreeMap<String, String> =
-        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let root = lightcraft_testkit::manifest_dir(env!("CARGO_MANIFEST_DIR"));
+    let read = |folder: &str| -> BTreeMap<String, String> {
+        let path = root.join(folder).join(format!("{code}-formats.json"));
+        std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    };
+    let mut messages = read("locales");
+    messages.extend(read("locales/fork"));
     messages.retain(|_, text| !text.is_empty());
     messages
 }

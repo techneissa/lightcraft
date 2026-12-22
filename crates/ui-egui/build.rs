@@ -63,6 +63,7 @@ fn generate() -> Result<String, Box<dyn std::error::Error>> {
         let variant = variant_for(code)?;
         let mut messages: BTreeMap<String, String> =
             serde_json::from_str(&fs::read_to_string(&path)?).map_err(|error| format!("locales/{name}: {error}"))?;
+        messages.extend(fork_formats(&name)?);
         messages.retain(|_, translated| !translated.is_empty());
         catalogs.push((code.to_string(), variant, messages));
     }
@@ -97,6 +98,17 @@ fn generate() -> Result<String, Box<dyn std::error::Error>> {
         "pub(crate) use tr_format;\n",
     ));
     Ok(source)
+}
+
+/// The fork's own messages for one formats catalog (`locales/fork/<name>`), which win over the official file's.
+/// None when the fork has no file for that language.
+fn fork_formats(name: &str) -> Result<BTreeMap<String, String>, Box<dyn std::error::Error>> {
+    let path = PathBuf::from("locales/fork").join(name);
+    if !path.exists() {
+        return Ok(BTreeMap::new());
+    }
+    println!("cargo:rerun-if-changed={}", path.display());
+    Ok(serde_json::from_str(&fs::read_to_string(&path)?).map_err(|error| format!("{}: {error}", path.display()))?)
 }
 
 /// The About window's credits tables.
