@@ -518,9 +518,8 @@ size. Suggestions reserve room for the correction at smaller sizes as well, so s
 edge-to-edge crops may be unavailable. An empty list includes a `reason`, for example when the requested
 aspect ratio would remove too much of the picture.
 
-On desktop, **Crop Suggestions** in the Crop panel shows the outlines. Click one or focus it
-and press Enter to apply it. Drag the handles to refine it or use Undo to return to the
-previous crop. The desktop preview runs in the background.
+The desktop window does not show suggestions: they are for automation only. Use Undo to return
+to the previous crop.
 
 ## External controllers
 

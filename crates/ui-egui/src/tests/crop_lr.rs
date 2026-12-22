@@ -707,7 +707,7 @@ fn a_rejected_new_box_shows_no_size_readout() {
     let r = h.request("engine.execute", json!({"command": "crop.set", "params": {"rect": [0.1, 0.1, 0.6, 0.6]}}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
-    let r = h.request("ui.pointer", json!({"events": [{"kind": "down", "x": 0.75, "y": 0.7}, {"kind": "drag", "x": 0.8, "y": 0.75}]}), T);
+    let r = h.request("ui.pointer", json!({"events": [{"kind": "down", "x": 0.75, "y": 0.7}, {"kind": "drag", "x": 0.9, "y": 0.85}]}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.settle(SETTLE);
     assert!(has(&h, "cropSizeReadout"), "a box that fits shows its size");

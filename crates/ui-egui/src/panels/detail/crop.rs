@@ -1,4 +1,5 @@
 mod cursor;
+pub(super) mod fork;
 
 use super::geometry::CanvasMap;
 use super::{
@@ -23,7 +24,7 @@ pub(super) fn crop_overlay(
     id: PhotoId,
 ) {
     drop_foreign_crop_gesture(app, id);
-    end_stale_crop_gesture(app, ui, resp);
+    end_stale_crop_gesture(app, ui);
     // the selected guide belongs to this photo and to the Guided Upright tool, and to a guide
     // that still exists (a Delete after the last one leaves the selection behind)
     if app.ui.tool != "guidedUpright" || app.ui.selected_guide.is_some_and(|(photo, i)| photo != id.0 || i >= d.geometry.guides.len()) {
@@ -54,7 +55,7 @@ pub(super) fn crop_overlay(
         frame_crop_quad(d, frame).iter().map(|q| map.screen(*q)).collect()
     };
     // hold ⌘ and drag: draw a straighten line without leaving the crop tool
-    let cmd_drag = resp.drag_started() && ui.input(|i| i.modifiers.command);
+    let cmd_drag = fork::drag_starts(ui, resp) && ui.input(|i| i.modifiers.command);
     // denser guides while straightening — a rotate drag or a level line drawn by hand: judge the
     // level against a 4×4 grid inside the selection (the overlay guides are not on by default)
     let straighten_active =
@@ -226,7 +227,7 @@ impl CropView<'_> {
     /// Where the button went down, if it did: egui reports a drag only once the pointer has moved a
     /// few px, so the zone is where it went down, where the cursor showed it, not where it is now.
     fn press_origin(&self) -> Option<Pos2> {
-        if !self.resp.drag_started() {
+        if !fork::drag_starts(self.ui, self.resp) {
             return None;
         }
         self.ui.input(|i| i.pointer.press_origin()).or_else(|| self.resp.interact_pointer_pos())
@@ -243,6 +244,8 @@ impl CropView<'_> {
             return false;
         }
         let d = self.app.session.develop_of(self.id).unwrap_or_default();
+        // (kept as a place on the photo: the view may change under a held drag)
+        let grab = self.to_crop_space(q, d.crop.geometry.angle);
         let rotate = || {
             // Lightroom turns the photo, about its own centre; Photoshop turns the box, and the
             // pointer's angle is measured about the box's centre, not the photo's (an off-centre
@@ -251,12 +254,12 @@ impl CropView<'_> {
             Gesture::CropRotate { start_angle: d.crop.geometry.angle, last: (q - c).angle(), turn: 0.0, pivot: c, start_rect: d.crop.geometry.rect }
         };
         let gesture = match self.handles.iter().position(|h| h.distance(q) < 12.0) {
-            Some(handle) => Gesture::CropHandle { handle: handle as u8, start: d.crop.geometry.rect, angle: d.crop.geometry.angle },
+            Some(handle) => Gesture::CropHandle { handle: handle as u8, start: d.crop.geometry.rect, angle: d.crop.geometry.angle, grab },
             None if self.inside(q) => {
                 if self.lr {
-                    Gesture::CropPan { start_rect: d.crop.geometry.rect, pan0: self.app.ui.crop_pan_norm }
+                    Gesture::CropPan { start_rect: d.crop.geometry.rect, pan0: self.app.ui.crop_pan_norm, grab }
                 } else {
-                    Gesture::CropHandle { handle: 8, start: d.crop.geometry.rect, angle: d.crop.geometry.angle }
+                    Gesture::CropHandle { handle: 8, start: d.crop.geometry.rect, angle: d.crop.geometry.angle, grab }
                 }
             }
             // Lightroom style: a press in the strip around the box rotates — the straighten zone
@@ -266,10 +269,7 @@ impl CropView<'_> {
             // must fall on the photo itself, which is drawn turned by the angle and slid by the pan:
             // the flat `map.rect` would start a box in the corners the rotation cut away, or miss the
             // corners the rotation brings out.
-            None if self.lr && self.on_photo(q) => {
-                let origin = self.ui.input(|i| i.pointer.press_origin()).unwrap_or(q);
-                Gesture::CropNewBox { a0: self.to_crop_space(origin, d.crop.geometry.angle), applied: false }
-            }
+            None if self.lr && self.on_photo(q) => Gesture::CropNewBox { a0: grab, applied: false },
             None => rotate(),
         };
         self.app.gesture = Some(gesture);
@@ -288,29 +288,28 @@ impl CropView<'_> {
     fn drag(&mut self, q: Pos2) -> Option<f64> {
         let angle = self.angle;
         match self.app.gesture.clone() {
-            Some(Gesture::CropHandle { handle, start, angle }) => {
+            Some(Gesture::CropHandle { handle, start, angle, grab }) => {
                 // The crop model decides what the drag does (anchor, aspect lock, image bounds): see
                 // `lightcraft_geom::drag_crop`; the UI only reports where the pointer started and is.
-                let n = self.to_crop_space(q, angle);
-                let orig = self.ui.input(|i| i.pointer.press_origin()).map(|q0| self.to_crop_space(q0, angle)).unwrap_or(n);
                 // Shift keeps the current proportions for this drag only; the Lock toggle is untouched.
                 let keep_ratio = self.ui.input(|i| i.modifiers.shift);
+                let locked = keep_ratio || self.app.session.develop_of(self.id).is_some_and(|d| d.crop.aspect.is_some());
+                let n = fork::keep_a_box(self.map, handle, start, (grab, self.to_crop_space(q, angle)), locked);
                 let _ = self.app.run(
                     "crop.drag",
-                    json!({"handle": handle, "from": [orig.x, orig.y], "to": [n.x, n.y], "start": [start.x0, start.y0, start.x1, start.y1], "keepRatio": keep_ratio}),
+                    json!({"handle": handle, "from": [grab.x, grab.y], "to": [n.x, n.y], "start": [start.x0, start.y0, start.x1, start.y1], "keepRatio": keep_ratio}),
                 );
                 None
             }
-            Some(Gesture::CropPan { start_rect, .. }) => {
+            Some(Gesture::CropPan { start_rect, pan0, grab }) => {
                 // The frame is fixed: the applied rect moves opposite the pointer (the same `move`
                 // drag with the delta inverted), and the display slides by the applied delta, so the
                 // photo follows the pointer under the frame.
-                let n = self.to_crop_space(q, angle);
-                let orig = self.ui.input(|i| i.pointer.press_origin()).map(|q0| self.to_crop_space(q0, angle)).unwrap_or(n);
-                let inv = Point::new(2.0 * orig.x - n.x, 2.0 * orig.y - n.y);
+                let n = self.map.norm(q - fork::pan_on_screen(self.map, pan0));
+                let inv = Point::new(2.0 * grab.x - n.x, 2.0 * grab.y - n.y);
                 let _ = self.app.run(
                     "crop.drag",
-                    json!({"handle": "move", "from": [orig.x, orig.y], "to": [inv.x, inv.y], "start": [start_rect.x0, start_rect.y0, start_rect.x1, start_rect.y1], "keepRatio": false}),
+                    json!({"handle": "move", "from": [grab.x, grab.y], "to": [inv.x, inv.y], "start": [start_rect.x0, start_rect.y0, start_rect.x1, start_rect.y1], "keepRatio": false}),
                 );
                 // recorded with the rect it came from: a replaced interaction before the next draw
                 // would otherwise show the rect without the offset that goes with it
@@ -321,7 +320,10 @@ impl CropView<'_> {
                 let n = self.to_crop_space(q, angle);
                 // Shift holds the drawn proportions for this gesture (the Lock toggle is untouched)
                 let keep_ratio = self.ui.input(|i| i.modifiers.shift);
-                self.box_updated = self.app.run("crop.box", json!({"from": [a0.x, a0.y], "to": [n.x, n.y], "keepRatio": keep_ratio})).is_ok();
+                let crop = self.app.session.develop_of(self.id).unwrap_or_default().crop;
+                let ratio = (crop.aspect.is_some() || keep_ratio).then(|| crop.geometry.rect_px(self.frame.ow, self.frame.oh).aspect());
+                self.box_updated = fork::new_box(self.map, self.frame, angle, (a0, n), ratio, applied)
+                    .is_some_and(|n| self.app.run("crop.box", json!({"from": [a0.x, a0.y], "to": [n.x, n.y], "keepRatio": keep_ratio})).is_ok());
                 if self.box_updated && !applied {
                     self.app.gesture = Some(Gesture::CropNewBox { a0, applied: true });
                 }
@@ -361,15 +363,15 @@ impl CropView<'_> {
 
     /// The drag's pointer, when there is one.
     fn drag_pos(&self) -> Option<Pos2> {
-        if !self.resp.dragged() {
+        if !is_crop_gesture(&self.app.gesture) {
             return None;
         }
-        self.resp.interact_pointer_pos()
+        fork::drag_at(self.ui, self.resp)
     }
 
     fn stop(&mut self) {
         // (with no crop gesture left, the interaction the engine holds is not this drag's to end)
-        if self.resp.drag_stopped() && is_crop_gesture(&self.app.gesture) {
+        if is_crop_gesture(&self.app.gesture) && fork::drag_ends(self.app, self.ui) {
             // the release frame's rect is the pan's new reference: `crop_display` runs before the
             // drag applies, so it would read the last step as an outside change and drop the pan
             record_pan(self.app, self.id);
@@ -435,13 +437,10 @@ impl CropView<'_> {
 /// A crop drag cut short (the tool switched before the release, Guided Upright included) leaves its
 /// gesture behind: with no button held it is over. It ends like a release, so the drag becomes its
 /// own undo step instead of staying an open preview.
-fn end_stale_crop_gesture(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response) {
-    // the offscreen frame of a headless screenshot has no pointer of its own: it would take the
-    // window's held button for a release
-    if app.drawing_offscreen {
-        return;
-    }
-    if is_crop_gesture(&app.gesture) && !resp.drag_stopped() && !ui.input(|i| i.pointer.any_down()) {
+fn end_stale_crop_gesture(app: &mut LightcraftApp, ui: &egui::Ui) {
+    // (never in the offscreen frame of a headless screenshot, which has no pointer of its own: it would
+    // take the window's held button for a release)
+    if is_crop_gesture(&app.gesture) && fork::release_missed(app, ui) {
         let gesture = app.gesture.take();
         // the interaction is ended only when it is still the one this gesture began
         if app.crop_owner.take().is_some() {
@@ -481,7 +480,7 @@ fn finish_crop_gesture(app: &mut LightcraftApp, gesture: &Option<Gesture>) {
 /// Records the pan's offset together with the rect it describes (from the engine's current one).
 fn record_pan(app: &mut LightcraftApp, id: PhotoId) {
     let Some(rect) = app.session.develop_of(id).map(|d| d.crop.geometry.rect) else { return };
-    if let Some(Gesture::CropPan { start_rect, pan0 }) = &app.gesture {
+    if let Some(Gesture::CropPan { start_rect, pan0, .. }) = &app.gesture {
         let (c0, c1) = (start_rect.center(), rect.center());
         app.ui.crop_pan_norm = [pan0[0] + (c0.x - c1.x), pan0[1] + (c0.y - c1.y)];
     }
@@ -1029,6 +1028,9 @@ fn frame_crop_quad(d: &DevelopSettings, frame: &Frame) -> [Point; 4] {
 /// display's current rotation: 0 in the Photoshop style, the crop angle in the Lightroom style.
 /// `held`: drawn with ⌘ held in the crop tool, which stays active afterwards.
 fn straighten_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, held: bool, base: f64, frame: &Frame) {
+    if fork::drop_line(app, ui, resp, held) {
+        return;
+    }
     ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
     if !held && resp.double_clicked() {
         app.auto_straighten(ui.ctx());
@@ -1036,7 +1038,7 @@ fn straighten_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::R
         app.gesture = None;
         return;
     }
-    if resp.drag_started()
+    if fork::drag_starts(ui, resp)
         && let Some(q) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
     {
         app.gesture = Some(Gesture::StraightenLine { a: q });

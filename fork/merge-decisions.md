@@ -69,6 +69,11 @@ When both sides built the same feature (techneissa, 2026-12-01):
 - Background tasks: the fork's progress ring, not official's activity stack (`fork/activity-ring-only.md`).
 - Export: official's format dropdown plus the fork's separate animated-GIF button (`button:exportAnimatedGif`).
 - Point Color: official's place in Color Mixer (the fork's flyout is gone).
+- Crop Suggestions: not shown (techneissa, 2026-12-22); the engine's commands stay. Official's `crop_suggestions.rs`
+  stays as it is, without its `mod` line in `lib.rs`; its block in the Crop panel, its state in `Caches` and its four
+  `crop_suggestions_…` tests in `tests/masking.rs` are not taken.
+- Crop tool, Dragging moves: Frame is the default (techneissa, 2026-12-22). The primary button alone drags the crop or
+  draws the level line, and no drag leaves a box thinner than 20 points on screen (`panels/detail/crop/fork.rs`).
 - Filter bar ▸ Type: the fork's searchable list, as the other filters (official's is a plain menu) (2026-12-13).
 - A question or window the fork opens over Settings (a model download, LightCraft Updates) is a framework dialog
   (`dialogs::question`): an egui window lies behind the framework's dialogs and takes no clicks.

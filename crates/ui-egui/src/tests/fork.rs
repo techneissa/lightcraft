@@ -6,6 +6,7 @@ mod own_copies;
 pub(crate) use own_copies::is_replaced;
 
 mod crop_auto;
+mod crop_move;
 mod crop_steady;
 
 #[path = "book.rs"]
