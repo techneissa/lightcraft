@@ -250,8 +250,6 @@ impl ScopeMeasurement {
     }
 }
 
-impl Look {}
-
 pub struct Tex {
     /// Frame geometry and crop mode captured when these pixels were requested.
     pub look: Option<Look>,
