@@ -9,7 +9,8 @@ use lightcraft_raster::resample::{Filter, weights};
 
 use crate::ctx::{Buf, groups2};
 use crate::render::{
-    BOX_DIRECT_MAX, Cx, box_chunk, gaussian_at, guided_at, guided_coeffs_at, joint_band, joint_halo, map, median_hv, nrcj, pack_taps, resize_with,
+    BOX_DIRECT_MAX, Cx, JointBand, box_chunk, gaussian_at, guided_at, guided_coeffs_at, joint_band, joint_halo, map, median_hv, nrcj, pack_taps,
+    resize_with,
 };
 
 /// `[x0, y0, x1, y1)` in pixels of the whole image.
@@ -265,6 +266,9 @@ pub(crate) fn denoise_reach(plan: &Plan<'_>) -> Reach {
 /// The scales of the joint colour NR (`render::color_nr_joint`) in `plan`, when it takes the colour step (empty when
 /// it then filters nothing, as `render::denoise` leaves the image).
 fn joint_scales(plan: &Plan<'_>) -> Option<Vec<(usize, f32)>> {
+    if lightcraft_pipeline::draft_fast_colour_nr(plan) {
+        return None;
+    }
     let (_, col) = local::nr_params(&plan.settings, plan.detail_scale);
     if col.is_none() || !local::joint_colour_nr(&plan.settings) {
         return None;
@@ -296,7 +300,8 @@ fn colour_joint(cx: &mut Cx<'_>, part: &Part<'_>, plan: &Plan<'_>, noise: Option
         return None;
     }
     let img = cut(cx, part, &r)?;
-    let filtered = joint_band(cx, &img, rw, 0, rh, &noise, nrc_joint::speck_brake(amount), &scales);
+    let filtered =
+        joint_band(cx, &JointBand { img: &img, w: rw, b0: 0, bh: rh, noise: &noise, brake: nrc_joint::speck_brake(amount), plan: &scales });
     let n = area(&r);
     let o = cx.gpu.buffer(3 * n);
     nrcj(cx, "nrcj_recon", n, &[n as u32, strength.to_bits(), 0, 0], &img, Some(&filtered), &o);

@@ -811,7 +811,22 @@ pub fn try_render_shared(
 /// otherwise pixels as from [`render`]. `None`: render on the CPU instead.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn render_display(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest, stages: Option<&StageCache>) -> Option<Output> {
-    run(src, info, s, req, stages, false, render::Want::Display).ok()
+    render_display_for(src, info, s, req, stages, None, None)
+}
+
+/// [`render_display`], optionally shrinking the texture on the device to `fit` (Lanczos3, as
+/// [`try_render_fit`]) and applying a matrix/TRC display profile's per-channel `curves` table.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn render_display_for(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    stages: Option<&StageCache>,
+    fit: Option<(usize, usize)>,
+    curves: Option<&[[u8; 256]; 3]>,
+) -> Option<Output> {
+    run(src, info, s, req, stages, false, render::Want::Display { fit, curves }).ok()
 }
 
 /// The planes `ask` names, as [`render`] would evaluate the masks for `req` (each with its Amount applied), without finishing the

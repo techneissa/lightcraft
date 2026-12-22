@@ -148,7 +148,7 @@ fn flatten(
     }
     let key = format!("local:{place}\u{1f}{path}");
     let id = format!("local:{path}");
-    rows.push(SideRow::new(id, "folder", name).key(key.clone()).depth(depth).group(open, format!("folderToggle:{path}")).tip(path));
+    rows.push(SideRow::new(id, "folder", name).key(key.clone()).depth(depth).group(open, format!("folderToggle:{path}")));
     meta.insert(key, Meta { path: path.to_string(), name: name.to_string(), depth, transient, place: place.to_string() });
     if open && depth < MAX_DEPTH.min(8) {
         for (n, p) in subfolders(ui, path).iter() {
@@ -291,9 +291,21 @@ fn folder_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Meta) {
         move_folder_item(app, ui, path);
     }
     reveal_item(app, ui, path);
+    if entry("local", crate::i18n::tr("Copy Path")).widget("local:copyPath").show(ui) {
+        ui.ctx().copy_text(path.to_string());
+    }
+    if entry("local", crate::i18n::tr("Copy Folder Name")).widget("local:copyName").show(ui) {
+        ui.ctx().copy_text(folder_name(path, name));
+    }
     if let Some(held) = &held {
         synchronize_item(app, ui, &held.0, &held.1);
     }
+}
+
+/// The folder's own name on disk (`2026-12-16` for `/…/26 Dec/2026-12-16`); a place shown under
+/// a translated label (Home, Pictures) copies its real name, and a disk root its label.
+fn folder_name(path: &str, label: &str) -> String {
+    std::path::Path::new(path).file_name().map_or_else(|| label.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 /// The list behind "Show N hidden locations": each place by name (its path on hover), then

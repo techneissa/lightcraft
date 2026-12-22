@@ -200,8 +200,9 @@ walks the drive.
   RTX 5070 vs 4.3–5.2 ms on 32 CPU threads (`crates/gpu/tests/it/thumbs_bench.rs`), and the cores stay
   free for raw decoding.
 - 8-bit renders take the GPU path with LUT profiles (the `.cube` table rides in the kernel's
-  `aux` buffer, trilinear like `Lut3d::apply`, after grain), masks with Refine Edges (a cross
-  guided filter on log luminance, blended by √refine before the mask's invert and amount) and soft
+  `aux` buffer, trilinear like `Lut3d::apply`, after grain), masks with Refine Edges (a colour
+  guided filter on the photo, moving the alpha only near the mask's edge where the photo has an edge to
+  follow, `masks::refine_moves`, before the mask's invert and amount) and soft
   proofs into a colour space (proof-space gamut mapping and both gamut warnings, into an output
   space or a display). The float HDR render (`OutputDepth::F32Hdr`) takes the GPU path too: the
   `finish` kernel keeps values up to the edit's peak, encodes with the exact sRGB curve and writes

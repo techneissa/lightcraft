@@ -155,6 +155,20 @@ impl DisplayProfile {
         !matches!(self.correction, Correction::None)
     }
 
+    /// Per-channel proxy → device tone-curve tables for a matrix/TRC profile whose curves differ
+    /// from sRGB (`None` for sRGB-curve matrix profiles and LUT-based CMS profiles).
+    pub fn curves(&self) -> Option<&[[u8; 256]; 3]> {
+        match &self.correction {
+            Correction::Curves(t) => Some(t),
+            Correction::None | Correction::Cms(_) => None,
+        }
+    }
+
+    /// Whether [`correct`](Self::correct) needs a full CMS transform (LUT-based display profiles).
+    pub fn is_cms(&self) -> bool {
+        matches!(self.correction, Correction::Cms(_))
+    }
+
     /// A render in the display's primaries with the sRGB curve (the pipeline's display target) →
     /// the display's device values, in place.
     pub fn correct(&self, img: &mut Rgba8) -> Result<(), String> {

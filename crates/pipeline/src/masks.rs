@@ -655,8 +655,20 @@ impl SegGrid {
     /// The bilinearly sampled logit at normalized image point `n` (cell centres at
     /// `(i + 0.5) / side` of the rectangle).
     pub fn logit(&self, n: Point) -> f32 {
+        self.bilinear(n, |l| l)
+    }
+
+    /// The bilinearly sampled coverage at normalized image point `n`: each cell's coverage, not its logit, interpolated.
+    /// A grid drawn from the photo ([`REFINED`]) keeps each cell's mean coverage, so this reads between two cells'
+    /// coverages, as the photo's edge was.
+    pub fn coverage(&self, n: Point) -> f32 {
+        self.bilinear(n, |l| 1.0 / (1.0 + (-l).exp()))
+    }
+
+    /// The cells' values `f` of their logits, sampled bilinearly at `n`.
+    fn bilinear(&self, n: Point, f: impl Fn(f32) -> f32) -> f32 {
         let side = self.side;
-        let at = |x: usize, y: usize| self.logits.get(y.min(side - 1) * side + x.min(side - 1)).copied().unwrap_or(-16.0);
+        let at = |x: usize, y: usize| f(self.logits.get(y.min(side - 1) * side + x.min(side - 1)).copied().unwrap_or(-16.0));
         let u = (n.x - self.r[0]) / (self.r[2] - self.r[0]);
         let v = (n.y - self.r[1]) / (self.r[3] - self.r[1]);
         let (fx, fy) = ((u * side as f64 - 0.5) as f32, (v * side as f64 - 0.5) as f32);
@@ -711,14 +723,18 @@ fn sample_seg(seg: Option<&SegMask>, detail: &[SegMask], gain: f32, frame: &Fram
     if coarse.is_none() && patches.is_empty() {
         return;
     }
-    let m = frame.out_to_mask(w, h);
-    for_rows(&mut out.data, w, |y, row| {
-        for (x, v) in row.iter_mut().enumerate() {
-            let n = m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
-            let fine = patches.iter().filter(|p| p.contains(n)).map(|p| p.logit(n)).reduce(f32::max);
-            *v = fine.or_else(|| coarse.as_ref().map(|c| c.logit(n))).unwrap_or(-16.0) * gain;
-        }
-    });
+    if coarse.iter().chain(&patches).all(|g| g.exact) {
+        sample_coverage(coarse.as_ref(), &patches, gain, frame, w, h, out);
+    } else {
+        let m = frame.out_to_mask(w, h);
+        for_rows(&mut out.data, w, |y, row| {
+            for (x, v) in row.iter_mut().enumerate() {
+                let n = m.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+                let fine = patches.iter().filter(|p| p.contains(n)).map(|p| p.logit(n)).reduce(f32::max);
+                *v = fine.or_else(|| coarse.as_ref().map(|c| c.logit(n))).unwrap_or(-16.0) * gain;
+            }
+        });
+    }
     // (fork, `fork/select-people.md`: a Select People part's pixels are each filtered with the window of the grid that
     // gave their logit, so a small face's finer grid keeps its edge)
     if people::is_people(seg, detail) {
@@ -736,6 +752,48 @@ fn sample_seg(seg: Option<&SegMask>, detail: &[SegMask], gain: f32, frame: &Fram
         guided_cross_fast(log_l, out, (SEG_WINDOW * cell) as f32, SEG_EPS, |mean| 1.0 - smooth(3.0 * gain, 7.0 * gain, mean.abs()));
     }
     out.map_in_place(|l| 1.0 / (1.0 + (-l).exp()));
+}
+
+/// [`sample_seg`] for grids drawn from the photo ([`SegGrid::exact`]): their coverage, interpolated as coverage
+/// ([`SegGrid::coverage`]), as logits (times `gain`). Where a pixel spans more than a cell (a fitted view of a fine
+/// grid) it takes the mean coverage of up to 4 × 4 points over it, so each pixel reads the share of it the grid
+/// covers.
+fn sample_coverage(coarse: Option<&SegGrid>, patches: &[SegGrid], gain: f32, frame: &Frame, w: usize, h: usize, out: &mut Plane) {
+    let m = frame.out_to_mask(w, h);
+    let at = |x: f64, y: f64| {
+        let n = m.apply(Point::new(x, y));
+        let fine = patches.iter().filter(|p| p.contains(n)).map(|p| p.coverage(n)).reduce(f32::max);
+        fine.or_else(|| coarse.map(|c| c.coverage(n))).unwrap_or(0.0)
+    };
+    // points a side over a pixel: as many as the finest grid has cells over it (at most 4)
+    let finest = coarse.into_iter().chain(patches).map(|g| g.cell_px(frame, w)).fold(f64::INFINITY, f64::min);
+    let k = if finest.is_finite() && finest < 1.0 { (1.0 / finest.max(0.25)).ceil() as usize } else { 1 };
+    let to_logit = |c: f32| {
+        let c = if c.is_finite() { c.clamp(1e-7, 1.0 - 1e-7) } else { 0.0 };
+        (c / (1.0 - c)).ln() * gain
+    };
+    for_rows(&mut out.data, w, |y, row| {
+        let y = y as f64;
+        for (x, v) in row.iter_mut().enumerate() {
+            let x = x as f64;
+            let centre = at(x + 0.5, y + 0.5);
+            // (a pixel whose corners read what its centre does holds no edge: its centre is its mean)
+            let plain = k == 1 || [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].iter().all(|(dx, dy)| (at(x + dx, y + dy) - centre).abs() < 1e-3);
+            let c = if plain {
+                centre
+            } else {
+                let step = 1.0 / k as f64;
+                let mut sum = 0.0;
+                for j in 0..k {
+                    for i in 0..k {
+                        sum += at(x + (i as f64 + 0.5) * step, y + (j as f64 + 0.5) * step);
+                    }
+                }
+                sum / (k * k) as f32
+            };
+            *v = to_logit(c);
+        }
+    });
 }
 
 /// Clears `out` (a `w × h` plane of `frame`) outside `r`, normalized `[x0, y0, x1, y1]` mask coordinates.
@@ -1172,7 +1230,8 @@ pub const REFINE_EPS: f32 = 0.004;
 /// Refine Edges' guided-filter window sigma (px) at `refine` (0..100) on a `w × h` frame: rises
 /// smoothly up to 4 % of the output long edge (`k^1.3`, at least 0.85 px) so low-to-mid values
 /// stay localized to the edge while high values still reach across wide soft transitions. Scales
-/// with output resolution so previews and exports match.
+/// with output resolution so previews and exports match. Only the windows that straddle the mask's
+/// edge move it ([`refine_reach`]).
 pub fn refine_sigma(frame: &Frame, w: usize, h: usize, refine: f64) -> f32 {
     let k = (refine / 100.0).clamp(0.0, 1.0) as f32;
     (0.04 * frame.output_long(w, h) as f32 * k.powf(1.3)).max(0.85)
@@ -1221,6 +1280,7 @@ pub fn guided_color(img: &Rgb32f, p: &Plane, sigma: f32, eps: f32) -> Plane {
 
     let mut a = Rgb32f::new(w, h);
     let mut b = Plane::new(w, h);
+    let mut reach = Plane::new(w, h);
     for i in 0..p.data.len() {
         let m = mi.data[i];
         let m_p = mp.data[i];
@@ -1251,18 +1311,54 @@ pub fn guided_color(img: &Rgb32f, p: &Plane, sigma: f32, eps: f32) -> Plane {
         };
         a.data[i] = k;
         b.data[i] = m_p - (k[0] * m[0] + k[1] * m[1] + k[2] * m[2]);
+        reach.data[i] = refine_reach(m_p, (s00 + s11 + s22) / 3.0 - eps, eps);
     }
     drop((mi, mp, mip, mii_d, mii_o));
     let ma = gaussian(&a, sigma);
     let mb = gaussian(&b, sigma);
+    let mr = gaussian(&reach, sigma);
+    let near = gaussian(p, refine_band(sigma));
     let mut q = Plane::new(w, h);
     for i in 0..q.data.len() {
         let g = guide.data[i];
         let k = ma.data[i];
         let v = k[0] * g[0] + k[1] * g[1] + k[2] * g[2] + mb.data[i];
-        q.data[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { p.data[i] };
+        let old = p.data[i];
+        q.data[i] = if v.is_finite() { old + refine_moves(mr.data[i], near.data[i]) * (v.clamp(0.0, 1.0) - old) } else { old };
     }
     q
+}
+
+/// How much of the filter's change a pixel takes, from the mean `reach` of the windows that hold it ([`refine_reach`]:
+/// all of it once a third of them straddle an edge, as most windows near a mask's edge hold only one side of it) and
+/// the mask's alpha `near` it, blurred over [`refine_band`]: only a pixel close to the mask's own edge, or inside a soft
+/// one, moves (a hard mask's subject keeps its texture out of the mask a little way in).
+#[inline]
+pub fn refine_moves(reach: f32, near: f32) -> f32 {
+    let near = 1.0 - (2.0 * near - 1.0).abs();
+    if near.is_finite() { ((3.0 * reach).clamp(0.0, 1.0) * near).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+/// The blur (Gaussian sigma, px) of the alpha that says how close a pixel is to the mask's edge ([`refine_moves`]), for
+/// Refine Edges' window `sigma`: half of it.
+#[inline]
+pub fn refine_band(sigma: f32) -> f32 {
+    (0.5 * sigma).max(0.5)
+}
+
+/// How far Refine Edges may move the alpha in a window, from the window's mean alpha `m_p` and the guide's
+/// mean per-channel variance `var` there (`eps`: [`REFINE_EPS`]): only where the window straddles the mask's edge (mean
+/// alpha between 0 and 1) and the photo has an edge to follow (variance well over `eps`). A window wholly inside or
+/// outside the mask, or over a flat part of the photo, keeps the alpha as it was: no texture printed into the mask, no
+/// glow spread over a plain sky. Averaged over the windows that hold a pixel, as the filter's coefficients are.
+#[inline]
+pub fn refine_reach(m_p: f32, var: f32, eps: f32) -> f32 {
+    // (squared: a window mostly on one side moves little, so a subject's texture near its edge stays out of the mask)
+    let unsure = (1.0 - (2.0 * m_p - 1.0).abs()).powi(2);
+    // (sensor noise over a plain sky reads as no edge at all)
+    let var = var.max(0.0);
+    let edge = smooth(0.02, 0.3, var / (var + eps));
+    if unsure.is_finite() && edge.is_finite() { (unsure * edge).clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// Guided filter of `p` steered by `guide` (He et al.), clamped to 0..1: `p`'s edges snap to the
@@ -1347,6 +1443,8 @@ mod tests;
 mod tests_cache;
 #[cfg(test)]
 mod tests_color_range;
+#[cfg(test)]
+mod tests_edges;
 #[cfg(test)]
 mod tests_grid;
 #[cfg(test)]

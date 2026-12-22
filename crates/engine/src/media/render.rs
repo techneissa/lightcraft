@@ -751,11 +751,13 @@ impl RenderJob {
                         slide_photo: None,
                     };
                 }
-                let pixels_needed =
-                    self.cache.is_some() || self.display.is_some() || (self.view_cache.is_some() && self.request.quality == Quality::Full);
+                let display_needs_cpu = self.display.as_ref().is_some_and(|d| d.profile.is_cms());
+                let pixels_needed = self.cache.is_some() || display_needs_cpu || (self.view_cache.is_some() && self.request.quality == Quality::Full);
                 crate::media::dirty::Patch::clear();
+                let on_screen_fit = self.display_fit.filter(|_| self.request.quality == Quality::Full);
+                let on_screen_curves = self.display.as_ref().and_then(|d| d.profile.curves());
                 let frame = (self.on_screen && !pixels_needed && gpu && !self.stages_readonly)
-                    .then(|| develop_on_screen(src, &info, &self.settings, &request, self.stages.as_deref()));
+                    .then(|| develop_on_screen(src, &info, &self.settings, &request, self.stages.as_deref(), on_screen_fit, on_screen_curves));
                 let mut fitted: Option<Rgba8> = None;
                 let (mut rendered, gpu_fallback) = match frame {
                     Some(OnScreen::Frame(frame, histogram)) => {
@@ -773,7 +775,7 @@ impl RenderJob {
                             gpu_fallback: None,
                             loaded: (!was_loaded).then_some(source),
                             quick: None,
-                            display: None,
+                            display: self.display.as_ref().map(|d| d.id()),
                             frame: Some(frame),
                             mask_planes: None,
                             changed: None,
@@ -1147,9 +1149,17 @@ enum OnScreen {
 
 /// [`develop`] for a render that is only drawn: a texture on the window's device when the GPU
 /// renderer can hand one over, else the pixels.
-fn develop_on_screen(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, req: &RenderRequest, stages: Option<&StageCache>) -> OnScreen {
+fn develop_on_screen(
+    src: &Arc<Rgb32f>,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    req: &RenderRequest,
+    stages: Option<&StageCache>,
+    fit: Option<(usize, usize)>,
+    curves: Option<&[[u8; 256]; 3]>,
+) -> OnScreen {
     #[cfg(not(target_arch = "wasm32"))]
-    match lightcraft_gpu::render_display(src, info, s, req, stages) {
+    match lightcraft_gpu::render_display_for(src, info, s, req, stages, fit, curves) {
         // an HDR edit's histogram shows the HDR range, as `develop_reporting` gives it
         Some(lightcraft_gpu::Output::Display { frame, histogram }) => {
             OnScreen::Frame(frame, lightcraft_pipeline::hdr_histogram(src, info, s, req).unwrap_or(histogram))
@@ -1166,5 +1176,8 @@ fn develop_on_screen(src: &Arc<Rgb32f>, info: &SourceInfo, s: &DevelopSettings, 
         }
     }
     #[cfg(target_arch = "wasm32")]
-    OnScreen::Pixels(develop(src, info, s, req, stages, false))
+    {
+        let _ = (fit, curves);
+        OnScreen::Pixels(develop(src, info, s, req, stages, false))
+    }
 }

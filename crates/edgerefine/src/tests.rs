@@ -238,3 +238,58 @@ fn closing_seams_fills_thin_dips_inside_and_keeps_wide_gaps() {
     assert!(a.data[20 * w + 50] < 0.01, "the wide gap stays open");
     assert!(a.data[20 * w + 2] < 0.01 && a.data[20 * w + 77] < 0.01, "outside stays out");
 }
+
+/// A part of the subject coloured between it and a plain background (a pale rim along its edge, a lit
+/// border) is no mix of the two: snapping keeps it selected where the selection was sure of it.
+#[test]
+fn a_pale_rim_inside_the_edge_stays_selected() {
+    let (w, h) = (240usize, 160usize);
+    // a dark block (x < 120) with a 4 px rim halfway to the light background just inside its right edge
+    let colour = |x: usize| {
+        if x >= 120 {
+            [200u8, 200, 200]
+        } else if (112..116).contains(&x) {
+            [130u8, 130, 130]
+        } else {
+            [60u8, 60, 60]
+        }
+    };
+    let rgb: Vec<u8> = (0..w * h).flat_map(|i| colour(i % w)).collect();
+    let truth: Vec<f32> = (0..w * h).map(|i| if i % w < 120 { 1.0 } else { 0.0 }).collect();
+    let n = 40; // 6 px cells
+    let mut alpha = alpha_of(&grid_of(&truth, w, h, n, 10.0), n, w, h);
+    let before = alpha.clone();
+    snap(&Rgb { data: &rgb, w, h }, &mut alpha, radius_for(6.0), &|| false).expect("not stopped");
+    for x in 112..116 {
+        let (was, now) = (before.data[80 * w + x], alpha.data[80 * w + x]);
+        if was > 0.95 {
+            assert!(now > 0.9, "rim pixel {x}: {was} became {now}");
+        }
+    }
+    // and the edge itself still lands on the photo's
+    assert!(alpha.data[80 * w + 118] > 0.5 && alpha.data[80 * w + 121] < 0.5, "{} / {}", alpha.data[80 * w + 118], alpha.data[80 * w + 121]);
+}
+
+/// A pixel of the plain sky the selection holds almost wholly (a coarse edge spilling a few pixels out) is the sky's
+/// colour: snapping clears it, however sure the selection was of it.
+#[test]
+fn sky_coloured_pixels_the_selection_spilled_onto_are_cleared() {
+    let (w, h) = (240usize, 160usize);
+    let rgb: Vec<u8> = (0..w * h).flat_map(|i| if i % w < 120 { [60u8, 60, 60] } else { [200u8, 200, 200] }).collect();
+    // sure inside up to x = 120, then four sky pixels held at 88 to 97 %, then the sure sky
+    let spill = [0.97f32, 0.94, 0.91, 0.88];
+    let data = (0..w * h)
+        .map(|i| match i % w {
+            x if x < 120 => 1.0,
+            x if x < 124 => spill[x - 120],
+            _ => 0.0,
+        })
+        .collect();
+    let mut alpha = Alpha { w, h, data };
+    snap(&Rgb { data: &rgb, w, h }, &mut alpha, radius_for(6.0), &|| false).expect("not stopped");
+    for x in 120..124 {
+        let a = alpha.data[80 * w + x];
+        assert!(a < 0.1, "sky pixel {x} held at {} stays at {a}", spill[x - 120]);
+    }
+    assert!(alpha.data[80 * w + 110] > 0.95, "inside: {}", alpha.data[80 * w + 110]);
+}

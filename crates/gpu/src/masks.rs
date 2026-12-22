@@ -531,16 +531,23 @@ fn guided_color(cx: &mut Cx<'_>, lin: &Buf, p: &Buf, (w, h): (usize, usize), cut
     drop(ii_d);
     let mii_o = gaussian_at(cx, &ii_o, (w, cut.rows), 3, sigma, whole);
     drop(ii_o);
-    let (a, b) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(n));
+    // (b and Refine Edges' reach, interleaved: `masks::refine_reach`)
+    let (a, b) = (cx.gpu.buffer(3 * n), cx.gpu.buffer(2 * n));
     cx.run("cguided_ab", &[n as u32, eps.to_bits()], &[Some(&mi), Some(&mp), Some(&mip), Some(&mii_d), Some(&mii_o), Some(&a), Some(&b)], groups1(n));
     drop((mi, mp, mip, mii_d, mii_o));
     let ma = gaussian_at(cx, &a, (w, cut.rows), 3, sigma, whole);
     drop(a);
-    let mb = gaussian_at(cx, &b, (w, cut.rows), 1, sigma, whole);
+    let mb = gaussian_at(cx, &b, (w, cut.rows), 2, sigma, whole);
     drop(b);
+    let near = gaussian_at(cx, p, (w, cut.rows), 1, lightcraft_pipeline::masks::refine_band(sigma), whole);
     let q = cx.gpu.buffer(n);
     let unused = cx.gpu.buffer(1);
-    cx.run("cguided_apply", &[n as u32, mix.to_bits()], &[Some(&gi), Some(p), Some(&ma), Some(&mb), None, Some(&q), Some(&unused)], groups1(n));
+    cx.run(
+        "cguided_apply",
+        &[n as u32, mix.to_bits()],
+        &[Some(&gi), Some(p), Some(&ma), Some(&mb), Some(&near), Some(&q), Some(&unused)],
+        groups1(n),
+    );
     q
 }
 
