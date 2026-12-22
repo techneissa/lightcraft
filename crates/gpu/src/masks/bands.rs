@@ -336,4 +336,5 @@ fn note_band(cx: &mut Cx<'_>, buf: &Buf, (y0, rows): (usize, usize), (w, np): (u
 }
 
 #[cfg(test)]
+#[path = "bands/tests.rs"]
 mod tests;

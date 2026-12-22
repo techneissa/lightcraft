@@ -9,7 +9,8 @@ use lightcraft_develop::{DevelopSettings, controls};
 use lightcraft_pipeline::{RenderRequest, SourceInfo};
 use lightcraft_raster::Rgb32f;
 
-use super::{Cx, sample, source_cut};
+use super::source::source_cut;
+use crate::render::{Cx, sample};
 
 #[test]
 fn the_device_resamples_a_reshaped_face_like_the_cpu() {
