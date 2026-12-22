@@ -4,8 +4,8 @@
 #
 # The official update is merged once a week, on Monday (techneissa, 2026-11-05), or by hand with the input
 # `merge` (Actions ▸ Fork build ▸ Run workflow). Every push to `custom` builds it without merging. A merge that
-# clashes outside the two docs files is left out: `custom` is built as it is, so the Mac always gets techneissa's
-# newest features, and an agent merges the official update later (the `craftupdate` skill). Tuesday to Sunday an
+# clashes is left out: `custom` is built as it is, so the Mac always gets techneissa's newest features, and an agent
+# merges the official update later (`fork/merging.md`, the `craftupdate` skill). Tuesday to Sunday an
 # agent only writes down what is coming, in the issue "Upstream merge pending".
 name: Fork build
 
@@ -72,31 +72,10 @@ jobs:
           else
             if ! git merge --no-edit upstream/main; then
               left="$(git diff --name-only --diff-filter=U)"
-              others="$(printf '%s\n' "$left" | grep -vxE 'docs/whats-new\.md|docs/parity-checklist\.md' || true)"
-              if [ -n "$others" ]; then
-                git merge --abort
-                echo "::warning::The official update and techneissa's features both changed: $(echo $others). Building custom without the official update; ask an agent to update the app to merge it."
-                echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-              # docs only: keep both sides, the update's first (the parity "Last updated" line: the update's)
-              for f in $left; do
-                python3 - "$f" <<'PY'
-          import re, sys
-          path = sys.argv[1]
-          s = open(path).read()
-          def fix(m):
-              ours, theirs = m.group(1), m.group(2)
-              if ours.startswith('> **Last reviewed:**') and theirs.startswith('> **Last reviewed:**'):
-                  return theirs
-              return theirs + ('\n' if path.endswith('whats-new.md') else '') + ours
-          s = re.sub(r'^<<<<<<< [^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n', fix, s, flags=re.S | re.M)
-          open(path, 'w').write(s)
-          PY
-              done
-              if grep -q '^<<<<<<<' $left; then git merge --abort; echo "::error::Could not merge the docs."; exit 1; fi
-              git add -A docs
-              git commit --no-edit
+              git merge --abort
+              echo "::warning::The official update and techneissa's features both changed: $(echo $left). Building custom without the official update; ask an agent to update the app to merge it."
+              echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+              exit 0
             fi
             git push origin HEAD:custom
           fi
