@@ -1,22 +1,22 @@
-//! LightCraft's develop slider row in this fork's own design: the name, a track with ticks and a teardrop thumb, and
-//! the value, on one line (`label_column` keeps the columns in place). The official app draws the Craft framework's
-//! `SliderField` here; this file keeps its functions ([`slider_row`], [`field`], [`slider_salted`] and the rest) so
-//! the panels call either design the same way. Gestures: a drag or click on the track, Shift for a fine drag, a
-//! click on the value to type one (Return applies, Escape restores), a drag on the value to scrub it, a double-click
-//! on the name or the thumb to reset, the vertical arrows of a hovered or focused row (Shift: five nudges), sideways
-//! and armed wheel nudges, Escape to abandon a drag, and a right-click for the tab's Favorites.
+//! LightCraft's develop slider row on the framework's `SliderField`: the caption and the typed value on one line
+//! over the track, as in Lightroom. The framework owns the gestures: a drag or click on the track, Shift for a
+//! fine drag, a click on the value to type one (Return applies, Escape restores), a drag on the value or the
+//! caption to scrub it, a double-click on the caption or the thumb to reset, the vertical arrows of a hovered or
+//! focused row (Shift: five nudges), sideways and armed wheel nudges, and AccessKit increment and decrement.
+//! This module keeps LightCraft's own words: the control's steps and nudges, its typed-value grammar
+//! ([`super::typed_value`]), the Kelvin temperature track, the coloured tracks and the automation names
+//! (`slider:`, `sliderValue:`, `sliderField:`, `sliderLabel:`, `sliderThumb:`).
 
-use craft::behavior::{CancelReason, EditEvent, EditEvents, GestureId, Mixed};
-use egui::{Align2, Color32, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
-use lightcraft_develop::{ControlSpec, KelvinScale};
+use craft::behavior::{EditEvent, EditEvents, Mixed, NumberCodec, Proposal, Reader};
+use craft::ui::contract::{Bind, MemoProps, MemoView, Outbox, Props as _, Show as _, Sizing};
+use craft::ui::form::{FieldDecimals, SliderField};
+use craft::ui::runtime::env::{WheelScope, with_env};
+use craft::ui::runtime::keys::{ScalarKeyPolicy, ScalarKeyTrigger};
+use craft::ui::value_drag::{DragModifier, DragModifiers, SliderScale, TrackFace};
+use egui::{Rect, Ui};
+use lightcraft_develop::{ControlSpec, KelvinScale, Track};
 
-use super::{
-    accessibility_nudge, label_column, lerp, measuring, note_slider_focus, nudged, register, shown_value, take_escape, track_stops, typed_value,
-    wheel_nudges,
-};
-use crate::theme::Tokens;
-
-/// What a slider did this pass.
+/// What a slider did this pass, as one summary of the framework's edit stream.
 #[derive(Default, Debug, Clone, Copy)]
 pub struct SliderOut {
     /// The value to show and store now: a drag's or scrub's live value, a typed or stepped one, or the value an
@@ -26,17 +26,16 @@ pub struct SliderOut {
     pub drag_started: bool,
     /// The gesture ended with its value: the undo step closes.
     pub drag_stopped: bool,
-    /// The gesture was abandoned (Escape during a drag): what it changed goes back.
+    /// The gesture was abandoned (Escape during a drag, the row going away): what it changed goes back.
     pub cancelled: bool,
-    /// A double-click reset the control to its default (`value` holds it). Also a whole change.
-    pub reset: bool,
 }
 
 /// The crop angle: the one control whose value reads `+1.40°` (a sign, two decimals, the degree sign) and that is also
-/// registered as `cropAngleField`.
+/// registered as `cropAngleField`. Everything that makes its row look or behave differently is keyed on this id, which
+/// the row's memo key already holds (`spec_key`).
 const CROP_ANGLE: &str = "crop.angle";
 
-/// How far a scrub of the crop angle's value moves it per point, in degrees.
+/// How far a scrub of the crop angle's value or caption moves it per point, in degrees.
 const ANGLE_SCRUB: f64 = 0.05;
 
 /// The instruction a slider's value gives on hover and to screen readers.
@@ -51,20 +50,44 @@ pub(crate) struct Row<'a> {
     pub label: Option<&'a str>,
     /// Keeps a typed draft or a gesture with what it edits (the photo): a new owner starts afresh.
     pub salt: egui::Id,
-    /// The key what the row draws is recorded under (`inspect::recorded`), for a panel whose callers read it.
+    /// The key the row's parts are recorded under (`inspect::recorded`), for a panel whose callers read them;
+    /// by default one derived from the row's id.
     pub record: Option<egui::Id>,
 }
 
-/// What [`field`] showed, as the framework's edit events.
+/// What [`field`] showed. The events are the pass's own: a pass that replays a settled row has none.
 pub(crate) struct Shown {
     pub events: EditEvents<f64>,
-    /// The track's widget id, for adapters that route keys to a row themselves.
+    /// The track's component id, for adapters that route keys to a row themselves.
     pub track: Option<egui::Id>,
 }
 
-/// [`slider`], its state kept apart per `salt` (the photo it edits).
-pub(crate) fn slider_salted(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label: Option<&str>, salt: egui::Id) -> SliderOut {
-    slider_row(ui, &Row { spec, value, enabled, label, salt, record: None })
+/// A slider row on a develop control: `slider:{id}` etc. name its parts for automation.
+pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_override: Option<&str>) -> SliderOut {
+    slider_salted(ui, spec, value, enabled, label_override, egui::Id::NULL)
+}
+
+/// [`slider`] with an already translated spoken name, distinct from the short painted caption.
+/// HSL's All view repeats each colour under three group headings.
+pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label: Option<&str>, spoken: Option<&str>) -> SliderOut {
+    let row = Row { spec, value, enabled, label, salt: egui::Id::NULL, record: None };
+    let shown = field_named(ui, &row, spoken);
+    if !real(ui) {
+        return SliderOut::default();
+    }
+    summarize(&shown.events, value)
+}
+
+/// [`slider_salted`] that paints `short` and is heard by its control's own label: the Channel Mixer draws "Red",
+/// "Green" and "Blue" under each output's sub-title, and a screen reader hears "Blue from Red" (issue #2158).
+pub(crate) fn slider_short(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, short: &str, salt: egui::Id) -> SliderOut {
+    let spoken = crate::i18n::tr(spec.label).to_owned();
+    let row = Row { spec, value, enabled, label: Some(short), salt, record: None };
+    let shown = field_named(ui, &row, Some(&spoken));
+    if !real(ui) {
+        return SliderOut::default();
+    }
+    summarize(&shown.events, value)
 }
 
 /// [`slider_salted`] with the Kelvin temperature's track on `kelvin` (Settings ▸ Interface ▸ Temp slider scale);
@@ -78,68 +101,259 @@ pub(crate) fn slider_on(
     salt: egui::Id,
     kelvin: KelvinScale,
 ) -> SliderOut {
-    show(ui, &Row { spec, value, enabled, label, salt, record: None }, None, kelvin).0
+    let row = Row { spec, value, enabled, label, salt, record: None };
+    let shown = field_on(ui, &row, None, kelvin);
+    if !real(ui) {
+        return SliderOut::default();
+    }
+    summarize(&shown.events, value)
+}
+
+/// [`slider`], its state kept apart per `salt` (the photo it edits).
+pub(crate) fn slider_salted(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label: Option<&str>, salt: egui::Id) -> SliderOut {
+    slider_row(ui, &Row { spec, value, enabled, label, salt, record: None })
 }
 
 /// [`slider`] for a full [`Row`].
 pub(crate) fn slider_row(ui: &mut Ui, row: &Row<'_>) -> SliderOut {
-    match row.record {
-        Some(key) => craft::ui::runtime::inspect::record(ui, key, |ui| show(ui, row, None, KelvinScale::default())).0.0,
-        None => show(ui, row, None, KelvinScale::default()).0,
+    let shown = field(ui, row);
+    if !real(ui) {
+        return SliderOut::default();
     }
+    summarize(&shown.events, row.value)
 }
 
-/// [`slider_salted`] that paints `short` and is heard by its control's own label: the Channel Mixer draws "Red",
-/// "Green" and "Blue" under each output's sub-title, and a screen reader hears "Blue from Red" (issue #2158).
-pub(crate) fn slider_short(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, short: &str, salt: egui::Id) -> SliderOut {
-    let spoken = crate::i18n::tr(spec.label).to_owned();
-    show(ui, &Row { spec, value, enabled, label: Some(short), salt, record: None }, Some(&spoken), KelvinScale::default()).0
+/// Whether this pass acts: never a sizing pass or the framework's measuring pass.
+fn real(ui: &Ui) -> bool {
+    !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx())
 }
 
-/// A drag in progress: its number and the value it began from.
-#[derive(Clone, Copy, Default)]
-struct Gesture {
-    number: u64,
-    before: f64,
+/// The pass's edit events as a [`SliderOut`]. A `Set` (a key, a typed value, a reset, a click on the track) is a
+/// whole change: it begins and stops at once, so it is one undo step.
+pub(crate) fn summarize(events: &EditEvents<f64>, current: f64) -> SliderOut {
+    let mut out = SliderOut::default();
+    let mut shown = current;
+    let mut land = |out: &mut SliderOut, value: f64| {
+        if value.is_finite() && (value - shown).abs() > 1e-12 {
+            out.value = Some(value);
+            shown = value;
+        }
+    };
+    for event in events {
+        match event {
+            EditEvent::Begin { .. } => out.drag_started = true,
+            EditEvent::Update { value, .. } => land(&mut out, *value),
+            EditEvent::Commit { after, .. } => {
+                land(&mut out, *after);
+                out.drag_stopped = true;
+            }
+            EditEvent::Set { after, .. } => {
+                land(&mut out, *after);
+                out.drag_started = true;
+                out.drag_stopped = true;
+            }
+            EditEvent::Cancel { before, .. } => {
+                if let Some(Mixed::Same(before)) = before {
+                    land(&mut out, *before);
+                }
+                out.cancelled = true;
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
-/// [`slider_row`] with what it did as the framework's edit events, for the panels that apply those.
+/// The framework row for `row`, with LightCraft's steps, grammar, track and automation names.
 pub(crate) fn field(ui: &mut Ui, row: &Row<'_>) -> Shown {
-    field_on(ui, row, None, KelvinScale::default())
+    field_named(ui, row, None)
 }
 
-/// [`field`] heard as `spoken` (the row's own caption without one), with the Kelvin temperature's track on `kelvin`.
+/// Everything the row's framework field reads, so the framework can tell a settled row from a changed one.
+#[derive(MemoProps)]
+struct RowProps<'a> {
+    #[memo_props(covered_by = "spec_key", reason = "the key holds every field of the spec the row reads")]
+    spec: ControlSpec,
+    spec_key: (&'static str, f64, f64, f64, f64, u8, String),
+    value: f64,
+    enabled: bool,
+    name: String,
+    id: egui::Id,
+    scrub_rate: f64,
+    #[memo_props(hash = "a plain enum of the Temp slider scale choices; its Hash tells the scales apart")]
+    kelvin: KelvinScale,
+    events: Outbox<'a, EditEvents<f64>>,
+}
+
+/// Whether a row is in use, from its last real pass: its area, and whether the focus or its field's menu is in it.
+#[derive(Clone, Copy)]
+struct Engaged {
+    rect: Rect,
+    held: bool,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times a row's field was built, for the test that a settled row is not.
+    pub(super) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn field_named(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>) -> Shown {
+    field_on(ui, row, spoken, KelvinScale::default())
+}
+
+/// [`field_named`] with the Kelvin temperature's track on `kelvin`.
 pub(crate) fn field_on(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin: KelvinScale) -> Shown {
-    let (out, id) = show(ui, row, spoken, kelvin);
-    let mut events = EditEvents::new();
-    let key = id.with("edit-gesture");
-    let after = out.value.unwrap_or(row.value);
-    if out.cancelled {
-        if let Some(g) = ui.data_mut(|d| d.remove_temp::<Gesture>(key)) {
-            events.push(EditEvent::cancel(GestureId::new(g.number), CancelReason::Escape, Some(Mixed::Same(g.before))));
+    let spec = row.spec;
+    let name = crate::i18n::tr(row.label.unwrap_or(spec.label)).to_owned();
+    let id = ui.scope_id().with(("lc-slider", spec.id, row.salt));
+    // A scrub of the value moves it as far as the same drag on the thumb where the press starts: the track's slope
+    // at the value over the track's value span (as the last pass laid it out; before that, the row's width less its
+    // margins and a thumb). The rate is held while a button is down, so it stays the same for the whole drag: one
+    // that followed the scrubbed value would feed back on itself on a track that is not linear.
+    let span = ui.data(|data| data.get_temp::<f32>(id.with("span"))).unwrap_or(ui.available_width() - 46.0 - 14.0).max(1.0);
+    let held = ui.input(|input| input.pointer.any_down()).then(|| ui.data(|data| data.get_temp::<f64>(id.with("scrub-slope")))).flatten();
+    let slope = held.unwrap_or_else(|| track_slope(spec, row.value, kelvin));
+    ui.data_mut(|data| data.insert_temp(id.with("scrub-slope"), slope));
+    // the Straighten value scrubs 0.05° a point, as the angle field of the Crop panel always did
+    let scrub_rate = if spec.id == CROP_ANGLE { ANGLE_SCRUB } else { slope / f64::from(span) };
+    let mut sent = Vec::new();
+    let props = RowProps {
+        spec: *spec,
+        spec_key: (spec.id, spec.min, spec.max, spec.default, spec.step, spec.decimals, format!("{:?}", spec.track)),
+        value: row.value,
+        enabled: row.enabled,
+        name: name.clone(),
+        id,
+        scrub_rate,
+        kelvin,
+        events: Outbox::new(&mut sent),
+    };
+    // The record stays outside the view: a replay adds the settled row's parts to it, so every pass still names them.
+    // A row in use runs as a plain view: the framework keys a memoized view by none of its field's own menu, typed
+    // draft or gesture state, so a replay could keep showing the row as it was before a right click.
+    let engaged =
+        ui.data(|data| data.get_temp::<Engaged>(id.with("engaged"))).is_some_and(|engaged| engaged.held || ui.rect_contains_pointer(engaged.rect));
+    let (_, record) = craft::ui::runtime::inspect::record(ui, row.record.unwrap_or_else(|| id.with("record")), |ui| {
+        if engaged {
+            let mut props = props;
+            show_row(&mut props, ui);
+        } else {
+            let _ = MemoView::new(id, props, show_row).show(ui);
         }
-    } else if out.reset || (out.drag_started && out.drag_stopped) {
-        ui.data_mut(|d| d.remove::<Gesture>(key));
-        if after != row.value {
-            events.push(EditEvent::set(Mixed::Same(row.value), after, row.spec.label.into(), None));
+    });
+    let mut events = sent.pop().unwrap_or_default();
+    let mut track = None;
+    let mut value_id = None;
+    if let Some(record) = record {
+        (track, value_id) = publish(ui, row, id, spoken.unwrap_or(&name), &events, &record);
+    }
+    if real(ui)
+        && let Some(value_id) = value_id
+    {
+        // The edit lands after the pass that pushed it, so the new value shows up in a later pass: that one speaks it.
+        let announce_key = id.with("lc-value-announce");
+        let marker = ui.ctx().data(|data| data.get_temp::<Announce>(announce_key));
+        if let Some(marker) = marker {
+            let frame = ui.ctx().cumulative_frame_nr();
+            if marker.announced.is_some_and(|announced| frame > announced) {
+                // The frame that spoke it completed, so it was seen; a discarded pass and its retry share a frame.
+                ui.ctx().data_mut(|data| data.remove::<Announce>(announce_key));
+            } else if row.value != marker.before {
+                // Kept until that frame completes: a discarded pass rebuilds the tree in its retry, which needs the flag too.
+                ui.ctx().accesskit_node_builder(value_id, |node| node.set_live(egui::accesskit::Live::Polite));
+                let marker = Announce { announced: Some(frame), ..marker };
+                ui.ctx().data_mut(|data| data.insert_temp(announce_key, marker));
+            } else if ui.ctx().cumulative_pass_nr() > marker.pass.saturating_add(2) {
+                ui.ctx().data_mut(|data| data.remove::<Announce>(announce_key));
+            }
         }
-    } else {
-        if out.drag_started {
-            let g = Gesture { number: ui.ctx().cumulative_pass_nr(), before: row.value };
-            ui.data_mut(|d| d.insert_temp(key, g));
-            events.push(EditEvent::begin(GestureId::new(g.number), Mixed::Same(g.before), row.spec.label.into(), None));
-        }
-        if let Some(g) = ui.data(|d| d.get_temp::<Gesture>(key)) {
-            let gesture = GestureId::new(g.number);
-            if out.drag_stopped {
-                ui.data_mut(|d| d.remove::<Gesture>(key));
-                events.push(EditEvent::commit(gesture, Mixed::Same(g.before), after));
-            } else if let Some(value) = out.value {
-                events.push(EditEvent::update(gesture, value));
+        if let Some(steps) = take_value_nudge(ui.ctx(), spec.id)
+            && row.enabled
+            && ui.is_enabled()
+        {
+            let after = super::nudged(spec, row.value, f64::from(steps));
+            if after != row.value {
+                events.push(EditEvent::set(Mixed::Same(row.value), after, spec.label.into(), None));
+                let marker = Announce { before: row.value, pass: ui.ctx().cumulative_pass_nr(), announced: None };
+                ui.ctx().data_mut(|data| data.insert_temp(announce_key, marker));
             }
         }
     }
-    Shown { events, track: Some(id) }
+    Shown { events, track }
+}
+
+/// The framework row for `props`, with LightCraft's steps, grammar, track and automation names.
+fn show_row(props: &mut RowProps<'_>, ui: &mut Ui) {
+    #[cfg(test)]
+    BUILDS.with(|builds| builds.set(builds.get() + 1));
+    let spec = &props.spec;
+    let number_spec = props.spec;
+    let nudge = super::nudge_unit(spec);
+    // Lightroom's keys: a nudge is about 1/200 of the range on the control's steps, Shift five, on the hovered or
+    // the focused row; a wheel notch is a nudge too.
+    let policy = ScalarKeyPolicy::new(nudge).model_step(spec.step).shift_factor(5.0).trigger(ScalarKeyTrigger::HoveredOrFocused);
+    let (id, enabled, value, scrub_rate, kelvin) = (props.id, props.enabled, props.value, props.scrub_rate, props.kelvin);
+    let name = props.name.clone();
+    // A vertical wheel edits only a row a press selected; a sideways swipe edits the row under the pointer.
+    let out = with_env(
+        ui,
+        |set| {
+            set.wheel = Some(WheelScope::Directional);
+            // Lightroom's dense rows: the caption line and the track at the small control size
+            set.size = Some(craft::theme::ControlSize::Sm);
+        },
+        |ui| {
+            egui::Frame::NONE
+                .inner_margin(super::panel_margin(0.0, 0.0))
+                .show(ui, |ui| {
+                    let face = (enabled && ui.is_enabled()).then(|| track_face(&spec.track)).flatten();
+                    let angle = spec.id == CROP_ANGLE;
+                    // the product's whole-value grammar: +12 is absolute, either decimal separator, K or %; an angle may
+                    // also carry its degree sign
+                    let mut codec = NumberCodec::new(Reader::new(), usize::from(spec.decimals))
+                        .parse_with(move |text| super::typed_value(&number_spec, if angle { text.trim().trim_end_matches('°') } else { text }));
+                    if angle {
+                        // a turned angle is written as the readout writes it: a sign, every decimal
+                        codec = codec.fixed().explicit_plus();
+                    }
+                    let mut field = SliderField::new(name.clone(), Bind::given(value).reset(spec.default), spec.min..=spec.max)
+                        .id(id)
+                        .step(spec.step)
+                        .wheel_step(nudge)
+                        .key_policy(policy)
+                        .pointer_model_step(spec.step)
+                        .scrub_step(scrub_rate)
+                        // Shift drags a tenth as far, as Lightroom's sliders do
+                        .pointer_modifiers(DragModifiers::new(Some(DragModifier::Shift), None))
+                        .number_codec(codec)
+                        .scale(if spec.id == "wb.temp" { kelvin_scale(kelvin) } else { SliderScale::Linear })
+                        .fill(false)
+                        .tooltip(crate::i18n::tr(VALUE_HINT).to_owned())
+                        .enabled(enabled)
+                        .sizing(Sizing::FillWidth);
+                    if angle {
+                        // `+1.40°`: a sign on a turned angle, two decimals always, then the degree sign
+                        field = field.field_decimals(FieldDecimals::Fixed(2)).explicit_plus().unit("°".to_owned());
+                    }
+                    if let Some(face) = face {
+                        field = field.track_face(face);
+                    }
+                    // The row takes the room it measures at the panel's width and is shown there. Measured in the
+                    // flow of the run it is in, so the body's measuring run and its real run record and check the same
+                    // leaf (a measure wrapped in a measuring run of its own was a leaf the real run never asked).
+                    let width = ui.available_width().max(1.0);
+                    let size = field.measure_in(ui, Proposal::Width(width));
+                    let (_, room) = ui.allocate_space(egui::vec2(width, size.y));
+                    field.show_at(ui, room)
+                })
+                .inner
+        },
+    );
+    // Kept for a pass that replays the row: its parts that have no egui response of their own borrow this one's layer.
+    // Only the layer is kept: a stored `Response` holds its `Context`, which would then hold it in its own memory.
+    ui.ctx().data_mut(|data| data.insert_temp(id.with("layer"), out.response.layer_id));
+    props.events.send(out.edit.events);
 }
 
 /// A nudge's edit that has been pushed but not yet seen in the row: the value before it, the pass that pushed it, and
@@ -210,818 +424,348 @@ fn take_value_nudge(ctx: &egui::Context, control: &str) -> Option<i32> {
     })
 }
 
-/// The track's ticks and groove, coloured when the control's track is.
-fn paint_track(ui: &Ui, rect: Rect, spec: &ControlSpec, t: &Tokens) {
-    let p = ui.painter();
-    let y = rect.center().y;
-    // tick marks above the groove: about eleven, the middle one taller on a slider that goes both ways
-    let tick_c = lerp(t.chrome, t.text_label, 0.45);
-    let bipolar = spec.min < 0.0 && spec.max > 0.0;
-    for i in 0..=10 {
-        let x = (rect.left() + rect.width() * i as f32 / 10.0).round() + 0.5;
-        let tall = bipolar && i == 5;
-        let top = y - if tall { 12.0 } else { 10.0 };
-        p.line_segment([pos2(x, top), pos2(x, y - 7.0)], Stroke::new(1.0, tick_c));
-    }
-    // the groove: thin, dark, recessed, rounded ends, a darker top edge
-    let groove = Rect::from_min_max(pos2(rect.left(), y - 2.5), pos2(rect.right(), y + 2.5));
-    let dark = lerp(t.chrome, Color32::BLACK, 0.55);
-    p.rect_filled(groove.expand2(vec2(0.5, 0.5)), 3.0, lerp(t.chrome, Color32::WHITE, 0.07));
-    let coloured = track_stops(&spec.track);
-    if let Some(stops) = &coloured {
-        // gradient inside the groove: segments between stops
-        let inner = groove.shrink2(vec2(0.0, 0.5));
-        let n = stops.len().max(2) - 1;
-        let steps = 48;
-        for i in 0..steps {
-            let (a, b) = (i as f32 / steps as f32, (i + 1) as f32 / steps as f32);
-            let seg = (a * n as f32).floor() as usize;
-            let local = a * n as f32 - seg as f32;
-            let c = lerp(stops[seg.min(n)], stops[(seg + 1).min(n)], local);
-            let x0 = inner.left() + inner.width() * a;
-            let x1 = inner.left() + inner.width() * b;
-            let r = if i == 0 {
-                egui::CornerRadius { nw: 2, sw: 2, ne: 0, se: 0 }
-            } else if i == steps - 1 {
-                egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }
-            } else {
-                egui::CornerRadius::ZERO
-            };
-            p.rect_filled(Rect::from_min_max(pos2(x0, inner.top()), pos2(x1 + 0.5, inner.bottom())), r, c);
-        }
-    } else {
-        p.rect_filled(groove, 2.5, dark);
-    }
-    // inner shadow: a darker line along the top edge (lighter over a gradient, so its colours
-    // stay as vivid as on the old track)
-    let shade = if coloured.is_some() { 70 } else { 150 };
-    p.line_segment(
-        [pos2(groove.left() + 2.0, groove.top() + 0.5), pos2(groove.right() - 2.0, groove.top() + 0.5)],
-        Stroke::new(1.0, Color32::from_black_alpha(shade)),
-    );
-}
-
-/// The thumb: a small teardrop pointing up, softly shaded, its round body on the groove at `c`.
-fn paint_thumb(p: &egui::Painter, c: egui::Pos2, fill: Color32, enabled: bool) {
-    let r = 5.5_f32;
-    let centre = pos2(c.x, c.y + 2.0);
-    let tip_d = 10.0_f32;
-    let alpha = (r / tip_d).acos();
-    let mut pts = vec![pos2(c.x, centre.y - tip_d)];
-    // the arc from the right tangent point round the bottom to the left one (angles from straight up)
-    let (a0, a1) = (alpha, std::f32::consts::TAU - alpha);
-    let n = 16;
-    for i in 0..=n {
-        let a = a0 + (a1 - a0) * i as f32 / n as f32;
-        pts.push(pos2(centre.x + r * a.sin(), centre.y - r * a.cos()));
-    }
-    let shadow: Vec<_> = pts.iter().map(|q| *q + vec2(0.0, 1.0)).collect();
-    p.add(egui::Shape::convex_polygon(shadow, Color32::from_black_alpha(90), Stroke::NONE));
-    p.add(egui::Shape::convex_polygon(pts, fill, Stroke::new(1.0, lerp(fill, Color32::BLACK, 0.45))));
-    // soft highlight on the upper body
-    let hi = if enabled { 0.35 } else { 0.15 };
-    p.circle_filled(pos2(centre.x - 1.2, centre.y - 1.6), 2.2, lerp(fill, Color32::WHITE, hi).gamma_multiply(0.6));
-}
-
-/// The width of the label column of a row `w` wide whose widest label is `wanted`.
-fn label_width(w: f32, wanted: f32) -> f32 {
-    (wanted + 2.0).clamp(52.0, (w * 0.41).max(52.0))
-}
-
-/// The room left and right of a slider row's columns.
-pub(super) const SLIDER_PAD: f32 = 10.0;
-
-/// The row's three columns: the label (left-aligned in a fixed column, or right-aligned against the track), the track,
-/// the value (right-aligned). `base_h` is the height of a normal row; a taller one keeps the track's offset from its middle.
-pub(super) fn slider_columns(row: Rect, base_h: f32, wanted_label_w: f32, wanted_value_w: f32) -> (Rect, Rect, Rect) {
-    let w = row.width();
-    let pad = SLIDER_PAD;
-    let value_w = (wanted_value_w + 2.0).clamp(24.0, (w * 0.3).max(24.0));
-    let label_w = label_width(w, wanted_label_w);
-    let gap = 7.0;
-    let top = row.top();
-    let h = row.height();
-    let label = Rect::from_min_size(pos2(row.left() + pad, top), vec2(label_w, h));
-    let value = Rect::from_min_max(pos2(row.right() - pad - value_w, top), pos2(row.right() - pad, top + h));
-    let track_l = label.right() + gap;
-    let track_r = (value.left() - gap).max(track_l + 20.0);
-    // a little below the middle (0.62 of a normal row); a row grown for a two-line label keeps the same offset
-    let cy = top + h * 0.5 + base_h * 0.12;
-    let track = Rect::from_min_max(pos2(track_l, cy - 8.0), pos2(track_r, cy + 8.0));
-    (label, track, value)
-}
-
-/// The size of a slider's label.
-pub(crate) const LABEL_FONT: f32 = 12.5;
-
-/// The size of the value figure.
-const VALUE_FONT: f32 = 14.5;
-
-/// The value as the row shows it: the crop angle has its degree sign.
-fn readout(spec: &ControlSpec, v: f64) -> String {
-    let shown = shown_value(spec, v);
-    if spec.id == CROP_ANGLE { shown + "°" } else { shown }
-}
-
-/// The width of the widest text `spec` can show as its value (the ends of its range, every digit as a zero).
-fn widest_value_width(ui: &Ui, spec: &ControlSpec, font: &egui::FontId) -> f32 {
-    let mut widest = 0.0_f32;
-    for v in [spec.min, spec.max, spec.default] {
-        let text: String = readout(spec, v).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-        widest = widest.max(ui.painter().layout_no_wrap(text, font.clone(), Color32::WHITE).size().x);
-    }
-    widest
-}
-
-/// The widest width (points) of a column among the sliders of the enclosing `Ui` this frame or the last, so the
-/// rows' columns line up.
-fn shared_column_width(ui: &Ui, name: &str, own: f32) -> f32 {
-    // (the rows of a repeated list are scopes of their own, but share the list's columns)
-    let scope = repeated_row(ui).map_or_else(|| ui.scope_id(), |(_, outer)| outer);
-    let key = scope.with(name);
-    let frame = ui.ctx().cumulative_pass_nr();
-    let (f, prev, cur): (u64, f32, f32) = ui.data(|d| d.get_temp(key)).unwrap_or((frame, 0.0, 0.0));
-    let (prev, cur) = if f == frame { (prev, cur) } else { (cur, 0.0) };
-    let cur = cur.max(own);
-    ui.data_mut(|d| d.insert_temp(key, (frame, prev, cur)));
-    prev.max(cur)
-}
-
-/// `text` shortened with an ellipsis to fit `max_w`.
-fn fit_text(ui: &Ui, text: &str, font: &egui::FontId, max_w: f32) -> String {
-    let width = |s: &str| ui.painter().layout_no_wrap(s.to_string(), font.clone(), Color32::WHITE).size().x;
-    if width(text) <= max_w {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi) = (0usize, chars.len());
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let cand: String = chars.iter().take(mid).collect::<String>() + "\u{2026}";
-        if width(&cand) <= max_w {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    chars.iter().take(lo).collect::<String>() + "\u{2026}"
-}
-
-/// The slider a click or drag armed for vertical wheel edits, if any.
-fn wheel_slider_key() -> egui::Id {
-    egui::Id::unique("lightcraft-wheel-slider")
-}
-
-/// Pointer travel (points, sideways from the press) that turns a press on a slider's value into a
-/// scrub rather than a click that types a value.
-const SCRUB_START: f32 = 3.0;
-
-/// Which slider the vertical wheel edits: clicking or dragging a slider arms it (and disarms the others), leaving
-/// its row or its focus disarms it. Returns whether this slider is armed, and whether the pointer is in its row.
-fn update_wheel_arming(ui: &mut Ui, id: egui::Id, resp: &egui::Response, row: Rect, enabled: bool) -> (bool, bool) {
-    // Keyboard focus survives leaving the row; vertical wheel edits need a fresh click or drag
-    // in it (at most one slider is armed: `wheel_slider_key`).
-    let wheel_id = id.with("wheel-rem");
-    let mut wheel_armed = ui.data(|d| d.get_temp::<egui::Id>(wheel_slider_key())) == Some(id);
-    let pointer_in_row = ui.rect_contains_pointer(row);
-    // Every move this frame counts, not only where the pointer ended up: a slow frame (a slider
-    // drag, soft proofing) can merge leaving the row and coming back into one.
-    let left_row = wheel_armed
-        && ui.input(|i| {
-            i.events.iter().any(|e| match e {
-                egui::Event::PointerMoved(p) => !row.contains(*p),
-                egui::Event::PointerGone => true,
-                _ => false,
-            })
-        });
-    // Tab reaching the slider selects it for arrow keys, not vertical wheel edits.
-    if enabled && resp.gained_focus() {
-        note_slider_focus(ui.ctx(), id);
-    }
-    let selected = enabled && (resp.clicked() || resp.drag_started());
-    if selected {
-        resp.request_focus();
-        note_slider_focus(ui.ctx(), id);
-    }
-    // A drag that leaves the row disarms too (it keeps dragging: that needs no wheel selection),
-    // and one that only starts once the pointer is outside doesn't arm it again.
-    if selected && pointer_in_row && !left_row {
-        ui.data_mut(|d| {
-            d.insert_temp(wheel_slider_key(), id);
-            d.remove::<f32>(wheel_id);
-        });
-        wheel_armed = true;
-    } else if wheel_armed && (!enabled || !resp.has_focus() || !pointer_in_row || left_row) {
-        ui.data_mut(|d| {
-            d.remove::<egui::Id>(wheel_slider_key());
-            d.remove::<f32>(wheel_id);
-        });
-        wheel_armed = false;
-    }
-    (wheel_armed, pointer_in_row)
-}
-
-/// How near the thumb's middle a click counts as on it.
-const THUMB_RING: f32 = 7.0;
-
-/// Where a list repeats the same sliders (every submask of a mask has an Edge slider): the row's number.
-fn repeated_row_key() -> egui::Id {
-    egui::Id::unique("lightcraft-repeated-slider-row")
-}
-
-/// The row's number, and the scope of the list, while [`in_repeated_row`] runs.
-fn repeated_row(ui: &Ui) -> Option<(usize, egui::Id)> {
-    ui.data(|d| d.get_temp(repeated_row_key()))
-}
-
-/// Runs `add` as row `row` of a list that repeats the same sliders. A slider's widget id comes from the enclosing
-/// scope, so the rows get their own scope (else every row's Edge slider is one widget: they move together and only
-/// the last can be grabbed, issue #68). Each slider is named `slider:<id>:<row>` for the control channel, and the
-/// first row's also `slider:<id>`. The rows still share the list's label and value column widths.
-pub fn in_repeated_row<R>(ui: &mut Ui, row: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let outer = repeated_row(ui);
-    let scope = outer.map_or_else(|| ui.scope_id(), |(_, scope)| scope);
-    ui.data_mut(|d| d.insert_temp(repeated_row_key(), (row, scope)));
-    let out = ui.push_id(("repeated-slider-row", row), add).inner;
-    ui.data_mut(|d| match outer {
-        Some(o) => {
-            d.insert_temp(repeated_row_key(), o);
-        }
-        None => {
-            d.remove::<(usize, egui::Id)>(repeated_row_key());
-        }
-    });
-    out
-}
-
-/// A develop slider row (name, track, value on one line), keyed by its control's id.
-/// Double-click the label or thumb to reset (hovering either says so). Shift-drag = fine adjustment.
-/// Scroll sideways over it to nudge it. Click the value to type one: Return or clicking away applies it,
-/// Esc keeps the old one. Drag the value sideways to scrub it, as if dragging the thumb (Shift: a tenth
-/// as far).
-pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_override: Option<&str>) -> SliderOut {
-    slider_named(ui, spec, value, enabled, label_override, None)
-}
-
-/// [`slider`] that a screen reader calls `spoken` (already translated) rather than by its short drawn label: the
-/// Color Mixer's All view draws "Red" three times, once per group, and says "Red (Hue)", "Red (Saturation)"…
-pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_override: Option<&str>, spoken: Option<&str>) -> SliderOut {
-    show(ui, &Row { spec, value, enabled, label: label_override, salt: egui::Id::NULL, record: None }, spoken, KelvinScale::default()).0
-}
-
-/// The value being typed into the row. One left half typed when the row went away (another photo, the panel closed) is
-/// gone with it.
-fn kept_draft(ui: &Ui, g: &SliderLayout<'_>) -> Option<Draft> {
-    let pass = ui.ctx().cumulative_pass_nr();
-    ui.data_mut(|m| {
-        let seen = std::mem::replace(m.get_temp_mut_or_default::<u64>(g.typing_id().with("pass")), pass);
-        if seen.saturating_add(1) < pass {
-            m.remove::<Draft>(g.typing_id());
-        }
-        m.get_temp(g.typing_id())
-    })
-}
-
-/// Name the value for the control channel: by its control in the first row of a repeated list, by its row too.
-fn register_value(ui: &Ui, spec: &ControlSpec, resp: &Response, rect: Rect, enabled: bool, repeated: Option<usize>) {
-    if repeated.is_none_or(|row| row == 0) {
-        // (a disabled readout says so: the hover arrow keys leave it alone)
-        let hit = super::WidgetHit { id: resp.id, layer_id: resp.layer_id, interact_rect: resp.interact_rect, enabled: enabled && resp.enabled() };
-        super::register_hit(ui.ctx(), format!("sliderValue:{}", spec.id), rect, hit);
-        // the Crop panel's angle was a field of its own, `cropAngleField`: the value answers to that name too
-        if spec.id == CROP_ANGLE {
-            super::register_hit(ui.ctx(), "cropAngleField", rect, hit);
-        }
-    }
-    if let Some(row) = repeated {
-        register(ui, format!("sliderValue:{}:{row}", spec.id), rect);
-    }
-}
-
-/// Draws `row` and returns what was done to it, with the track's widget id.
-fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin: KelvinScale) -> (SliderOut, egui::Id) {
-    let Row { spec, value, label: label_override, salt, .. } = *row;
-    let enabled = row.enabled && ui.is_enabled();
-    let t = Tokens::get(ui.ctx());
-    let w = ui.available_width();
-    // the label column fits the longest label among this section's sliders (last frame's widest, or this one's)
-    let label_str: String = crate::i18n::tr(label_override.unwrap_or(spec.label)).to_string();
-    let label_font = t.font(LABEL_FONT);
-    let fixed_label_w = label_column::fixed(ui);
-    let label_w = match fixed_label_w {
-        // the Edit and Masking panels: one width for the common labels
-        Some(w) => w,
-        None => {
-            let own_w = ui.painter().layout_no_wrap(label_str.clone(), label_font.clone(), Color32::WHITE).size().x;
-            shared_column_width(ui, "slider-label-w", own_w)
-        }
-    };
-    // the value column is as wide as the widest text the control can show (its range's ends, digits as the
-    // widest one) and shared by the section, so no value moves the track
-    let value_font = egui::FontId::new(VALUE_FONT, egui::FontFamily::Proportional);
-    let value_w = widest_value_width(ui, spec, &value_font);
-    let value_w = shared_column_width(ui, "slider-value-w", value_w);
-    // in a fixed column a label too long for it shrinks, then wraps, then takes a line of its own: never cut
-    let text_c = if enabled { t.text_label } else { t.text_disabled };
-    let fitted = fixed_label_w.map(|_| label_column::place(ui, &label_str, &label_font, label_width(w, label_w), w - 2.0 * SLIDER_PAD, text_c));
-    let (row, label_rect, track_rect, value_rect) = label_column::row(ui, fitted.as_ref(), t.slider_row_h, label_w, value_w);
-    let id = if salt == egui::Id::NULL { ui.scope_id().with(spec.id) } else { ui.scope_id().with((spec.id, salt)) };
-    // a measuring run only takes the row's room: it draws nothing, names nothing and reads no input
-    if measuring(ui) {
-        return (SliderOut::default(), id);
-    }
-    let g = SliderLayout { spec, value, enabled, id, track_rect, value_rect, kelvin };
-    let resp = ui.interact(track_rect.expand2(vec2(8.0, 2.0)), id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
-    let (wheel_armed, pointer_in_row) = update_wheel_arming(ui, id, &resp, row, enabled);
-    // screen readers: a slider named after its control, with its value
-    let label_text = spoken.map_or_else(|| crate::i18n::tr(label_override.unwrap_or(spec.label)).to_string(), str::to_string);
-    resp.widget_info(|| egui::WidgetInfo::slider(enabled, value, label_text.clone()));
-    describe_slider(ui, &g, &resp);
-    // the name: double-click it to reset, as the thumb (a disabled slider's name is only text)
-    let label_resp = ui.interact(label_rect, id.with("label"), if enabled { Sense::click() } else { Sense::hover() });
-    // say what the control does (issue #282); the double-click reset itself is unchanged
-    let reset_hint = crate::control_help::hover_text(spec, &label_text);
-    let label_resp = if enabled { label_resp.on_hover_text(reset_hint.as_str()) } else { label_resp };
-    crate::widgets::announce(&label_resp, crate::i18n::tr_format!("Reset {name}", name = label_text.clone()));
-    // (in a repeated list the bare names mean the first row)
-    let repeated = repeated_row(ui).map(|(row, _)| row);
-    let bare = repeated.is_none_or(|row| row == 0);
-    if bare {
-        register(ui, format!("sliderLabel:{}", spec.id), label_rect);
-        let hit = super::WidgetHit { id: resp.id, layer_id: resp.layer_id, interact_rect: resp.interact_rect, enabled: resp.enabled() };
-        super::register_hit(ui.ctx(), format!("slider:{}", spec.id), track_rect, hit);
-    }
-    if let Some(row) = repeated {
-        register(ui, format!("slider:{}:{row}", spec.id), track_rect);
-    }
-    // the value: click it to type an exact one, drag it sideways to scrub (over the label, so it
-    // takes the click)
-    let value_resp = ui.interact(value_rect, id.with("value"), if enabled { Sense::click_and_drag() } else { Sense::hover() });
-    // the name is short ("Exposure value"); how to use it is the description the hover text below gives
-    crate::widgets::announce(&value_resp, crate::i18n::tr_format!("{name} value", name = label_text.clone()));
-    ui.ctx().accesskit_node_builder(value_resp.id, |node| node.set_role(egui::accesskit::Role::SpinButton));
-    register_value(ui, spec, &value_resp, value_rect, enabled, repeated);
-    // say that an exact value can be typed here (issue #534: an exact crop angle was hard to find)
-    let value_resp = if enabled { value_resp.on_hover_text(crate::i18n::tr(VALUE_HINT)) } else { value_resp };
-    // Keep the short focus-acquisition guard, but let an explicit Return/Escape end the edit.
-    let mut typing = kept_draft(ui, &g);
-    // A scrub: the unrounded track position (0..1) it has reached, so a slow drag adds up instead
-    // of rounding back to the same step every frame.
-    let mut scrub: Option<f64> = if value_resp.dragged() || value_resp.drag_stopped() { ui.data(|m| m.get_temp(g.scrub_id())) } else { None };
-    let scrub_started = begin_scrub(ui, &g, &value_resp, &mut scrub, &mut typing);
-    if scrub.is_none() {
-        ui.data_mut(|m| m.remove::<f64>(g.scrub_id()));
-    }
-    update_typing_gesture(ui, &g, &value_resp, &mut typing);
-    // right-click: add to or remove from the tab's Favorites (only where a tab opened a scope: `favorites`)
-    crate::favorites::row_menu(ui, spec.id, id, [&resp, &label_resp, &value_resp], label_rect.union(track_rect).union(value_rect), enabled);
-    let mut out = SliderOut::default();
-    // the thumb: a click there doesn't move the value, and resting on it says how to reset (the rest
-    // of the track, which is clicked and dragged, gets no tooltip)
-    if enabled && !resp.dragged() && resp.hover_pos().is_some_and(|p| g.on_thumb(p)) {
-        resp.clone().on_hover_text(reset_hint.as_str());
-    }
-    if let Some(pos) = scrub {
-        scrub_value(ui, &g, &value_resp, pos, scrub_started, &mut out);
-    } else if let Some(draft) = typing.take() {
-        typing = edit_value(ui, &t, &g, draft, &mut out);
-    } else if resp.double_clicked() || label_resp.double_clicked() {
-        g.set_whole(&mut out, spec.default);
-        out.reset = true;
-    } else {
-        pointer_edit(ui, &g, &resp, &mut out);
-        nudge_edit(ui, &g, &resp, pointer_in_row, &mut out);
-        side_scroll_edit(ui, &g, pointer_in_row, &mut out);
-        wheel_edit(ui, &g, wheel_armed, pointer_in_row, &mut out);
-    }
-    cancel_edit(ui, &g, [&resp, &value_resp], &mut out);
-    hover_nudge(ui, &g, &value_resp, &mut out);
-    let v = out.value.unwrap_or(value);
-    // paint
-    let hovered = resp.hovered() || resp.dragged();
-    // outside the fixed column a label too long for its column shrinks (down to 10 pt) before it is cut
-    let mut label_font = label_font;
-    while label_font.size > 9.5 && ui.painter().layout_no_wrap(label_str.clone(), label_font.clone(), Color32::WHITE).size().x > label_rect.width() {
-        label_font.size = (label_font.size - 0.5).max(9.5);
-    }
-    let shown_label = fit_text(ui, &label_str, &label_font, label_rect.width());
-    // (a fixed column's label is drawn whole)
-    let truncated = fixed_label_w.is_none() && shown_label != label_str;
-    let p = ui.painter();
-    if let Some(label_column::Placed { galley, .. }) = fitted {
-        let at = pos2(label_rect.left(), label_rect.center().y - galley.size().y / 2.0);
-        p.galley(at, galley, text_c);
-    } else {
-        p.text(label_rect.right_center(), Align2::RIGHT_CENTER, &shown_label, label_font, text_c);
-    }
-    if typing.is_none() {
-        let value_c = if enabled { t.text } else { t.text_disabled };
-        p.text(value_rect.right_center(), Align2::RIGHT_CENTER, readout(spec, v), value_font.clone(), value_c);
-        // the scrub pointer, as over Lightroom's values: a drag here changes the value
-        if enabled && (value_resp.hovered() || scrub.is_some()) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-    }
-    if truncated && !label_resp.hovered() {
-        label_resp.clone().on_hover_text(label_str.as_str());
-    }
-    let tx = g.to_x(v);
-    paint_track(ui, track_rect, spec, &t);
-    let thumb_c = match (enabled, hovered) {
-        (false, _) => t.text_disabled,
-        (true, true) => t.thumb_hover,
-        (true, false) => t.thumb,
-    };
-    paint_thumb(ui.painter(), pos2(tx, track_rect.center().y), thumb_c, enabled);
-    // the thumb's spot, for agents and tests (`sliderThumb:<id>`, centred on the value's position)
-    // and owned by the slider, so a client can drag it
-    if bare {
-        let hit = super::WidgetHit { id: resp.id, layer_id: resp.layer_id, interact_rect: resp.interact_rect, enabled: resp.enabled() };
-        let thumb = Rect::from_center_size(pos2(tx, track_rect.center().y), vec2(11.0, 14.0));
-        super::register_hit(ui.ctx(), format!("sliderThumb:{}", spec.id), thumb, hit);
-    }
-    if hovered {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-    }
-    (out, id)
-}
-
-/// Escape while the thumb or the value is dragged abandons the drag: the value goes back to where it began.
-fn cancel_edit(ui: &mut Ui, g: &SliderLayout, parts: [&Response; 2], out: &mut SliderOut) {
-    let key = g.id.with("drag-from");
-    if out.drag_started && !out.drag_stopped {
-        ui.data_mut(|d| d.insert_temp(key, g.value));
-    }
-    let Some(before) = ui.data(|d| d.get_temp::<f64>(key)) else { return };
-    if super::escape_pressed(ui.ctx()) {
-        ui.data_mut(|d| d.remove::<f64>(key));
-        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        // (the button is still down: what is left of the drag moves nothing)
-        ui.ctx().stop_dragging();
-        take_escape(ui.ctx());
-        ui.ctx().stop_dragging();
-        ui.data_mut(|d| {
-            d.remove::<f64>(key);
-            d.remove::<f64>(g.scrub_id());
-        });
-        *out = SliderOut { value: Some(before), cancelled: true, ..SliderOut::default() };
-    } else if out.drag_stopped || !parts.iter().any(|part| part.dragged()) {
-        ui.data_mut(|d| d.remove::<f64>(key));
-    }
-}
-
-/// The arrow keys pressed while the pointer rests on this control's value (`panels::edit::value_keys` queues them),
-/// as one whole change; the new value is spoken once the row shows it.
-fn hover_nudge(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, out: &mut SliderOut) {
-    let announce_key = g.id.with("lc-value-announce");
-    if let Some(marker) = ui.data(|data| data.get_temp::<Announce>(announce_key)) {
-        let frame = ui.ctx().cumulative_frame_nr();
-        if marker.announced.is_some_and(|announced| frame > announced) {
-            // The frame that spoke it completed, so it was seen; a discarded pass and its retry share a frame.
-            ui.data_mut(|data| data.remove::<Announce>(announce_key));
-        } else if g.value != marker.before {
-            // Kept until that frame completes: a discarded pass rebuilds the tree in its retry, which needs the flag too.
-            ui.ctx().accesskit_node_builder(value_resp.id, |node| node.set_live(egui::accesskit::Live::Polite));
-            ui.data_mut(|data| data.insert_temp(announce_key, Announce { announced: Some(frame), ..marker }));
-        } else if ui.ctx().cumulative_pass_nr() > marker.pass.saturating_add(2) {
-            ui.data_mut(|data| data.remove::<Announce>(announce_key));
-        }
-    }
-    if let Some(steps) = take_value_nudge(ui.ctx(), g.spec.id)
-        && g.enabled
-        && out.value.is_none()
-    {
-        let after = nudged(g.spec, g.value, f64::from(steps));
-        if g.differs(after) {
-            g.set_whole(out, after);
-            let marker = Announce { before: g.value, pass: ui.ctx().cumulative_pass_nr(), announced: None };
-            ui.data_mut(|data| data.insert_temp(announce_key, marker));
-        }
-    }
-}
-
-/// A value being typed into a slider: the text, the frames it has been open, and whether the press that opened it is
-/// still down.
-type Draft = (String, u8, bool);
-
-/// What a slider is, as its interaction code needs it.
-struct SliderLayout<'a> {
-    spec: &'a ControlSpec,
-    value: f64,
-    enabled: bool,
+/// Names the row's real parts for automation, says how to reset it, keeps the shortcut gate's slider focus and
+/// gives the value field back after a typed edit ends. Returns the track's id and the value readout's.
+fn publish(
+    ui: &Ui,
+    row: &Row<'_>,
     id: egui::Id,
-    /// where the thumb moves
-    track_rect: Rect,
-    /// the readout, where a value is typed or scrubbed
-    value_rect: Rect,
-    /// the scale of the Kelvin temperature's track
-    kelvin: KelvinScale,
-}
-
-impl SliderLayout<'_> {
-    fn typing_id(&self) -> egui::Id {
-        self.id.with("typing")
-    }
-
-    fn scrub_id(&self) -> egui::Id {
-        self.id.with("scrub-pos")
-    }
-
-    /// The text field a value is typed in.
-    fn field_id(&self) -> egui::Id {
-        crate::text_field::id(&format!("sliderField:{}", self.spec.id))
-    }
-
-    fn step(&self) -> f64 {
-        self.spec.step.max(1e-9)
-    }
-
-    /// `v` on the control's steps and within its range.
-    fn snap(&self, v: f64) -> f64 {
-        ((v / self.step()).round() * self.step()).clamp(self.spec.min, self.spec.max)
-    }
-
-    /// Whether `nv` is a different value from the one shown.
-    fn differs(&self, nv: f64) -> bool {
-        (nv - self.value).abs() > 1e-12
-    }
-
-    /// value ↔ track position: linear, except for the Kelvin temperature (`ControlSpec::position_on`)
-    fn position(&self, v: f64) -> f64 {
-        self.spec.position_on(v, self.kelvin)
-    }
-
-    fn value_at(&self, position: f64) -> f64 {
-        self.spec.value_at_on(position, self.kelvin)
-    }
-
-    fn to_x(&self, v: f64) -> f32 {
-        self.track_rect.left() + self.position(v) as f32 * self.track_rect.width()
-    }
-
-    /// How far along the track a scrub of the value moves per point: as far as the same drag on the thumb, except for the
-    /// crop angle, which is set to a hundredth of a degree.
-    fn scrub_rate(&self) -> f64 {
-        if self.spec.id == CROP_ANGLE { ANGLE_SCRUB / (self.spec.max - self.spec.min) } else { 1.0 / f64::from(self.track_rect.width()) }
-    }
-
-    fn value_at_x(&self, x: f32) -> f64 {
-        self.value_at(f64::from((x - self.track_rect.left()) / self.track_rect.width()))
-    }
-
-    /// Whether `p` is on the thumb.
-    fn on_thumb(&self, p: egui::Pos2) -> bool {
-        (p.x - self.to_x(self.value)).abs() <= THUMB_RING + 1.0
-    }
-
-    /// A change made in one go (a click, a key, a wheel step): it starts and stops the drag at once.
-    fn set_whole(&self, out: &mut SliderOut, nv: f64) {
-        out.value = Some(nv);
-        out.drag_started = true;
-        out.drag_stopped = true;
-    }
-
-    /// Move to `nv` as a whole change, when it is a different value.
-    fn set_whole_if_changed(&self, out: &mut SliderOut, nv: f64) {
-        if self.differs(nv) {
-            self.set_whole(out, nv);
+    name: &str,
+    events: &EditEvents<f64>,
+    record: &craft::ui::runtime::inspect::Recorded,
+) -> (Option<egui::Id>, Option<egui::Id>) {
+    let spec = row.spec;
+    let ctx = ui.ctx();
+    let focused = craft::ui::runtime::focus::focused_rec(ctx);
+    let reset_hint = crate::i18n::tr_format!("{name} — double-click to reset it", name = name);
+    let mut track = None;
+    let mut value = None;
+    let mut number_focus = None;
+    let mut engaged = Engaged { rect: Rect::NOTHING, held: false };
+    let ended = events.iter().any(|event| matches!(event, EditEvent::Set { .. } | EditEvent::Commit { .. } | EditEvent::Cancel { .. }));
+    // Return or Escape gives the keyboard back too, as LightCraft's fields did (and the dialogs' number fields do):
+    // the field has applied its commit or put its text back first, so nothing is lost.
+    // (The framework's key stage takes the keys from egui's events; it still says which keys are down.)
+    let keyed = key_went_down(ctx, "Enter", egui::Id::unique(("lc-slider-enter-down", spec.id)).with(row.salt))
+        | key_went_down(ctx, "Escape", egui::Id::unique(("lc-slider-escape-down", spec.id)).with(row.salt))
+        // An Escape pressed and let go within one input batch (a quick tap, automation) is never among the keys down;
+        // the key stage still says the pass had an Escape that cancelled.
+        | craft::ui::runtime::keys::escape_mods(ctx).is_some();
+    // On the opening release's pass the key arrives before the field has the focus: it gives the keyboard back on
+    // the next pass, once the focus has landed.
+    let pending_key = egui::Id::unique(("lc-slider-blur-pending", spec.id)).with(row.salt);
+    let pending = ctx.data_mut(|data| data.remove_temp::<bool>(pending_key)).unwrap_or(false);
+    let giving_back = ended || keyed || pending;
+    for (index, element) in record.elements.iter().enumerate() {
+        engaged.rect = engaged.rect.union(element.rect);
+        engaged.held |= element.component == "PopupBody" || focused.as_ref().is_some_and(|focused| focused.stop.id == element.id);
+        let Some(facts) = &element.facts else { continue };
+        // The field's text menu is recorded inside this row's overlay. Its real row takes the press; this only
+        // keeps the product's locator.
+        if element.component == "MenuItem" {
+            let paste = craft::ui::runtime::commands::resolve(ctx, craft::ui::runtime::commands::EditCommands::Paste);
+            if element.part.is_none()
+                && facts.name.as_deref() == Some(paste.label.as_ref())
+                && let Some(response) = ctx.read_response(element.id)
+            {
+                super::register_response(format!("sliderField:{}:paste", spec.id), element.rect, &response);
+            }
+            continue;
+        }
+        let prefix = match facts.role.as_str() {
+            "Slider" => "slider",
+            "SpinButton" => "sliderValue",
+            "Label" => "sliderLabel",
+            _ => continue,
+        };
+        let rect = record.stop_rect(index).unwrap_or(element.rect);
+        // The recorded element is the actual framework owner, also for an arena child with no egui response of its
+        // own: the alias names it, it is no second widget.
+        let hit = match ctx.read_response(element.id) {
+            Some(response) => {
+                super::WidgetHit { id: response.id, layer_id: response.layer_id, interact_rect: response.interact_rect, enabled: response.enabled() }
+            }
+            None => {
+                let Some(layer_id) = ctx.data(|data| data.get_temp::<egui::LayerId>(id.with("layer"))) else { continue };
+                super::WidgetHit { id: element.id, layer_id, interact_rect: rect.intersect(ui.clip_rect()), enabled: row.enabled && ui.is_enabled() }
+            }
+        };
+        let focus = focused.as_ref().filter(|focused| focused.stop.id == element.id);
+        let mut target = rect;
+        match prefix {
+            "slider" => {
+                track = Some(element.id);
+                // Keep the framework slider and all its semantics; only qualify its spoken name.
+                super::screen_reader_name(ctx, element.id, name);
+                let thumb = record
+                    .hits
+                    .iter()
+                    .find(|hit| hit.owner == element.id && hit.part.is_some_and(|part| part.key == craft::ui::value_drag::Slider::THUMB));
+                if let Some(thumb) = thumb {
+                    // The thumb stays wholly inside the track: its values run between the centres of the two end
+                    // thumbs. Naming that span keeps a fraction along `slider:` the same fraction of the scale.
+                    target = rect.shrink2(egui::vec2((thumb.bounds.width() * 0.5).min(rect.width() * 0.5), 0.0));
+                    ctx.data_mut(|data| data.insert_temp(id.with("span"), target.width()));
+                    super::register_hit(ctx, format!("sliderThumb:{}", spec.id), thumb.bounds, hit);
+                    hint(ui, element.id, thumb.bounds, row.enabled.then_some(reset_hint.as_str()));
+                }
+                if let Some(focus) = focus
+                    && !focus.stop.text
+                {
+                    // The shortcut gate tells a focused slider (it owns the vertical arrows) from a text field.
+                    super::note_slider_focus(ctx, focus.stop.root);
+                }
+            }
+            "sliderValue" => {
+                if value.is_none() {
+                    value = Some(element.id);
+                }
+                if let Some(focus) = focus {
+                    number_focus = Some(focus.stop.root);
+                }
+                // The value field is "Exposure value"; how to use it is its description.
+                let value_name = crate::i18n::tr_format!("{name} value", name = name);
+                ctx.accesskit_node_builder(element.id, |node| {
+                    node.set_label(value_name);
+                    node.set_description(crate::i18n::tr(VALUE_HINT).to_owned());
+                });
+            }
+            _ => {
+                hint(ui, element.id, rect, row.enabled.then_some(reset_hint.as_str()));
+            }
+        }
+        let hit = super::WidgetHit { enabled: if prefix == "sliderValue" { row.enabled && ui.is_enabled() } else { hit.enabled }, ..hit };
+        super::register_hit(ctx, format!("{prefix}:{}", spec.id), target, hit);
+        // the Crop panel's angle was a field of its own, `cropAngleField`: the value part answers to that name too
+        if prefix == "sliderValue" && spec.id == CROP_ANGLE {
+            super::register_hit(ctx, "cropAngleField", target, hit);
+        }
+        // `sliderField:` is the editor: it is there while a value is being typed, as the old field was
+        if prefix == "sliderValue" && focus.is_some_and(|focus| focus.stop.text) && !giving_back {
+            super::register_hit(ctx, format!("sliderField:{}", spec.id), target, hit);
         }
     }
-}
-
-/// Tell screen readers the slider's range, step and the value as shown ("+0.50", "5600").
-fn describe_slider(ui: &Ui, g: &SliderLayout, resp: &Response) {
-    let shown = readout(g.spec, g.value);
-    ui.ctx().accesskit_node_builder(resp.id, |node| {
-        node.set_min_numeric_value(g.spec.min);
-        node.set_max_numeric_value(g.spec.max);
-        node.set_numeric_value_step(g.spec.step);
-        node.set_value(shown);
-        if g.enabled {
-            node.add_action(egui::accesskit::Action::Increment);
-            node.add_action(egui::accesskit::Action::Decrement);
-        }
-    });
-}
-
-/// A press on the readout that moves sideways starts a scrub: the edit the press opened is dropped. Returns whether
-/// a scrub started this frame (`scrub` then holds its first position).
-fn begin_scrub(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, scrub: &mut Option<f64>, typing: &mut Option<Draft>) -> bool {
-    if !g.enabled || scrub.is_some() || !value_resp.dragged() {
-        return false;
-    }
-    let (Some(origin), Some(p)) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos())) else { return false };
-    if (p.x - origin.x).abs() < SCRUB_START {
-        return false;
-    }
-    *typing = None;
-    ui.data_mut(|m| m.remove::<Draft>(g.typing_id()));
-    ui.memory_mut(|m| m.surrender_focus(g.field_id()));
-    // the travel so far counts, so the value doesn't lag the pointer by the start distance
-    let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
-    *scrub = Some((g.position(g.value) + f64::from(p.x - origin.x) * g.scrub_rate() * fine).clamp(0.0, 1.0));
-    true
-}
-
-/// Open the typed edit on a press or click of the readout; drop it when the press ends elsewhere.
-fn update_typing_gesture(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, typing: &mut Option<Draft>) {
-    let value_pressed = value_resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary));
-    // Focus on the owned primary press before fast typing; retain the readout's click activation.
-    if g.enabled && typing.is_none() && (value_resp.clicked() || value_pressed) {
-        *typing = Some((shown_value(g.spec, g.value).trim_start_matches('+').to_string(), 0, value_pressed));
-    }
-    let value_released = ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
-    // A release over the value keeps the field the press opened, however long the button was held
-    // (a press held past egui's click time ends without a click). A release elsewhere cancels the
-    // gesture, and a press that scrubs already dropped the field above.
-    let released_over_value = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| g.value_rect.contains(p));
-    if value_released && !released_over_value && typing.as_ref().is_some_and(|(_, _, pressed)| *pressed) && !value_resp.clicked() {
-        *typing = None;
-        ui.data_mut(|m| m.remove::<Draft>(g.typing_id()));
-        ui.memory_mut(|m| m.surrender_focus(g.field_id()));
-    }
-}
-
-/// Scrubbing the value moves it as dragging the thumb would: the pointer's sideways travel over the track's width (a
-/// tenth with Shift), on the control's steps. `pos` is the unrounded track position reached so far.
-fn scrub_value(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, mut pos: f64, started: bool, out: &mut SliderOut) {
-    if !started && value_resp.dragged() {
-        let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
-        let dx = ui.input(|i| i.pointer.delta().x);
-        pos = (pos + f64::from(dx) * g.scrub_rate() * fine).clamp(0.0, 1.0);
-    }
-    let nv = g.snap(g.value_at(pos));
-    if g.differs(nv) {
-        out.value = Some(nv);
-    }
-    out.drag_started = started;
-    if value_resp.drag_stopped() {
-        out.drag_stopped = true;
-        ui.data_mut(|m| m.remove::<f64>(g.scrub_id()));
-    } else {
-        ui.data_mut(|m| m.insert_temp(g.scrub_id(), pos));
-    }
-}
-
-/// The text field over the readout while a value is typed. Returns the draft to keep, if the edit goes on.
-fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut SliderOut) -> Option<Draft> {
-    let (mut text, frames, pressed) = draft;
-    // Keep the owned opening release focused without restarting its draft or selection.
-    // egui gives that release's click to the readout, so the field under it gives up the focus
-    // whatever frame it lands on (issue #1362): the field takes it back after drawing too.
-    let released = ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary));
-    let opening_release = pressed && released;
-    if opening_release {
-        ui.memory_mut(|m| m.request_focus(g.field_id()));
-    }
-    let pressed = pressed && !released;
-    // a child over the value, so the field never moves the rows around it
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(g.value_rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
-    // the old value is selected when the field takes the focus, so typing replaces it
-    let field = crate::text_field::TextField::singleline(&format!("sliderField:{}", g.spec.id), &mut text)
-        .font(t.font(12.5))
-        .horizontal_align(egui::Align::RIGHT)
-        .width(g.value_rect.width())
-        .margin(egui::Margin::ZERO)
-        .select_on_focus(true)
-        .begin_edit(frames == 0)
-        .show(&mut child);
-    if (frames < 2 || opening_release) && !matches!(field.ending, Some(crate::text_field::Ending::Return | crate::text_field::Ending::Escape)) {
-        field.response.request_focus();
-        let draft = (text, frames.saturating_add(1), pressed);
-        ui.data_mut(|m| m.insert_temp(g.typing_id(), draft.clone()));
-        return Some(draft);
-    }
-    if field.ending.is_some() || !field.editing || !g.enabled {
-        // Esc (or the slider turning off) keeps the old value; Return or clicking away applies
-        let cancelled = !g.enabled || field.cancelled();
-        if field.cancelled() {
-            take_escape(ui.ctx());
-        }
-        // (an angle may carry its degree sign)
-        let text = if g.spec.id == CROP_ANGLE { text.trim().trim_end_matches('°') } else { text.as_str() };
-        if let Some(nv) = typed_value(g.spec, text).filter(|nv| !cancelled && g.differs(*nv)) {
-            g.set_whole(out, nv);
-        }
-        ui.data_mut(|m| m.remove::<Draft>(g.typing_id()));
-        return None;
-    }
-    let draft = (text, frames, pressed);
-    ui.data_mut(|m| m.insert_temp(g.typing_id(), draft.clone()));
-    Some(draft)
-}
-
-/// Dragging the thumb or the track, or clicking the track.
-fn pointer_edit(ui: &mut Ui, g: &SliderLayout, resp: &Response, out: &mut SliderOut) {
-    if resp.drag_started() {
-        out.drag_started = true;
-    }
-    if (resp.dragged() || resp.drag_started())
-        && let Some(p) = resp.interact_pointer_pos()
+    // The readout goes back to showing the value once a typed edit ends (Return, a step): a field kept
+    // focused would send the next Undo to its own text history instead of the photo's.
+    if let Some(root) = number_focus
+        && giving_back
     {
-        let raw = if ui.input(|i| i.modifiers.shift) { fine_drag_value(ui, g) } else { g.value_at_x(p.x) };
-        let nv = g.snap(raw);
-        if g.differs(nv) {
-            out.value = Some(nv);
-        }
-    } else if resp.clicked()
-        && let Some(p) = resp.interact_pointer_pos()
-        // a click on the thumb leaves it there, so the first click of a double-click on it isn't a
-        // history step of its own before the reset
-        && !g.on_thumb(p)
-    {
-        g.set_whole(out, g.snap(g.value_at_x(p.x)));
+        super::text_field::blur_id(ctx, root);
+    } else if keyed && number_focus.is_none() && ui.input(|input| input.pointer.any_released()) {
+        ctx.data_mut(|data| data.insert_temp(pending_key, true));
     }
-    if resp.drag_stopped() {
-        out.drag_stopped = true;
-    }
+    ctx.data_mut(|data| data.insert_temp(id.with("engaged"), engaged));
+    (track, value)
 }
 
-/// A tenth of the pointer's movement along the track; the unrounded position is kept, so a slow drag adds up instead
-/// of rounding back to the same step every frame.
-fn fine_drag_value(ui: &mut Ui, g: &SliderLayout) -> f64 {
-    let step = g.step();
-    let fine_id = g.id.with("fine-pos");
-    let dx = ui.input(|i| i.pointer.delta().x);
-    let kept = ui.data(|m| m.get_temp::<f64>(fine_id)).filter(|&p| ((g.value_at(p) / step).round() * step - g.value).abs() < step / 2.0);
-    let pos = (kept.unwrap_or_else(|| g.position(g.value)) + f64::from(dx / g.track_rect.width()) * 0.1).clamp(0.0, 1.0);
-    ui.data_mut(|m| m.insert_temp(fine_id, pos));
-    g.value_at(pos)
-}
-
-/// The arrow keys (with either a hovered or a focused slider; Shift: five steps) and a screen reader's actions.
-fn nudge_edit(ui: &mut Ui, g: &SliderLayout, resp: &Response, pointer_in_row: bool, out: &mut SliderOut) {
-    let (inc, dec) = accessibility_nudge(ui, resp);
-    if !g.enabled || out.value.is_some() || !(pointer_in_row || resp.has_focus() || inc || dec) {
-        return;
-    }
-    // a key during a drag (of this slider or another) must not end it as an edit of its own
-    if ui.input(|i| i.pointer.any_down()) && ui.ctx().dragged_id().is_some() {
-        return;
-    }
-    let focused = resp.has_focus();
-    if focused {
-        // the arrows are the slider's, not egui's way to the next control
-        let filter = egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() };
-        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, filter));
-    }
-    let (up, down, shift) = ui.input_mut(|i| {
-        let shift = i.modifiers.shift;
-        let m = if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE };
-        // (Left and Right too for the slider with the keyboard; under the pointer alone they go to the next photo)
-        let up = i.consume_key(m, egui::Key::ArrowUp) || focused && i.consume_key(m, egui::Key::ArrowRight);
-        let down = i.consume_key(m, egui::Key::ArrowDown) || focused && i.consume_key(m, egui::Key::ArrowLeft);
-        (up, down, shift)
+/// Whether the key named `code` went down in this pass, for the reader `key`, which keeps its own memory of the key
+/// being held.
+fn key_went_down(ctx: &egui::Context, code: &str, key: egui::Id) -> bool {
+    let down = craft::ui::runtime::keys::held(ctx).iter().any(|held| held.code_name() == code);
+    let was = ctx.data_mut(|data| {
+        let was = data.get_temp::<bool>(key).unwrap_or(false);
+        data.insert_temp(key, down);
+        was
     });
-    let (up, down) = (up || inc, down || dec);
-    if up || down {
-        let nv = nudged(g.spec, g.value, if up { 1.0 } else { -1.0 } * if shift { 5.0 } else { 1.0 });
-        g.set_whole_if_changed(out, nv);
+    down && !was
+}
+
+/// Says how to reset the row while the pointer rests on `area` (the caption, the thumb) of the row's part `owner`: the
+/// framework's tooltip at the pointer, kept by that part's memory. No probe or second widget goes over the row, and
+/// the part's own tooltip stays its own.
+fn hint(ui: &Ui, owner: egui::Id, area: Rect, text: Option<&str>) {
+    // once a pass per owner: a row drawn twice in one pass (a replay, a second run of its panel) shows one tip
+    let pass = ui.ctx().cumulative_pass_nr();
+    let shown = owner.with("lc-reset-hint-pass");
+    if ui.ctx().data(|data| data.get_temp::<u64>(shown)) == Some(pass) {
+        return;
+    }
+    ui.ctx().data_mut(|data| data.insert_temp(shown, pass));
+    let at = ui.ctx().pointer_hover_pos().filter(|at| area.is_finite() && area.contains(*at));
+    let pressed = ui.input(|input| input.pointer.any_down());
+    let tip = text.map(|text| craft::ui::contract::Tooltip::from(text.to_owned()));
+    craft::ui::contract::tooltip::at_pointer(ui, owner, tip.as_ref(), at, pressed);
+}
+
+/// How far the value moves over a whole track at the thumb's pace around `value`: the range on a linear track. On
+/// the Kelvin temperature it is the track's slope there (100 K per 1 % of the track in the even left half, more and
+/// more in the logarithmic right half), not the whole 2000–50000 K range, which made a scrub near daylight about
+/// five times coarser than the thumb.
+fn track_slope(spec: &ControlSpec, value: f64, kelvin: KelvinScale) -> f64 {
+    let at = spec.position_on(value, kelvin);
+    let (low, high) = ((at - 0.01).max(0.0), (at + 0.01).min(1.0));
+    (spec.value_at_on(high, kelvin) - spec.value_at_on(low, kelvin)) / (high - low)
+}
+
+/// The Kelvin temperature's track on `scale` ([`ControlSpec::position_on`]).
+fn kelvin_scale(scale: KelvinScale) -> SliderScale {
+    match scale {
+        KelvinScale::Lightroom => SliderScale::custom(kelvin_position, kelvin_value_at),
+        KelvinScale::Logarithmic => SliderScale::custom(kelvin_log_position, kelvin_log_value_at),
+        KelvinScale::Mired => SliderScale::custom(kelvin_mired_position, kelvin_mired_value_at),
     }
 }
 
-/// Sideways scrolling (a trackpad swipe, a tilting wheel, Shift+wheel) adjusts the slider under
-/// the pointer, selected or not: the panel only scrolls vertically, so nothing else wants it.
-/// Only a mostly sideways movement counts, so a slightly diagonal swipe that scrolls the panel
-/// leaves the sliders it passes alone. Right raises the value, as dragging the thumb right does.
-fn side_scroll_edit(ui: &mut Ui, g: &SliderLayout, pointer_in_row: bool, out: &mut SliderOut) {
-    let side_id = g.id.with("side-rem");
-    let (dx, dy) = ui.input(|i| (i.smooth_scroll_delta.x, i.smooth_scroll_delta.y));
-    if !g.enabled || out.value.is_some() || !pointer_in_row || dx.abs() <= dy.abs() {
-        ui.data_mut(|m| m.remove::<f32>(side_id));
-        return;
-    }
-    // the vertical part would scroll the panel and move the slider out from under the pointer
-    ui.input_mut(|i| i.smooth_scroll_delta = egui::Vec2::ZERO);
-    let mut remainder = ui.data(|m| m.get_temp::<f32>(side_id)).unwrap_or(0.0);
-    let steps = wheel_nudges(&mut remainder, dx);
-    ui.data_mut(|m| m.insert_temp(side_id, remainder));
-    if steps != 0.0 {
-        g.set_whole_if_changed(out, nudged(g.spec, g.value, steps));
-    }
+/// The Kelvin temperature's position on `scale` (the framework's scale functions are plain `fn`s, one pair per scale).
+fn kelvin_position_on(value: f64, scale: KelvinScale) -> f64 {
+    lightcraft_develop::controls::find("wb.temp").map_or(0.0, |spec| spec.position_on(value, scale))
 }
 
-/// Wheel nudges require an explicitly selected (armed) slider, unlike regular panel scrolling.
-/// Consume only the vertical component so a trackpad's horizontal scroll still works.
-fn wheel_edit(ui: &mut Ui, g: &SliderLayout, armed: bool, pointer_in_row: bool, out: &mut SliderOut) {
-    if !armed || !g.enabled || out.value.is_some() || !pointer_in_row {
-        return;
+fn kelvin_value_at_on(position: f64, scale: KelvinScale) -> f64 {
+    lightcraft_develop::controls::find("wb.temp").map_or(6500.0, |spec| spec.value_at_on(position, scale))
+}
+
+/// Lightroom's Kelvin track: 2000–7000 K over the left half, logarithmic up to 50000 K ([`ControlSpec::position`]).
+fn kelvin_position(value: f64, _min: f64, _max: f64) -> f64 {
+    kelvin_position_on(value, KelvinScale::Lightroom)
+}
+
+fn kelvin_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    kelvin_value_at_on(position, KelvinScale::Lightroom)
+}
+
+fn kelvin_log_position(value: f64, _min: f64, _max: f64) -> f64 {
+    kelvin_position_on(value, KelvinScale::Logarithmic)
+}
+
+fn kelvin_log_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    kelvin_value_at_on(position, KelvinScale::Logarithmic)
+}
+
+fn kelvin_mired_position(value: f64, _min: f64, _max: f64) -> f64 {
+    kelvin_position_on(value, KelvinScale::Mired)
+}
+
+fn kelvin_mired_value_at(position: f64, _min: f64, _max: f64) -> f64 {
+    kelvin_value_at_on(position, KelvinScale::Mired)
+}
+
+/// The colour ramp of a coloured track (temperature, tint, the mixer's bands, gradients), drawn in the real
+/// slider's groove; a plain track keeps the framework's own.
+fn track_face(track: &Track) -> Option<TrackFace<'static>> {
+    super::track_stops(track).map(|stops| TrackFace::new(face::Face::new(stops)))
+}
+
+/// A passive face: no binding, hit parts, focus stops or accessibility node. The real slider owns the groove's
+/// geometry, the thumb, the focus ring, the gestures and the value.
+mod face {
+    use craft::behavior::{Input, Metrics, Sense};
+    use craft::theme::Contrast;
+    use craft::ui::contract::{Common, Component, Cx, MeasureCx, PaintUi, Role, Styled as _};
+    use craft::ui::primitives::PaintShape;
+    use craft::ui::style::{ComponentStyle, DataColor, StyleCx, TrackLook};
+    use egui::{Color32, CornerRadius, Rect, Response, Vec2, pos2};
+
+    #[derive(Clone, Debug, PartialEq, ComponentStyle)]
+    pub(super) struct FaceStyle {
+        #[style(metrics)]
+        metrics: Metrics,
+        track: TrackLook,
+        high_contrast: bool,
     }
-    let delta = ui.input_mut(|i| {
-        let dy = i.smooth_scroll_delta.y;
-        if dy != 0.0 {
-            i.smooth_scroll_delta.y = 0.0;
+
+    #[derive(Clone, Component)]
+    #[component(unregistered)]
+    pub(super) struct Face {
+        #[common]
+        common: Common,
+        stops: Vec<Color32>,
+    }
+
+    impl Face {
+        pub(super) fn new(stops: Vec<Color32>) -> Self {
+            Self { common: Common::new(), stops }
         }
-        dy
-    });
-    if delta == 0.0 {
-        return;
     }
-    let wheel_id = g.id.with("wheel-rem");
-    let mut remainder = ui.data(|m| m.get_temp::<f32>(wheel_id)).unwrap_or(0.0);
-    let steps = wheel_nudges(&mut remainder, delta);
-    ui.data_mut(|m| m.insert_temp(wheel_id, remainder));
-    if steps != 0.0 {
-        g.set_whole_if_changed(out, nudged(g.spec, g.value, steps));
+
+    impl Component for Face {
+        const ROLE: Role = Role::None;
+        const INPUT: Input = Input::Display;
+        const PARTS: bool = false;
+        const STOPS: bool = false;
+        const OVERLAYS: bool = false;
+        const SHOWS_LABEL: bool = false;
+        type Style = FaceStyle;
+        type Output = Response;
+
+        fn style(cx: &StyleCx<'_>, _: FaceStyleKey) -> FaceStyle {
+            FaceStyle { metrics: Metrics::new(), track: cx.track(), high_contrast: cx.contrast() == Contrast::High }
+        }
+
+        fn measure(&mut self, cx: &MeasureCx<'_, Self>) -> Vec2 {
+            Vec2::splat(cx.style.track.thickness)
+        }
+
+        fn sense(&self) -> Sense {
+            Sense::empty()
+        }
+
+        fn paint(&mut self, ui: &mut PaintUi<'_>, cx: &Cx<'_, Self>) {
+            let track = &cx.style.track;
+            // the theme's groove thickness, even when the ramp's own box is taller
+            let rect = track.groove(cx.rect);
+            let draw = ui.draw();
+            if cx.style.high_contrast || cx.state().is_disabled() {
+                // colour data never replaces the contrast or disabled cues
+                draw.fill(&PaintShape::Rect(rect, CornerRadius::same((track.thickness / 2.0).round() as u8)), cx.resolve(&track.unfilled));
+                return;
+            }
+            let segments = self.stops.len().saturating_sub(1);
+            if segments == 0 {
+                return;
+            }
+            // 48 strips whatever the width; the ends follow the slider's value direction
+            for i in 0..48 {
+                let a = i as f32 / 48.0;
+                let b = (i + 1) as f32 / 48.0;
+                let position = if cx.flow.is_rtl() { 1.0 - a } else { a };
+                let along = position * segments as f32;
+                let index = (along.floor() as usize).min(segments - 1);
+                if let (Some(from), Some(to)) = (self.stops.get(index), self.stops.get(index + 1)) {
+                    let color = crate::widgets::lerp(*from, *to, along - index as f32);
+                    let strip =
+                        Rect::from_min_max(pos2(rect.left() + rect.width() * a, rect.top()), pos2(rect.left() + rect.width() * b, rect.bottom()));
+                    draw.data_fill(&PaintShape::Rect(strip, CornerRadius::ZERO), DataColor::new(color));
+                }
+            }
+        }
+
+        fn finish(self, cx: Cx<'_, Self>) -> Response {
+            cx.response.clone()
+        }
+    }
+}
+
+#[cfg(test)]
+mod memo_tests {
+    use super::*;
+    use crate::headless::HeadlessView;
+
+    /// A settled row, with the pointer elsewhere, is not built again, and its parts stay registered for automation
+    /// in the passes that replay it.
+    #[test]
+    fn a_settled_row_is_replayed_and_stays_registered() {
+        let ctx = HeadlessView::new().ctx;
+        let spec = lightcraft_develop::controls::find("light.exposure").unwrap();
+        let mut builds = Vec::new();
+        let mut seen = Vec::new();
+        for pass in 0..14 {
+            let raw = HeadlessView::raw_input(egui::vec2(400.0, 300.0), 1.0, f64::from(pass) / 60.0, vec![]);
+            let mut panel = Rect::NOTHING;
+            let mut out = ctx.run_ui(raw, |ui| {
+                panel = ui.available_rect_before_wrap();
+                let _ = slider(ui, spec, 0.5, true, None);
+            });
+            out.textures_delta.clear();
+            let (rects, _) = super::super::take_registries(&ctx);
+            builds.push(BUILDS.with(std::cell::Cell::get));
+            seen.push((panel, rects.into_iter().find(|(name, _)| name == "slider:light.exposure").map(|(_, rect)| rect)));
+        }
+        let (settled, last) = (builds[9], builds[13]);
+        assert_eq!(settled, last, "the row was built again on a settled pass: {builds:?}");
+        for (panel, rect) in &seen[10..] {
+            let rect = rect.expect("the replayed row registers its track");
+            assert!(panel.contains_rect(rect), "{rect:?} outside {panel:?}");
+        }
     }
 }

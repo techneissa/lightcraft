@@ -71,6 +71,7 @@ mod focus_point;
 mod folder_drop;
 mod folder_move_message;
 mod fork;
+pub(crate) use fork::is_replaced;
 mod fork_update;
 mod full_decode;
 mod fullscreen_cursor;

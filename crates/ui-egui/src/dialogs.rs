@@ -42,6 +42,7 @@ pub mod credits;
 pub mod faces;
 pub mod hair_edges;
 pub mod import;
+#[path = "fork/keymap.rs"]
 pub mod keymap;
 pub mod lightroom_destination;
 pub mod merge;

@@ -1341,6 +1341,7 @@ mod numeric_entry_tests;
 pub mod preset_grid;
 pub mod progress;
 pub mod rating;
+#[path = "fork/slider.rs"]
 mod slider;
 pub use hit_area::{HitArea, HitAreaOutput};
 pub use icon_button::IconButtonOutput;

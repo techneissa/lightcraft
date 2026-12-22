@@ -1,5 +1,6 @@
 //! Window regions and panels.
 
+#[path = "fork/activity.rs"]
 pub mod activity;
 pub mod activity_ring;
 pub mod aidefringe;
@@ -44,6 +45,7 @@ pub mod mask_recolor;
 pub mod mask_stop_ai;
 pub(crate) mod mask_thumbs;
 pub mod mask_tiles;
+#[path = "fork/masking.rs"]
 pub mod masking;
 pub mod match_look;
 pub mod negative;
@@ -69,6 +71,7 @@ pub mod selection_order;
 pub mod slideshow;
 pub mod split_divider;
 pub mod spot_outline;
+#[path = "fork/strip.rs"]
 pub mod strip;
 pub mod tool_strip_order;
 pub mod topbar;

@@ -1,2 +1,15 @@
 # Official files the fork keeps its own copy of, one per line: <official's file> <the fork's file>
 # `fork/upstream.py check` prints what an update changed in the official one, so that the fork's can take it too.
+crates/ui-egui/src/panels/masking.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/strip.rs crates/ui-egui/src/fork/strip.rs
+crates/ui-egui/src/panels/activity.rs crates/ui-egui/src/fork/activity.rs
+crates/ui-egui/src/widgets/slider.rs crates/ui-egui/src/fork/slider.rs
+crates/ui-egui/src/dialogs/keymap.rs crates/ui-egui/src/fork/keymap.rs
+crates/ui-egui/src/panels/mask_layout.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/mask_brush_settings_flow_tests.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/mask_component_actions_flow_tests.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/mask_local_consumer_flow_tests.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/mask_overlay_options_flow_tests.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/mask_range_controls_flow_tests.rs crates/ui-egui/src/fork/masking.rs
+crates/ui-egui/src/panels/activity_controls_port_tests.rs crates/ui-egui/src/fork/activity.rs
+crates/ui-egui/src/dialogs/keymap_external155_tests.rs crates/ui-egui/src/fork/keymap.rs
