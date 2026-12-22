@@ -7,7 +7,7 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{Mask, MaskComponent, MaskOp, MaskShape, SegMask};
 use serde_json::{Value, json};
 
-use super::masking::{brush_settings, kind_label, range_controls, start_describe, start_object};
+use super::super::masking::{brush_settings, kind_label, range_controls, start_describe, start_object};
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
@@ -226,7 +226,7 @@ pub fn add_controls(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     });
 }
 
-pub(super) fn add_part(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str, op: MaskOp) {
+pub(in crate::panels) fn add_part(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str, op: MaskOp) {
     let name = op_name(op);
     // a gradient picked before and not drawn is put down, or the next drag on the photo would draw it
     if crate::panels::detail::gradient_tool(&app.ui.tool).is_some() {
@@ -252,7 +252,7 @@ pub(super) fn add_part(app: &mut LightcraftApp, ctx: &egui::Context, kind: &str,
 
 /// A submask just added from a menu starts its tool as picking its row would (a gradient its handles, a colour range
 /// the picker): the Brush and Object start theirs when they are added.
-pub(super) fn start_tool(app: &mut LightcraftApp, mask: u32, kind: &str) {
+pub(in crate::panels) fn start_tool(app: &mut LightcraftApp, mask: u32, kind: &str) {
     if !matches!(kind, "linear" | "radial" | "colorRange" | "luminanceRange" | "depthRange") {
         return;
     }
@@ -611,14 +611,22 @@ pub fn paint_mode(p: &egui::Painter, rect: Rect, op: MaskOp, col: egui::Color32)
 }
 
 /// Whether part `i` of mask `m` is being renamed.
-pub(super) fn renaming_part(app: &LightcraftApp, m: &Mask, i: usize) -> bool {
+pub(in crate::panels) fn renaming_part(app: &LightcraftApp, m: &Mask, i: usize) -> bool {
     app.ui.renaming_component.as_ref().is_some_and(|(id, k, _)| *id == m.id && *k == i)
 }
 
 /// The inline rename field of part `i`, in the place of its name `label` (a rect as wide as the room the name has, in
 /// `font`): the row around it is drawn as always. As in every list a name that is empty or another part's of this mask
 /// is refused with the reason. Does nothing unless the part is being renamed.
-pub(super) fn rename_field(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, c: &MaskComponent, label: Rect, font: egui::FontId) {
+pub(in crate::panels) fn rename_field(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    m: &Mask,
+    i: usize,
+    c: &MaskComponent,
+    label: Rect,
+    font: egui::FontId,
+) {
     let mask = m.id;
     let Some((_, _, mut name)) = app.ui.renaming_component.clone().filter(|(id, k, _)| *id == mask && *k == i) else { return };
     let others = m.components.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, o)| o.name.as_deref());
@@ -723,7 +731,7 @@ fn part_buttons(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask, i: usize, 
 
 /// A click on submask `k` of `m`: ⌘ adds it to the selection or takes it out, ⇧ selects the run from the selected
 /// one, a plain click selects it alone and brings its tool back.
-pub(super) fn click_part(app: &mut LightcraftApp, m: &Mask, k: usize, mods: egui::Modifiers) {
+pub(in crate::panels) fn click_part(app: &mut LightcraftApp, m: &Mask, k: usize, mods: egui::Modifiers) {
     let Some(shape) = m.components.get(k).map(|c| &c.shape) else { return };
     let chosen = super::mask_menus::selected_parts(app, m.id, m.components.len());
     if mods.command {

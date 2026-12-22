@@ -8,12 +8,7 @@
 //! one and uploads only the rectangle they touched. Its two textures (the coverage and the blend)
 //! are kept from one stroke to the next ([`kept_texture`]).
 
-pub mod auto;
-pub mod composite;
-mod feather;
-pub mod target;
-
-use composite::{Blend, Mapping, PxRect};
+use composite::PxRect;
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, pos2};
 use feather::FeatherTiles;
 use lightcraft_geom::Point;
@@ -21,7 +16,12 @@ use lightcraft_pipeline::masks::{
     AutoRefs, accumulate, dab_alpha, dab_sample, feather_dab, median_radius, pressure_flow, pressure_radius, push_dabs_counted, push_pressures,
     search_reach, stroke_coverage, travel_flow,
 };
-use std::sync::Arc;
+
+mod fork;
+use fork::feather;
+pub use fork::{AutoCtx, HOLD_SECS, LiveImages, Look, TintOver, hold, paint_held};
+use fork::{BlendTex, grow, kept_texture};
+pub use fork::{auto, composite, target};
 
 /// The largest live-stroke buffer edge (pixels); a bigger canvas is painted at a lower resolution.
 const MAX_SIDE: usize = 4096;
@@ -49,36 +49,6 @@ pub struct LiveParams {
     /// Overlay colour and its opacity (0..1) at full coverage.
     pub color: [u8; 3],
     pub opacity: f32,
-}
-
-/// What a live stroke is blended over: the photo as it is drawn now, and as it would look with the
-/// mask covering all of it ([`target`]), both at the size the photo is drawn on `img_rect`.
-#[derive(Clone)]
-pub struct LiveImages {
-    pub base: Arc<ColorImage>,
-    pub target: Arc<ColorImage>,
-    /// The render keys of the two pictures (a new pair starts the blend afresh).
-    pub key: (u64, u64),
-    pub img_rect: Rect,
-}
-
-/// The picture an Auto Mask stroke reads while it is painted, and where it is drawn.
-pub struct AutoCtx<'a> {
-    pub guide: &'a auto::Guide,
-    pub img_rect: Rect,
-    /// Screen points per photo long edge (as the brush's radius is measured): the scale of the
-    /// median pixels are compared by (`lightcraft_pipeline::masks::median_radius`).
-    pub long: f32,
-}
-
-/// The blended picture and the texture showing it.
-struct BlendTex {
-    blend: Blend,
-    texture: Option<TextureHandle>,
-    key: (u64, u64),
-    rect: Rect,
-    /// Picture pixels changed since the last upload.
-    dirty: Option<PxRect>,
 }
 
 /// An in-progress stroke's coverage at screen resolution and the texture showing it.
@@ -114,35 +84,6 @@ pub struct LiveStroke {
     pub held: Option<(u64, f64)>,
     /// UI-thread milliseconds the last frame spent stamping, blending and uploading.
     last_ms: f64,
-}
-
-/// The longest a released stroke's blend stays on screen waiting for the committed render.
-pub const HOLD_SECS: f64 = 3.0;
-
-/// The texture called `name`, now showing `image`. The egui context keeps it from stroke to stroke and an image of its size
-/// is written into it: textures made per stroke piled up on the GPU while the window was covered, where egui-wgpu makes new
-/// ones but holds back the freed ones (issue #379). Another size replaces its contents under the same id, freeing nothing.
-fn kept_texture(ctx: &egui::Context, name: &'static str, image: impl Into<egui::ImageData>) -> TextureHandle {
-    let image = image.into();
-    let id = egui::Id::unique(name);
-    let Some(mut texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) else {
-        let texture = ctx.load_texture(name, image, TextureOptions::LINEAR);
-        ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
-        return texture;
-    };
-    if texture.size() == image.size() {
-        texture.set_partial([0, 0], image, TextureOptions::LINEAR);
-    } else {
-        texture.set(image, TextureOptions::LINEAR);
-    }
-    texture
-}
-
-fn grow(d: &mut Option<PxRect>, r: PxRect) {
-    *d = Some(match *d {
-        Some((a, b, c, e)) => (a.min(r.0), b.min(r.1), c.max(r.2), e.max(r.3)),
-        None => r,
-    });
 }
 
 impl LiveStroke {
@@ -334,126 +275,6 @@ fn buffer_size(clip: Rect, scale: f32) -> (usize, usize) {
     (side(clip.width()), side(clip.height()))
 }
 
-/// How the live stroke is drawn this frame.
-pub struct Look<'a> {
-    /// The photo's pictures to blend the adjustment from (`None`: coverage colour only).
-    pub images: Option<&'a LiveImages>,
-    /// Draw the coverage colour over the blend too (Show Overlay).
-    pub overlay: bool,
-    /// The coverage colour may stand in for the blend while there is none to draw. `false` with the
-    /// overlay hidden: the stroke then shows nothing of its own until the blend is ready (issue #2549).
-    pub tint: bool,
-    /// Auto Mask: weigh the dabs by the picture under them.
-    pub auto: bool,
-    /// Screen points per photo long edge (as the brush's radius is measured; Auto Mask).
-    pub long: f32,
-    /// Egui time (seconds), for the hold after release.
-    pub now: f64,
-    /// The mask overlay of the committed strokes ([`crate::mask_tint`]: the loupe's render key and the picture's rect), drawn
-    /// over the blend, which would hide the one under it.
-    pub over: Option<TintOver<'a>>,
-}
-
-/// The mask overlay to draw over a picture that covers the loupe's own.
-#[derive(Clone, Copy)]
-pub struct TintOver<'a> {
-    pub tints: &'a crate::mask_tint::MaskTints,
-    /// The photo and the key of the loupe render the tint belongs to.
-    pub photo: lightcraft_catalog::PhotoId,
-    pub key: u64,
-    pub rect: Rect,
-}
-
-impl TintOver<'_> {
-    fn paint(&self, painter: &egui::Painter) {
-        self.tints.paint(painter, crate::render::Slot::Main, self.photo, self.key, self.rect);
-    }
-}
-
-impl LiveStroke {
-    /// The picture pixels every painted buffer pixel maps to, for the picture drawn on `img_rect`.
-    fn mapping(&self, img_rect: Rect, size: [usize; 2]) -> Mapping {
-        Mapping { clip: self.params.clip, scale: self.params.scale, img_rect, size }
-    }
-
-    /// Bring the blended picture up to date and draw it over the photo. `false` when there is
-    /// nothing to draw it from (no pictures of the same size, nothing painted yet).
-    fn draw_blend(&mut self, ctx: &egui::Context, painter: &egui::Painter, images: &LiveImages) -> bool {
-        let Some(painted) = self.painted else { return false };
-        let size = images.base.size;
-        let map = self.mapping(images.img_rect, size);
-        let stale = self.blend.as_ref().is_none_or(|b| b.key != images.key || b.rect != images.img_rect);
-        if stale {
-            let Some(blend) = Blend::new(images.base.clone(), images.target.clone()) else {
-                self.blend = None;
-                return false;
-            };
-            // a new pair of pictures: everything painted so far is mixed in again
-            self.blend = Some(BlendTex { blend, texture: None, key: images.key, rect: images.img_rect, dirty: None });
-            self.blend_dirty = Some(painted);
-        }
-        let Some(mut bt) = self.blend.take() else { return false };
-        if let Some(d) = self.blend_dirty.take() {
-            let rect = map.picture_rect(d);
-            if let Some(done) = bt.blend.update(rect, |x, y| {
-                let (bx, by) = map.buffer_px(x, y);
-                self.coverage(bx, by)
-            }) {
-                grow(&mut bt.dirty, done);
-            }
-        }
-        match (&mut bt.texture, bt.dirty.take()) {
-            (None, _) => {
-                // (it starts as the photo: no copy, the pixels the loupe was made from are shared)
-                let mut tex = kept_texture(ctx, "brush-live-blend", images.base.clone());
-                // …with what is painted so far mixed in
-                if let Some(rect) = self.painted.map(|p| map.picture_rect(p)) {
-                    let rect = (rect.0, rect.1, rect.2.min(size[0]), rect.3.min(size[1]));
-                    if rect.0 < rect.2 && rect.1 < rect.3 {
-                        tex.set_partial([rect.0, rect.1], bt.blend.region(rect), TextureOptions::LINEAR);
-                    }
-                }
-                bt.texture = Some(tex);
-            }
-            (Some(t), Some(rect)) => t.set_partial([rect.0, rect.1], bt.blend.region(rect), TextureOptions::LINEAR),
-            (Some(_), None) => {}
-        }
-        if let Some(t) = &bt.texture {
-            painter.image(t.id(), images.img_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        }
-        self.blend = Some(bt);
-        true
-    }
-
-    /// Draw the blend of a stroke whose button is up while the committed render is on its way.
-    fn draw_held(&mut self, painter: &egui::Painter, img_rect: Rect) -> bool {
-        match &self.blend {
-            Some(BlendTex { texture: Some(t), rect, .. }) if *rect == img_rect => {
-                painter.image(t.id(), img_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    /// Every buffer pixel's coverage, row by row.
-    #[cfg(test)]
-    fn plane(&self) -> Vec<f32> {
-        (0..self.h).flat_map(|y| (0..self.w).map(move |x| (x, y))).map(|(x, y)| self.coverage(x, y)).collect()
-    }
-
-    /// The blended picture drawn under the stroke.
-    #[cfg(test)]
-    pub(crate) fn blend_image(&self) -> Option<&ColorImage> {
-        self.blend.as_ref().map(|b| b.blend.image())
-    }
-
-    /// UI-thread milliseconds the last frame spent on this stroke, when it shows the adjustment.
-    pub fn live_ms(&self) -> Option<f64> {
-        self.blend.as_ref().map(|_| self.last_ms)
-    }
-}
-
 /// Paint the live stroke whose samples so far are `points` (screen positions) into `painter`,
 /// keeping its buffer in `slot` (a new stroke, or new parameters, start it afresh). With
 /// `look.images` the stroke shows the adjustment under the brush, not only its coverage colour.
@@ -500,44 +321,12 @@ pub fn paint(
     }
 }
 
-/// Keep drawing the adjustment of a stroke whose button just came up, until the render with the
-/// committed stroke replaces the loupe (`main_key` changes) or [`HOLD_SECS`] pass. Returns whether
-/// the stroke is still held; when not, drop it.
-pub fn paint_held(
-    slot: &mut Option<LiveStroke>,
-    painter: &egui::Painter,
-    img_rect: Rect,
-    main_key: Option<u64>,
-    now: f64,
-    (tints, photo): (&crate::mask_tint::MaskTints, lightcraft_catalog::PhotoId),
-) -> bool {
-    let Some(s) = slot else { return false };
-    let Some((key, since)) = s.held else { return false };
-    if Some(key) != main_key || now - since > HOLD_SECS || !s.draw_held(painter, img_rect) {
-        *slot = None;
-        return false;
-    }
-    TintOver { tints, photo, key, rect: img_rect }.paint(painter);
-    true
-}
-
-/// The stroke was committed over the loupe render `main_key`: keep showing it (see [`paint_held`]).
-pub fn hold(slot: &mut Option<LiveStroke>, main_key: Option<u64>, now: f64) {
-    match (slot.as_mut(), main_key) {
-        (Some(s), Some(k)) if s.blend.is_some() => {
-            s.held = Some((k, now));
-            // only the blended picture is drawn from now on: the coverage goes
-            s.alpha = Vec::new();
-            s.feather = FeatherTiles::default();
-        }
-        _ => *slot = None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui::vec2;
+
+    mod fork;
 
     fn params() -> LiveParams {
         LiveParams {
@@ -555,21 +344,6 @@ mod tests {
     }
 
     /// Issue #517: two samples far apart (a fast stroke) paint a continuous band between them,
-    /// not two separate dabs.
-    #[test]
-    fn a_fast_segment_is_painted_continuously() {
-        let mut s = LiveStroke::new(params());
-        s.stamp(&[pos2(20.0, 100.0)], &[]);
-        s.stamp(&[pos2(20.0, 100.0), pos2(380.0, 100.0)], &[]);
-        for x in 20..380 {
-            assert!(s.coverage(x, 100) > 0.99, "a gap at x = {x}: {}", s.coverage(x, 100));
-        }
-        // the feather: full inside the core, fading to nothing at the radius
-        assert!(s.coverage(200, 104) > 0.99);
-        assert!((0.01..0.99).contains(&s.coverage(200, 108)), "{}", s.coverage(200, 108));
-        assert_eq!(s.coverage(200, 111), 0.0);
-    }
-
     /// Process V15: the live stroke adds Flow per brush radius travelled, as the committed one does,
     /// so a slow drag (a sample every point) and a fast one cover a point the same; a stroke's centre
     /// at Flow 25 is covered by 1 − 0.75² (Feather 0 here). Before V15 the slow drag built up more.
@@ -588,6 +362,21 @@ mod tests {
         assert!((fast - 0.4375).abs() < 0.03, "{fast}");
         assert!((fast - slow).abs() < 0.02, "fast {fast} vs slow {slow}");
         assert!(paint(false, 1) > paint(false, 360), "before V15 a slow drag builds up more");
+    }
+
+    /// not two separate dabs.
+    #[test]
+    fn a_fast_segment_is_painted_continuously() {
+        let mut s = LiveStroke::new(params());
+        s.stamp(&[pos2(20.0, 100.0)], &[]);
+        s.stamp(&[pos2(20.0, 100.0), pos2(380.0, 100.0)], &[]);
+        for x in 20..380 {
+            assert!(s.coverage(x, 100) > 0.99, "a gap at x = {x}: {}", s.coverage(x, 100));
+        }
+        // the feather: full inside the core, fading to nothing at the radius
+        assert!(s.coverage(200, 104) > 0.99);
+        assert!((0.01..0.99).contains(&s.coverage(200, 108)), "{}", s.coverage(200, 108));
+        assert_eq!(s.coverage(200, 111), 0.0);
     }
 
     /// Process V16 (`by_stroke`): the live stroke's edge falls off over the feather as one dab's
@@ -689,146 +478,5 @@ mod tests {
         let mut odd = LiveStroke::new(params());
         odd.stamp(&pts, &[f32::NAN]);
         assert!(odd.plane().iter().all(|v| v.is_finite()));
-    }
-
-    /// The live stroke, painted frame by frame at the output's resolution, is the mask the pipeline
-    /// builds from the committed stroke (feather, flow, density and pen pressure included).
-    #[test]
-    fn incremental_stamping_equals_the_committed_mask() {
-        use lightcraft_develop::{BrushStroke, MaskShape};
-        use lightcraft_pipeline::{
-            geometry::Frame,
-            masks::{brush_dabs, shape_alpha},
-        };
-        use lightcraft_raster::{Plane, Rgb32f};
-
-        let (w, h) = (160, 90);
-        let frame = Frame::new(w, h, &Default::default(), true);
-        let pts = [(0.1, 0.2), (0.3, 0.7), (0.32, 0.72), (0.6, 0.3), (0.9, 0.8)];
-        for (feather, flow, density, pressure) in [(0.0, 100.0, 100.0, vec![]), (70.0, 35.0, 80.0, vec![0.3, 0.5, 0.6, 1.0, 0.8])] {
-            let stroke = BrushStroke {
-                points: pts.iter().map(|(x, y)| Point::new(*x, *y)).collect(),
-                size: 0.06,
-                feather,
-                flow,
-                density,
-                pressure: pressure.into(),
-                ..Default::default()
-            };
-            let committed =
-                shape_alpha(&MaskShape::Brush { strokes: vec![stroke.clone()] }, &frame, w, h, &Rgb32f::new(w, h), &Plane::new(w, h), 0.0, None);
-            let bd = brush_dabs(&stroke, &frame, w, h);
-            let live = LiveParams {
-                clip: Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32)),
-                scale: 1.0,
-                r: bd.r as f32,
-                hard: bd.hard as f32,
-                flow: bd.flow,
-                density: bd.density,
-                per_radius: frame.brush_flow_per_radius,
-                by_stroke: bd.feather_by_stroke,
-                color: [255, 0, 0],
-                opacity: 1.0,
-            };
-            let to_out = frame.norm_to_out(w, h);
-            let screen: Vec<Pos2> = stroke.points.iter().map(|p| to_out.apply(*p)).map(|q| pos2(q.x as f32, q.y as f32)).collect();
-            let mut steps = LiveStroke::new(live);
-            for n in 1..=screen.len() {
-                steps.stamp(&screen[..n], &stroke.pressure[..n.min(stroke.pressure.len())]);
-            }
-            let worst = steps.plane().iter().zip(&committed.data).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-            assert!(worst < 1e-5, "feather {feather}: live and committed coverage differ by {worst}");
-            assert!(committed.data.iter().any(|v| *v > 0.5));
-        }
-    }
-
-    /// Auto Mask: the live stroke, painted frame by frame over the picture at the output's resolution, is the mask the
-    /// pipeline builds from the committed stroke (issue #280): along a blurred edge with grain, the centre slipping
-    /// over it.
-    #[test]
-    fn auto_mask_live_stroke_equals_the_committed_mask() {
-        use lightcraft_color::transfer::srgb_to_linear;
-        use lightcraft_develop::{BrushStroke, MaskShape};
-        use lightcraft_pipeline::{
-            geometry::Frame,
-            local::log_lum,
-            masks::{brush_dabs, shape_alpha},
-        };
-        use lightcraft_raster::Rgb32f;
-
-        let (w, h) = (200usize, 120usize);
-        // dark on the left, light on the right, the edge at x = 100 blurred over a few pixels
-        let px: Vec<Color32> = (0..h)
-            .flat_map(|y| {
-                (0..w).map(move |x| {
-                    let t = 1.0 / (1.0 + (-(x as f32 + 0.5 - 100.0)).exp());
-                    let n = ((x * 7 + y * 13) % 11) as f32 - 5.0;
-                    let v = |a: f32, b: f32| (a + (b - a) * t + n).clamp(0.0, 255.0) as u8;
-                    Color32::from_rgb(v(60.0, 200.0), v(70.0, 190.0), v(90.0, 150.0))
-                })
-            })
-            .collect();
-        let guide = auto::Guide::new(&ColorImage::new([w, h], px.clone()));
-        let lin = Rgb32f::from_fn(w, h, |x, y| {
-            let c = px[y * w + x];
-            [c.r(), c.g(), c.b()].map(|v| srgb_to_linear(v as f32 / 255.0))
-        });
-        let log_l = lin.map(log_lum);
-        let frame = Frame::new(w, h, &Default::default(), true);
-        let points = (0..=10).map(|k| Point::new(if k % 2 == 0 { 0.43 } else { 0.515 }, 0.1 + 0.08 * k as f64)).collect();
-        let stroke = BrushStroke { points, size: 0.06, feather: 50.0, flow: 80.0, auto_mask: true, ..Default::default() };
-        let committed = shape_alpha(&MaskShape::Brush { strokes: vec![stroke.clone()] }, &frame, w, h, &lin, &log_l, 0.0, None);
-        let bd = brush_dabs(&stroke, &frame, w, h);
-        let clip = Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32));
-        let live = LiveParams {
-            clip,
-            scale: 1.0,
-            r: bd.r as f32,
-            hard: bd.hard as f32,
-            flow: bd.flow,
-            density: bd.density,
-            per_radius: frame.brush_flow_per_radius,
-            by_stroke: bd.feather_by_stroke,
-            color: [255, 0, 0],
-            opacity: 1.0,
-        };
-        let to_out = frame.norm_to_out(w, h);
-        let screen: Vec<Pos2> = stroke.points.iter().map(|p| to_out.apply(*p)).map(|q| pos2(q.x as f32, q.y as f32)).collect();
-        let mut steps = LiveStroke::new(live);
-        for n in 1..=screen.len() {
-            steps.stamp_with(&screen[..n], &[], Some(AutoCtx { guide: &guide, img_rect: clip, long: w as f32 }));
-        }
-        let worst = steps.plane().iter().zip(&committed.data).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-        assert!(worst < 1e-4, "live and committed Auto Mask coverage differ by {worst}");
-        // (the dark side is painted, the light side is not)
-        let (dark, light) = (committed.get(90, 60), committed.get(108, 60));
-        assert!(dark > 0.9 && light < 0.01, "{dark} {light}");
-    }
-
-    /// Auto Mask while painting: a stroke started on one surface does not paint the surface next to
-    /// it, however far the brush reaches over.
-    #[test]
-    fn auto_mask_keeps_the_live_stroke_on_its_surface() {
-        // a 400 x 200 picture: grey on the left half, red on the right
-        let px = (0..200)
-            .flat_map(|_| (0..400).map(|x| if x < 200 { Color32::from_rgb(120, 120, 120) } else { Color32::from_rgb(200, 40, 40) }))
-            .collect();
-        let guide = auto::Guide::new(&ColorImage::new([400, 200], px));
-        let img_rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 200.0));
-        let ctx = || Some(AutoCtx { guide: &guide, img_rect, long: 400.0 });
-        // dabs of radius 30 along a grey line that ends 10 px short of the border at x = 200: the
-        // last dab reaches 20 px over it
-        let pts = [pos2(120.0, 100.0), pos2(190.0, 100.0)];
-        let mut plain = LiveStroke::new(LiveParams { r: 30.0, hard: 20.0, ..params() });
-        plain.stamp(&pts, &[]);
-        let mut auto_stroke = LiveStroke::new(LiveParams { r: 30.0, hard: 20.0, ..params() });
-        auto_stroke.stamp_with(&pts, &[], ctx());
-        assert!(plain.coverage(205, 100) > 0.9, "without Auto Mask the brush paints over the border");
-        assert!(auto_stroke.coverage(180, 100) > 0.9, "the starting surface is painted");
-        assert!(auto_stroke.coverage(205, 100) < 0.05, "the next surface is not: {}", auto_stroke.coverage(205, 100));
-        // a dab centred on the other surface takes that one as its reference
-        auto_stroke.stamp_with(&[pts[0], pts[1], pos2(260.0, 100.0)], &[], ctx());
-        assert!(auto_stroke.coverage(250, 100) > 0.9);
-        assert!(auto_stroke.coverage(195, 100) > 0.9, "(the grey side stays painted)");
     }
 }

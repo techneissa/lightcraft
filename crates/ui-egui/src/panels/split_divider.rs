@@ -34,7 +34,7 @@ pub fn fraction_at(pointer: f32, lo: f32, hi: f32) -> Option<f32> {
 }
 
 /// The divider for this frame: where the line is, and (in a split view) how to draw its grip.
-pub(super) struct Divider {
+pub(in crate::panels) struct Divider {
     /// The line's position as a fraction of the photo on screen.
     pub at: f32,
     /// Where the line crosses (`x` for Before/After Split, `y` for Split Top/Bottom).
@@ -56,7 +56,7 @@ struct Split {
 /// a drag moves the line, a double-click puts it back in the middle. Registered where the caller
 /// is in the frame (the drag wins over the loupe's own pan, zoom and tools there), and before the
 /// line is used, so the frame already shows the new position.
-pub(super) fn interact(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, img: Rect) -> Divider {
+pub(in crate::panels) fn interact(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect, img: Rect) -> Divider {
     let mode = app.ui.before_after;
     let shown = img.intersect(canvas);
     let vertical = mode == BeforeAfter::Split;
@@ -97,7 +97,7 @@ pub(super) fn interact(app: &mut LightcraftApp, ui: &mut egui::Ui, canvas: Rect,
 
 impl Divider {
     /// The grip on the line and the Before / After labels, over everything the loupe draws.
-    pub(super) fn paint(&self, p: &Painter, t: &Tokens) {
+    pub(in crate::panels) fn paint(&self, p: &Painter, t: &Tokens) {
         let Some(Split { vertical, shown, hot }) = &self.split else { return };
         let (vertical, shown, hot) = (*vertical, *shown, *hot);
         let p = p.with_clip_rect(p.clip_rect().intersect(shown.expand(GRIP_RADIUS + 2.0)));

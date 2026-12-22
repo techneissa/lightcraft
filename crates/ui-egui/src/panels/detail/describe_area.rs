@@ -4,8 +4,8 @@
 
 use lightcraft_catalog::PhotoId;
 
-use super::geometry::CanvasMap;
-use super::{LightcraftApp, Pos2, Rect};
+use super::super::geometry::CanvasMap;
+use super::super::{LightcraftApp, Pos2, Rect};
 
 /// The part of the photo the loupe shows when zoomed in, normalized, on the photo as shot (`Mask::on_photo`): where
 /// the model looks, whatever mask the selection joins (an old mask is moved onto the photo before the model runs).
@@ -20,7 +20,7 @@ const EDGE_SAMPLES: usize = 16;
 
 /// Note what the loupe shows of photo `photo` (`map`: the photo on screen): an area when the photo is cut by the
 /// canvas (zoomed in), else none (Fit, or zoomed out: the whole photo).
-pub(super) fn note(app: &mut LightcraftApp, photo: PhotoId, map: &CanvasMap) {
+pub(in crate::panels::detail) fn note(app: &mut LightcraftApp, photo: PhotoId, map: &CanvasMap) {
     let canvas = app.canvas_rect.unwrap_or(map.rect);
     let shown = map.rect.intersect(canvas);
     let zoomed = !canvas.expand(1.0).contains_rect(map.rect) && shown.is_positive();

@@ -16,9 +16,9 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{DevelopSettings, Mask, MaskOp};
 use serde_json::{Value, json};
 
+use super::super::masking::{kind_label, menu_label};
 use super::mask_list::{arrows, row_id};
 use super::mask_parts::{click_part, paint_mode, part_mode, rename_field, renaming_part};
-use super::masking::{kind_label, menu_label};
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::state::RightPanel;
@@ -57,14 +57,14 @@ pub(crate) fn command(app: &mut LightcraftApp, p: &Value) -> Result<Value, Strin
 }
 
 /// The button on the panel's list header that floats the list over the photo.
-pub(super) fn detach_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+pub(in crate::panels) fn detach_button(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if icon_button(ui, "maskListDetach", Icon::PopOut, vec2(24.0, 24.0), false, true, "Float Over Photo").clicked() {
         let _ = app.run("masks.detach", json!({"on": true}));
     }
 }
 
 /// What the Masking panel shows in the list's place while it floats: its title and the button that brings it back.
-pub(super) fn in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui) {
+pub(in crate::panels) fn in_panel(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     egui::Frame::NONE.inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 8 }).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -395,14 +395,14 @@ const OP_GAP: f32 = 4.0;
 /// What the three buttons show, the same for all so they match: icon and label, the label alone when the pair does
 /// not fit, the icon alone when no label does (the label is then the button's name and hover text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum OpShow {
+pub(in crate::panels) enum OpShow {
     Both,
     Label,
     Icon,
 }
 
 /// Each translated label on one line at the small size, and what fits a button `w` wide.
-pub(super) fn op_layout(ctx: &egui::Context, labels: [&str; 3], w: f32) -> (OpShow, Vec<Arc<egui::Galley>>) {
+pub(in crate::panels) fn op_layout(ctx: &egui::Context, labels: [&str; 3], w: f32) -> (OpShow, Vec<Arc<egui::Galley>>) {
     let t = Tokens::get(ctx);
     let painter = ctx.layer_painter(egui::LayerId::background());
     let gs: Vec<_> = labels.iter().map(|l| painter.layout_no_wrap(crate::i18n::tr(l).to_string(), t.font(OP_FONT), t.text)).collect();
@@ -477,7 +477,7 @@ fn bottom(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
                 register(ui, format!("maskFloat:new:{kind}"), b.rect);
                 if b.clicked() {
                     if let Some(photo) = app.session.active() {
-                        super::masking::new_mask(app, ui.ctx(), photo, kind, true);
+                        super::super::masking::new_mask(app, ui.ctx(), photo, kind, true);
                     }
                     ui.close();
                 }

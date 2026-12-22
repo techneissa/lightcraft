@@ -2,7 +2,7 @@
 //! drawn together above the other sections. They are the real sliders (the same `develop.set` commands and values);
 //! each also stays in its own section.
 
-use super::{DevelopSettings, LightcraftApp, REL_TEMP, REL_TINT, apply_slider_out, controls, divider, json};
+use super::super::{DevelopSettings, LightcraftApp, REL_TEMP, REL_TINT, apply_slider_out, controls, divider, json};
 use crate::panels::edit::sliders::{k_to_rel, rel_to_k};
 
 /// The group that tells apart two sliders drawn with the same label (Highlights of Light, Curve and Vignette), for
@@ -60,7 +60,7 @@ fn enabled(app: &LightcraftApp, d: &DevelopSettings, id: &str) -> bool {
 
 /// The Favorites section, when the tab has favourites: its header (which folds it) and one slider each, then a divider.
 /// `raw` is whether Temp and Tint are on the Kelvin scale (a raw) or the relative one (a rendered file).
-pub(super) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, raw: bool) {
+pub(in crate::panels::edit) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, raw: bool) {
     if app.ui.edit_favorites.is_empty() {
         return;
     }

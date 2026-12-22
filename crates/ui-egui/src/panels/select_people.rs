@@ -305,8 +305,11 @@ fn pick(app: &mut LightcraftApp, ctx: &egui::Context, params: Value) {
 }
 
 #[cfg(test)]
+#[path = "select_people/tests.rs"]
 mod tests;
 #[cfg(test)]
+#[path = "select_people/tests_per_part.rs"]
 mod tests_per_part;
 #[cfg(test)]
+#[path = "select_people/tests_round.rs"]
 mod tests_round;

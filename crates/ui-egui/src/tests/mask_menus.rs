@@ -140,7 +140,7 @@ fn several_submasks_are_selected_and_changed_together() {
     click(&mut h, "component:0");
     modified_click(&mut h, 2, true, false);
     modified_click(&mut h, 3, true, false);
-    assert_eq!(super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 4), [0, 2, 3]);
+    assert_eq!(super::super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 4), [0, 2, 3]);
     // Mode applies to all of them (the base stays Add)
     right_click(&mut h, "component:2", 0.2);
     click(&mut h, "partMenu:mode");
@@ -151,17 +151,17 @@ fn several_submasks_are_selected_and_changed_together() {
     click(&mut h, "partMenu:duplicate");
     assert_eq!(masks(&h)[0].components.len(), 7);
     assert_eq!(ops(&h), [MaskOp::Add, MaskOp::Subtract, MaskOp::Intersect, MaskOp::Intersect, MaskOp::Add, MaskOp::Intersect, MaskOp::Intersect]);
-    assert_eq!(super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [4, 5, 6]);
+    assert_eq!(super::super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [4, 5, 6]);
     // a ⇧-click selects the run from the selected one; Esc goes back to the last clicked
     modified_click(&mut h, 1, false, true);
-    assert_eq!(super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [1, 2, 3, 4, 5, 6]);
+    assert_eq!(super::super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [1, 2, 3, 4, 5, 6]);
     exec(&mut h, "view.back", json!({}));
     h.step();
-    assert_eq!(super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [1], "Esc goes back to the last clicked");
+    assert_eq!(super::super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [1], "Esc goes back to the last clicked");
     // Delete takes every selected submask
     modified_click(&mut h, 4, true, false);
     modified_click(&mut h, 5, true, false);
-    assert_eq!(super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [1, 4, 5]);
+    assert_eq!(super::super::super::panels::mask_menus::selected_parts(&h.app, masks(&h)[0].id, 7), [1, 4, 5]);
     let r = h.request("ui.key", json!({"key": "Delete"}), T);
     assert_eq!(r["ok"], true, "{r}");
     h.step();
@@ -178,7 +178,7 @@ fn four_part_mask(h: &mut Headless) {
 
 fn chosen(h: &Headless) -> Vec<usize> {
     let m = &masks(h)[0];
-    super::super::panels::mask_menus::selected_parts(&h.app, m.id, m.components.len())
+    super::super::super::panels::mask_menus::selected_parts(&h.app, m.id, m.components.len())
 }
 
 fn press_delete(h: &mut Headless) {

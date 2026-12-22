@@ -22,6 +22,7 @@ use crate::theme::Tokens;
 use crate::widgets::register;
 
 #[cfg(test)]
+#[path = "tool_strip_order/tests.rs"]
 mod tests;
 
 /// One icon of the strip.

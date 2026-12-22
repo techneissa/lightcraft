@@ -17,8 +17,8 @@
 use egui::{Color32, Pos2, Rect, Stroke, pos2, vec2};
 use serde_json::json;
 
-use super::super::geometry::CanvasMap;
-use super::super::{LightcraftApp, Point, register};
+use super::super::super::geometry::CanvasMap;
+use super::super::super::{LightcraftApp, Point, register};
 use crate::panels::edit::light_tint;
 use lightcraft_develop::relight::LightSettings;
 

@@ -6,20 +6,20 @@ use egui::{Align, Layout, Response, vec2};
 use lightcraft_develop::{ControlSpec, SwapArea};
 use serde_json::{Value, json};
 
-use super::sliders::apply_slider_out;
+use super::super::sliders::apply_slider_out;
 use crate::LightcraftApp;
 use crate::i18n::tr;
 use crate::theme::Tokens;
 use crate::widgets::{register, slider};
 
 /// A row as tall as a slider's, its content centred on the left.
-pub(super) fn row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(in crate::panels::edit) fn row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let h = Tokens::get(ui.ctx()).slider_row_h;
     ui.allocate_ui_with_layout(vec2(ui.available_width(), h), Layout::left_to_right(Align::Center), add).inner
 }
 
 /// A checkbox in its own row; `id` is its registered widget name (`check:<id>`).
-pub(super) fn check_row(ui: &mut egui::Ui, id: &str, label: &str, value: &mut bool) -> Response {
+pub(in crate::panels::edit) fn check_row(ui: &mut egui::Ui, id: &str, label: &str, value: &mut bool) -> Response {
     row(ui, |ui| {
         let r = ui.checkbox(value, label);
         register(ui, format!("check:{id}"), r.rect);
@@ -30,7 +30,7 @@ pub(super) fn check_row(ui: &mut egui::Ui, id: &str, label: &str, value: &mut bo
 /// The Area controls: Whole Photo / Radial; with Radial, Invert (the effect works outside the oval) and the oval's Feather.
 /// `id` names the widgets, `feather` is the Feather slider's spec, `cmd` the registered command that changes the area and
 /// `params` the command's parameters for an `area` value (an object of the keys to change, or null for the whole photo).
-pub(super) fn area_controls(
+pub(in crate::panels::edit) fn area_controls(
     app: &mut LightcraftApp,
     ui: &mut egui::Ui,
     id: &str,

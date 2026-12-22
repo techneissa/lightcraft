@@ -5,14 +5,14 @@
 use lightcraft_develop::{ControlSpec, Mask};
 use serde_json::json;
 
-use super::edit::apply_slider_out;
-use super::masking::{AMOUNT, LENS_BLUR, LOCAL, REFINE, local_get};
+use super::super::edit::apply_slider_out;
+use super::super::masking::{AMOUNT, LENS_BLUR, LOCAL, REFINE, local_get};
 use super::{decontaminate, mask_grading};
 use crate::LightcraftApp;
 use crate::widgets::{divider, section_header, slider_named};
 
 /// The Favorites section, when the tab has favourites: its header (which folds it) and one slider each, then a divider.
-pub(super) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
+pub(in crate::panels) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     if app.ui.mask_favorites.is_empty() {
         return;
     }

@@ -18,7 +18,7 @@ const INSET: f32 = 8.0;
 const TRACK_H: f32 = 12.0;
 
 /// Draw the Depth Range component controls in the Masking panel.
-pub(super) fn controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape: &MaskShape) {
+pub(in crate::panels) fn controls(app: &mut LightcraftApp, ui: &mut egui::Ui, comp: usize, shape: &MaskShape) {
     let Some((lo, hi, lf, hf)) = shape.depth_range_params() else { return };
     let t = Tokens::get(ui.ctx());
     let photo = app.session.active();

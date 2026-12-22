@@ -18,7 +18,7 @@ fn active_key() -> Id {
 /// translated, at the normal slider label font). `kind` names the panel; the width is kept per panel, font size and language, so `labels` runs once.
 pub(crate) fn fix(ui: &Ui, kind: &'static str, labels: impl FnOnce() -> Vec<&'static str>) {
     let ctx = ui.ctx();
-    let font = crate::theme::Tokens::get(ctx).font(super::LABEL_FONT);
+    let font = crate::theme::Tokens::get(ctx).font(super::super::LABEL_FONT);
     let cache = Id::unique(("slider-label-column", kind, font.size.to_bits(), crate::i18n::language().code()));
     let width = match ctx.data(|d| d.get_temp::<f32>(cache)) {
         Some(w) => w,
@@ -41,7 +41,7 @@ pub(crate) fn release(ui: &Ui) {
 }
 
 /// The fixed label width of this pass, if a panel fixed one.
-pub(super) fn fixed(ui: &Ui) -> Option<f32> {
+pub(in crate::widgets) fn fixed(ui: &Ui) -> Option<f32> {
     let (pass, width) = ui.ctx().data(|d| d.get_temp::<(u64, f32)>(active_key()))?;
     (pass == ui.ctx().cumulative_pass_nr()).then_some(width)
 }
@@ -89,15 +89,15 @@ fn fit(ui: &Ui, text: &str, normal: &FontId, width: f32, color: Color32) -> Opti
 }
 
 /// A fixed column's label, laid out.
-pub(super) struct Placed {
-    pub(super) galley: Arc<egui::Galley>,
+pub(in crate::widgets) struct Placed {
+    pub(in crate::widgets) galley: Arc<egui::Galley>,
     /// It does not fit the column: it takes a line of its own above the track and value.
     own_line: bool,
 }
 
 /// `text` for a column `column` wide ([`fit`]), else on its own line `line` wide: whole, wrapped if even that is too
 /// narrow.
-pub(super) fn place(ui: &Ui, text: &str, normal: &FontId, column: f32, line: f32, color: Color32) -> Placed {
+pub(in crate::widgets) fn place(ui: &Ui, text: &str, normal: &FontId, column: f32, line: f32, color: Color32) -> Placed {
     match fit(ui, text, normal, column, color) {
         Some(galley) => Placed { galley, own_line: false },
         None => {
@@ -109,7 +109,7 @@ pub(super) fn place(ui: &Ui, text: &str, normal: &FontId, column: f32, line: f32
 
 /// Allocate a slider row for `label` (`None` outside a fixed column) and give its rects: row, label, track, value. A
 /// normal row is `base_h` high; one grows for a label on two lines, or for a label on a line of its own.
-pub(super) fn row(ui: &mut Ui, label: Option<&Placed>, base_h: f32, label_w: f32, value_w: f32) -> (Rect, Rect, Rect, Rect) {
+pub(in crate::widgets) fn row(ui: &mut Ui, label: Option<&Placed>, base_h: f32, label_w: f32, value_w: f32) -> (Rect, Rect, Rect, Rect) {
     let line = label.filter(|l| l.own_line).map_or(0.0, |l| l.galley.size().y);
     let height = match label {
         Some(l) if l.own_line => line + base_h,
@@ -117,9 +117,9 @@ pub(super) fn row(ui: &mut Ui, label: Option<&Placed>, base_h: f32, label_w: f32
         None => base_h,
     };
     let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let (mut name, track, value) = super::slider::slider_columns(row.with_min_y(row.top() + line), base_h, label_w, value_w);
+    let (mut name, track, value) = super::super::slider::slider_columns(row.with_min_y(row.top() + line), base_h, label_w, value_w);
     if line > 0.0 {
-        let pad = super::slider::SLIDER_PAD;
+        let pad = super::super::slider::SLIDER_PAD;
         name = Rect::from_min_max(pos2(row.left() + pad, row.top()), pos2(row.right() - pad, row.top() + line));
     }
     (row, name, track, value)

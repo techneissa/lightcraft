@@ -11,12 +11,17 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_develop::DevelopSettings;
 use serde_json::{Value, json};
 
-use super::{Icon, LightcraftApp, Tokens, control, register};
+use super::super::{Icon, LightcraftApp, Tokens, control, register};
 
+#[path = "relight/effects.rs"]
 mod effects;
+#[path = "relight/kinds.rs"]
 mod kinds;
+#[path = "relight/presets.rs"]
 mod presets;
+#[path = "relight/sky.rs"]
 mod sky;
+#[path = "relight/water.rs"]
 mod water;
 
 /// How near a press must be to a handle to take it (points).
@@ -111,7 +116,7 @@ pub(crate) fn drag(
 }
 
 /// The section's body.
-pub(super) fn relight(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId) {
+pub(in crate::panels::edit) fn relight(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, id: PhotoId) {
     if cfg!(target_arch = "wasm32") {
         // (the depth would be found on the page's thread: the web build has no Relight)
         let t = Tokens::get(ui.ctx());

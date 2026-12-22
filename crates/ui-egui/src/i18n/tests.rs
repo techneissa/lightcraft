@@ -661,7 +661,12 @@ fn source_strings_use_paintable_symbols() {
                         if name != "tests" {
                             dirs.push(path);
                         }
-                    } else if name.ends_with(".rs") && !name.starts_with("tests_") && !name.ends_with("_tests.rs") && name != "tests.rs" {
+                    } else if name.ends_with(".rs")
+                        && !name.starts_with("tests_")
+                        && !name.ends_with("_tests.rs")
+                        && name != "tests.rs"
+                        && !crate::tests::is_replaced(&path)
+                    {
                         files.push(path);
                     }
                 }
@@ -1559,7 +1564,7 @@ fn format_messages() -> std::collections::BTreeSet<String> {
         for path in std::fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()) {
             if path.is_dir() {
                 dirs.push(path);
-            } else if path.extension().is_some_and(|ext| ext == "rs") {
+            } else if path.extension().is_some_and(|ext| ext == "rs") && !crate::tests::is_replaced(&path) {
                 let source = std::fs::read_to_string(&path).unwrap();
                 let app = test_module_start(&source).map_or(source.as_str(), |at| &source[..at]);
                 all.extend(tr_format_messages(app));

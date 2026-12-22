@@ -5,11 +5,11 @@
 use lightcraft_develop::DevelopSettings;
 use lightcraft_engine::presets::PROFILES;
 
-use super::{LightcraftApp, json, register};
+use super::super::{LightcraftApp, json, register};
 use crate::widgets::dropdown_search::Filter;
 
 /// Every profile as (id, label as displayed), built-in ones first.
-pub(super) fn items(app: &LightcraftApp) -> Vec<(String, String)> {
+pub(in crate::panels::edit) fn items(app: &LightcraftApp) -> Vec<(String, String)> {
     PROFILES
         .iter()
         .map(|p| (p.id.to_string(), crate::i18n::profile_label(p.id, p.name).to_string()))
@@ -18,7 +18,7 @@ pub(super) fn items(app: &LightcraftApp) -> Vec<(String, String)> {
 }
 
 /// The matches of the typed text as rows; ↩ picks the highlighted one. Returns nothing: the profile is applied here.
-pub(super) fn rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, find: &Filter, profiles: &[(String, String)]) {
+pub(in crate::panels::edit) fn rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, find: &Filter, profiles: &[(String, String)]) {
     let cur = d.profile.id.as_str();
     let mut clicked = find.picked(ui).and_then(|i| profiles.get(i)).map(|(id, _)| id.clone());
     if clicked.is_some() {

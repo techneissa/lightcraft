@@ -4,7 +4,7 @@
 use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::combo::ComboBox;
-use super::{announce_disclosure, register};
+use super::{TextButtonOutput, announce_disclosure, measuring, register};
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
 
@@ -238,4 +238,70 @@ pub fn icon_button_dimmed(
     tooltip: &str,
 ) -> super::IconButtonOutput {
     super::icon_button::show_dimmed(ui, id, icon, size, active, enabled, dimmed, tooltip)
+}
+
+#[path = "combo.rs"]
+pub(crate) mod combo;
+#[path = "dropdown_search.rs"]
+pub mod dropdown_search;
+#[path = "label_column.rs"]
+pub(crate) mod label_column;
+#[path = "magnifier.rs"]
+pub mod magnifier;
+#[path = "preset_grid.rs"]
+pub mod preset_grid;
+#[cfg(test)]
+#[path = "tests_slider_columns.rs"]
+mod slider_columns_tests;
+
+/// The shortest list whose framework dropdown gets a search field.
+pub(super) const SEARCHABLE_FROM: usize = 12;
+
+/// egui's own response of the widget `response` is of. A framework control keeps right-clicks for its own menus and
+/// hands out a response without them; egui's still has them.
+///
+/// A control that is several widgets inside has none under its own id; its right-click is read from where the pointer is.
+pub(crate) fn as_egui(response: &Response) -> Response {
+    if let Some(raw) = response.ctx.read_response(response.id).filter(|raw| raw.enabled() == response.enabled()) {
+        return raw;
+    }
+    let mut response = response.clone();
+    let on_it = |at: egui::Pos2| response.interact_rect.contains(at) && response.ctx.layer_id_at(at) == Some(response.layer_id);
+    let released = response.ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary).then(|| i.pointer.interact_pos()).flatten());
+    if response.enabled() && released.is_some_and(on_it) {
+        response.flags.insert(egui::response::Flags::CLICKED);
+    }
+    response
+}
+
+/// Whether `response` was right-clicked this pass, a framework control's included ([`as_egui`]).
+pub(crate) fn right_clicked(response: &Response) -> bool {
+    response.secondary_clicked() || as_egui(response).secondary_clicked()
+}
+
+/// Whether Escape was pressed this frame, for what isn't the framework's: it takes the key out of egui's input to hand
+/// it to its focused control or the window. An open framework menu keeps its Escape.
+pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        || (craft::ui::runtime::keys::escape_mods(ctx).is_some()
+            && !craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys))
+}
+
+/// Convert vertical wheel movement to bounded slider steps, keeping sub-notch
+/// trackpad movement between frames without amplifying a single large event. One mouse-wheel
+/// notch ([`crate::theme::WHEEL_LINE_POINTS`]) is one step.
+pub(crate) fn wheel_nudges(remainder: &mut f32, delta: f32) -> f64 {
+    const POINTS_PER_STEP: f32 = crate::theme::WHEEL_LINE_POINTS;
+    let total = (*remainder + delta).clamp(-10.0 * POINTS_PER_STEP, 10.0 * POINTS_PER_STEP);
+    let steps = (total / POINTS_PER_STEP).trunc();
+    *remainder = total - steps * POINTS_PER_STEP;
+    f64::from(steps)
+}
+
+/// (fork, `fork/shortcut-editing.md`) Every text button gets the right-click Assign Shortcut… menu.
+pub(super) fn with_shortcut_menu(ui: &Ui, id: &str, button: TextButtonOutput) -> TextButtonOutput {
+    if !measuring(ui) {
+        crate::keybinds::context::attach(&button, &format!("button:{id}"));
+    }
+    button
 }

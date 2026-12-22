@@ -5,11 +5,12 @@
 
 use serde_json::{Value, json};
 
-use super::Tokens;
-use super::frame::field;
+use super::super::Tokens;
+use super::super::frame::field;
 use crate::LightcraftApp;
 use crate::pick::{PickRequest, Picked};
 
+#[path = "animated_gif/preview.rs"]
 mod preview;
 
 /// `app.animatedGif {size?, seconds?, loop?, dither?, path?}`: without a path, a save dialog asks
@@ -65,7 +66,7 @@ pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
 
 /// File ▸ Export Animated GIF…: a preview playing the frames, how big, how fast, looping and
 /// dithering; where comes after (a save dialog).
-pub(super) fn animated_gif_body(app: &mut LightcraftApp, ui: &mut egui::Ui, settings: &mut lightcraft_engine::animated_gif::GifSettings) {
+pub(in crate::dialogs) fn animated_gif_body(app: &mut LightcraftApp, ui: &mut egui::Ui, settings: &mut lightcraft_engine::animated_gif::GifSettings) {
     use lightcraft_engine::animated_gif::{SECONDS_MAX, SECONDS_MIN, SIZE_MAX, SIZE_MIN, canvas, original_size};
     let t = Tokens::get(ui.ctx());
     let ids = app.session.selected();
@@ -126,8 +127,13 @@ pub fn context_menu_item(app: &mut LightcraftApp, ui: &mut egui::Ui) {
 /// The Export dialog's Format row (`dropdown:exportFormat`, items `exportFormat:{key}`), with a GIF
 /// button after it: GIF makes one animation of all the photos, not a file each, so it swaps the
 /// dialog for Export Animated GIF (`button:exportAnimatedGif`).
-pub(super) fn export_formats<V: PartialEq + Copy>(app: &mut LightcraftApp, ui: &mut egui::Ui, options: &[(V, &str, &str)], value: &mut V) {
-    super::export::field(ui, "Format", |ui| {
+pub(in crate::dialogs) fn export_formats<V: PartialEq + Copy>(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    options: &[(V, &str, &str)],
+    value: &mut V,
+) {
+    super::super::export::field(ui, "Format", |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         if let Some(v) = crate::widgets::menu_dropdown(ui, "exportFormat", "Format", "", options, *value) {
             *value = v;

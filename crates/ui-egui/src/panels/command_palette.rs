@@ -16,6 +16,7 @@ use crate::LightcraftApp;
 use crate::menus::menubar::{MenuNode, display_item_label, menu_bar, run_item, shortcut_text};
 use crate::theme::Tokens;
 
+#[path = "command_palette/history.rs"]
 mod history;
 pub use history::History;
 
@@ -372,4 +373,5 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
 }
 
 #[cfg(test)]
+#[path = "command_palette/tests.rs"]
 mod tests;

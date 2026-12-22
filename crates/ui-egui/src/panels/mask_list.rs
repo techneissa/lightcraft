@@ -9,9 +9,9 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{DevelopSettings, Mask};
 use serde_json::json;
 
+use super::super::masking::kind_label;
+use super::super::right::header;
 use super::mask_thumbs::{self, MaskThumbs};
-use super::masking::kind_label;
-use super::right::header;
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
@@ -38,10 +38,10 @@ pub(crate) struct MaskList {
     pub(crate) thumbs: MaskThumbs,
     seen: Option<Seen>,
     /// The rows drawn last.
-    pub(super) rows: Vec<egui::Id>,
+    pub(in crate::panels) rows: Vec<egui::Id>,
 }
 
-pub(super) fn row_id(mask: u32) -> egui::Id {
+pub(in crate::panels) fn row_id(mask: u32) -> egui::Id {
     egui::Id::unique(("maskRow", mask))
 }
 
@@ -227,7 +227,7 @@ fn row(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, masks: &[Mask
 }
 
 /// Up / Down on a focused row pick the neighbouring mask and take the keyboard there (no wrapping, as in any list).
-pub(super) fn arrows(app: &mut LightcraftApp, ctx: &egui::Context, masks: &[Mask], index: usize, rid: egui::Id) {
+pub(in crate::panels) fn arrows(app: &mut LightcraftApp, ctx: &egui::Context, masks: &[Mask], index: usize, rid: egui::Id) {
     ctx.memory_mut(|m| m.set_focus_lock_filter(rid, egui::EventFilter { vertical_arrows: true, ..Default::default() }));
     let (up, down) =
         ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp), i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)));

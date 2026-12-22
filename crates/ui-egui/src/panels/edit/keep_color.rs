@@ -11,8 +11,8 @@ use lightcraft_develop::{DevelopSettings, controls};
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::json;
 
+use super::super::sliders::apply_slider_out;
 use super::area_rows;
-use super::sliders::apply_slider_out;
 use crate::LightcraftApp;
 use crate::i18n::tr;
 use crate::icons::Icon;
@@ -65,7 +65,7 @@ const BW_BANDS: [&str; 8] = [
     "keepColor.bw.magenta",
 ];
 
-pub(super) fn keep_color(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+pub(in crate::panels::edit) fn keep_color(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
     let t = Tokens::get(ui.ctx());
     let kc = &d.keep_color;
 

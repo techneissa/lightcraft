@@ -1,6 +1,6 @@
 //! Issue #481: the oval area of the Recolor entry in use, drawn on the photo while the Recolor section is open, and
 //! moved (its body), resized (its four edge handles; ⌥ keeps the proportions) and turned (the handle past its right
-//! edge) by dragging, with the radial mask's own handle geometry ([`super::masks::moved_shape`]). Every change goes
+//! edge) by dragging, with the radial mask's own handle geometry ([`super::super::masks::moved_shape`]). Every change goes
 //! through `colorSwap.set`, one undo step per drag.
 
 use egui::{Color32, Pos2, Stroke};
@@ -8,9 +8,9 @@ use lightcraft_develop::color_swap::SECTION;
 use lightcraft_develop::{MaskShape, SwapArea};
 use serde_json::json;
 
-use super::geometry::CanvasMap;
-use super::masks::{frame_long_norm, moved_shape, radial_body_contains};
-use super::{DevelopSettings, LightcraftApp, Point, Rect, register, vec2};
+use super::super::geometry::CanvasMap;
+use super::super::masks::{frame_long_norm, moved_shape, radial_body_contains};
+use super::super::{DevelopSettings, LightcraftApp, Point, Rect, register, vec2};
 
 /// How near a handle a press grabs it (points).
 const HIT: f32 = 9.0;
@@ -49,7 +49,13 @@ fn shape(a: &SwapArea) -> MaskShape {
 
 /// Draw the area of the entry in use and move it when a drag starts on it. True while the pointer belongs to it (a
 /// drag that started on a handle or inside the oval): the loupe's own interactions then wait.
-pub(super) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) -> bool {
+pub(in crate::panels::detail) fn overlay(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    map: &CanvasMap,
+    d: &DevelopSettings,
+) -> bool {
     let grab = ui.ctx().data(|m| m.get_temp::<Grab>(grab_id()));
     let Some((i, a)) = shown(app, d) else {
         super::guide_fade::reset(ui.ctx(), fade_id());
@@ -82,7 +88,7 @@ pub(super) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::R
     let key_focused = focused.is_some_and(|f| (0..=5u8).any(|h| f == crate::canvas_keys::id(&format!("colorSwapArea:{i}:{h}"))));
     // fork (issue #526): hide off the photo; show on hover, while dragging, or while a handle has keyboard focus
     let over_photo = resp.hover_pos().is_some_and(|q| map.rect.contains(q) || handle_at(q).is_some());
-    let suppressed = crate::panels::clipping::alt_overlay(app).is_some() || super::adjusting(app);
+    let suppressed = crate::panels::clipping::alt_overlay(app).is_some() || super::super::adjusting(app);
     let alpha = super::guide_fade::now(ui, fade_id(), over_photo || grab.is_some() || starting || key_focused, suppressed);
     if alpha > 0.0 {
         let mut p = ui.painter_at(app.canvas_rect.unwrap_or(map.rect));
@@ -102,7 +108,7 @@ pub(super) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::R
             p.circle_filled(*q, 4.5, Color32::from_black_alpha(90));
             p.circle_stroke(*q, if k == 4 { 4.0 } else { 5.0 }, Stroke::new(1.5, Color32::WHITE));
         }
-        super::masks::pin_lit(&p, centre, true, grab.is_some_and(|g| g.handle == 0));
+        super::super::masks::pin_lit(&p, centre, true, grab.is_some_and(|g| g.handle == 0));
     }
     for (k, q) in handles.iter().enumerate() {
         register(ui, format!("colorSwapArea:{i}:{}", k + 1), Rect::from_center_size(*q, vec2(14.0, 14.0)));

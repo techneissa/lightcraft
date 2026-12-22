@@ -5,7 +5,7 @@
 use lightcraft_catalog::PhotoId;
 use serde_json::{Value, json};
 
-use super::settings::{check, heading, hint};
+use super::super::settings::{check, heading, hint};
 use crate::LightcraftApp;
 use crate::i18n::{tr, tr_format};
 use crate::state::ViewMode;
