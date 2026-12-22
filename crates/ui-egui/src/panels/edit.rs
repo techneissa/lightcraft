@@ -24,8 +24,8 @@ use crate::widgets::{
 use craft::theme::TypeRole;
 
 mod fork;
-use fork::{color_swap, favorites, keep_color, menu_level, profile_search, relight};
 pub(crate) use color_swap::{Side as ColorSwapSide, hover as color_swap_hover, overlay as color_swap_overlay, pick_target as color_swap_pick_target};
+use fork::{color_swap, favorites, keep_color, menu_level, profile_search, relight};
 pub(crate) use keep_color::{hover as keep_color_hover, overlay as keep_color_overlay, pick_target as keep_color_pick_target};
 pub(crate) use relight::{light_tint, paint_light, topmost};
 
