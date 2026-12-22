@@ -327,6 +327,14 @@ impl LocalAdjustments {
     }
 }
 
+impl super::Crop {
+    /// Nobody has cropped or turned the photo yet: the crop tool shows its own ratio for it. A flip cuts nothing off, so a
+    /// photo that was only flipped counts too (issue #575).
+    pub fn is_untouched(&self) -> bool {
+        *self == super::Crop { flip_h: self.flip_h, flip_v: self.flip_v, ..Default::default() }
+    }
+}
+
 #[cfg(test)]
 mod depth_range_tests {
     use super::*;

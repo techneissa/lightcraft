@@ -117,6 +117,8 @@ pub enum Gesture {
         handle: u8,
         start: lightcraft_geom::Rect,
         angle: f64,
+        /// Where the pointer went down (normalized, straightened frame).
+        grab: Point,
     },
     /// Lightroom-style crop: the frame stays put and the image pans under it (the applied rect
     /// moves opposite the pointer; the display translates by the applied delta).
@@ -125,6 +127,8 @@ pub enum Gesture {
         start_rect: lightcraft_geom::Rect,
         /// The normalized offset the pan started from (a pan resumes where the last one left).
         pan0: [f64; 2],
+        /// Where the pointer went down (normalized, straightened frame).
+        grab: Point,
     },
     /// Lightroom-style crop: a new box drawn in the dimmed area, anchored at `a0`
     /// (normalized, straightened frame).
@@ -249,10 +253,11 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let on_photo = after_pane::response(&resp, if split { main_area } else { canvas });
     relight::claim_scroll(app, ui, &on_photo, &CanvasMap::new(&frame, img_rect), d);
     brush_wheel(app, ui, &on_photo, right);
-    let navigating = areas.iter().any(|&view_area| {
-        let view_img = in_pane(view_area, img_rect);
-        navigate_gesture(app, ui, &resp, view_area, view_img, native) || middle_pan(app, ui, &resp, view_area, view_img)
-    });
+    let navigating = !crop::fork::holds_view(app, ui, &resp, crop_tool)
+        && areas.iter().any(|&view_area| {
+            let view_img = in_pane(view_area, img_rect);
+            navigate_gesture(app, ui, &resp, view_area, view_img, native) || middle_pan(app, ui, &resp, view_area, view_img)
+        });
     if navigating {
         target_rect = fit_rect(main_area, display_aspect, app.ui.zoom, native, ppp, app.ui.pan);
         img_rect = target_rect;
@@ -646,7 +651,9 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
     // the eyedropper magnifier's reading, before the tools use it (Recolor's pick takes its pixel); drawn after them
     let panes = if split { vec![(before_img, areas[0]), (img_rect, main_area)] } else { vec![(img_rect, canvas)] };
     eyedropper::read(app, resp, id, &panes, drawn.after);
-    if !navigating && !selecting_area {
+    // (the crop frame stays on the photo while it is scrolled or pinched)
+    let crop_shows = crop_tool && !resp.dragged_by(egui::PointerButton::Middle);
+    if (!navigating || crop_shows) && !selecting_area {
         let tv = ToolView { right, map, frame, d, id, split, native, aspect };
         tool_interaction(app, ui, resp, &tv, &Views { img_rect, target_rect, before_img, before_target, areas, main_area, canvas });
     }
@@ -721,7 +728,7 @@ fn crop_display(app: &mut LightcraftApp, d: &DevelopSettings, map: &CanvasMap, c
     }
     let rect = d.crop.geometry.rect;
     match &app.gesture {
-        Some(Gesture::CropPan { start_rect, pan0 }) => {
+        Some(Gesture::CropPan { start_rect, pan0, .. }) => {
             let (c0, c1) = (start_rect.center(), rect.center());
             app.ui.crop_pan_norm = [pan0[0] + (c0.x - c1.x), pan0[1] + (c0.y - c1.y)];
         }
@@ -742,7 +749,8 @@ fn crop_display(app: &mut LightcraftApp, d: &DevelopSettings, map: &CanvasMap, c
 
 /// The loupe's right-click menu: zoom commands and the grid's photo menu.
 fn loupe_context_menu(app: &mut LightcraftApp, resp: &egui::Response, id: PhotoId, map: &CanvasMap, d: &DevelopSettings) {
-    if fork::brush_or_person_menu(app, resp, id, map, d) {
+    // (a stray right click in the middle of a crop drag opens no menu over it)
+    if crop::fork::dragging(app) || fork::brush_or_person_menu(app, resp, id, map, d) {
         return;
     }
     crate::widgets::context_menu(resp, |ui| photo_menu_items(app, ui, id));

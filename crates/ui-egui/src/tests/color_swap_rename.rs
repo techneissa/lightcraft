@@ -1,5 +1,5 @@
-//! Renaming a Recolor entry (issue #479): a double-click on its name, or Rename in the row's right-click menu, turns
-//! the name into a field; the entry stays folded or open as it was.
+//! A Recolor entry's header row. Renaming (issue #479): a double-click on its name, or Rename in the row's right-click
+//! menu, turns the name into a field; the entry stays folded or open as it was. Its buttons take their own clicks (#576).
 
 use std::time::Duration;
 
@@ -88,4 +88,29 @@ fn a_single_click_on_the_name_still_folds_the_entry() {
     }
     assert_ne!(h.app.ui.section_folded("colorSwap:0"), folded, "folded once the double-click delay is over");
     assert!(!h.app.widgets.iter().any(|(w, _)| w == "field:colorSwapName:0"), "no rename");
+}
+
+/// Issue #576: the buttons on the header row keep their own clicks, with the entry open and folded; the row only folds
+/// where no button is.
+#[test]
+fn remove_and_the_switch_on_the_header_take_their_own_clicks() {
+    for folded in [false, true] {
+        let mut h = app();
+        if h.app.ui.section_folded("colorSwap:0") != folded {
+            h.app.ui.toggle_folded("colorSwap:0");
+            h.settle(T);
+        }
+        let swaps = |h: &Headless| h.app.session.develop_of(h.app.session.active().expect("active photo")).unwrap_or_default().color_swaps.clone();
+        let on = swaps(&h)[0].on;
+        for id in ["switch:colorSwapOn:0", "icon:colorSwapRemove:0"] {
+            let r = h.request("ui.clickWidget", json!({"id": id}), T);
+            assert_eq!(r["ok"], true, "{id}: {r}");
+            h.settle(T);
+            if id.starts_with("switch") {
+                assert_eq!(swaps(&h)[0].on, !on, "the switch switched (folded: {folded})");
+                assert_eq!(h.app.ui.section_folded("colorSwap:0"), folded, "the switch folds nothing");
+            }
+        }
+        assert!(swaps(&h).is_empty(), "× removed the entry (folded: {folded}, now {})", h.app.ui.section_folded("colorSwap:0"));
+    }
 }

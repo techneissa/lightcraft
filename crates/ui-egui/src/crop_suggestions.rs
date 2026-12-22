@@ -34,9 +34,13 @@ fn preview_aspect(app: &LightcraftApp, photo: &Photo) -> Option<f64> {
     Some(preview.rect_px(w, h).aspect())
 }
 
-/// Check the suggestion before changing even the initial aspect lock (which the command is given: `with_tool_ratio`).
+/// Check the suggestion before changing even the initial aspect lock.
 fn apply(app: &mut LightcraftApp, choice: Choice) -> Result<(), String> {
-    app.run("crop.applySuggestion", serde_json::json!(choice)).map(|_| ())
+    let mut params = serde_json::json!(choice);
+    if let Some((w, h)) = app.crop_tool_aspect() {
+        params["initialAspect"] = serde_json::json!([f64::from(w) / 100.0, f64::from(h) / 100.0]);
+    }
+    app.run("crop.applySuggestion", params).map(|_| ())
 }
 
 fn start(app: &mut LightcraftApp, photo: &Arc<Photo>, aspect: Option<f64>, inputs: crop_suggest::Target) -> Result<(), String> {

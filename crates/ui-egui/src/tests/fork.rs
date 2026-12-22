@@ -6,6 +6,7 @@ mod own_copies;
 pub(crate) use own_copies::is_replaced;
 
 mod crop_auto;
+mod crop_move;
 mod crop_steady;
 
 #[path = "book.rs"]
@@ -28,6 +29,8 @@ mod delete_local_rejected;
 mod delete_permanently;
 #[path = "denoise_auto.rs"]
 mod denoise_auto;
+#[path = "dialog_settings_width.rs"]
+mod dialog_settings_width;
 #[path = "dropdown_search_menus.rs"]
 mod dropdown_search_menus;
 #[path = "edit_all.rs"]

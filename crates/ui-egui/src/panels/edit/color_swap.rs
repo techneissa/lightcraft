@@ -219,8 +219,8 @@ fn entry(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, i: usi
     rect
 }
 
-/// The header row: the disclosure arrow, the name, the on / off switch and Remove. A click anywhere on the row folds the
-/// entry, a drag anywhere moves it (`colorSwap.move`), a double-click on the name or Rename in the right-click menu
+/// The header row: the disclosure arrow, the name, the on / off switch and Remove. A click on the row left of the switch folds
+/// the entry, a drag there moves it (`colorSwap.move`), a double-click on the name or Rename in the right-click menu
 /// renames it (F2 with the row focused too); with the row focused Space or Enter folds it and ⌥↑ / ⌥↓ moves it.
 fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &ColorSwap, folded: bool, prev: &[Rect]) {
     use egui::{Key, Modifiers};
@@ -230,8 +230,10 @@ fn header(app: &mut LightcraftApp, ui: &mut egui::Ui, i: usize, n: usize, e: &Co
     let shown = display_name(i, e);
     let galley = ui.painter().layout(shown.clone(), t.semibold(13.0), t.text, name_w);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (galley.size().y + 12.0).max(28.0)), Sense::hover());
-    // (made before the widgets on it, so the switch and Remove are above it and keep their own clicks)
-    let resp = ui.interact(rect, ui.scope_id().with("colorSwapHeader"), Sense::click_and_drag());
+    // (it ends where the switch and Remove begin: a framework button in a side panel has no egui widget of its own, so a
+    // plain click area under it takes its clicks, whichever is drawn first)
+    let grab = Rect::from_min_size(rect.min, vec2(20.0 + name_w, rect.height()));
+    let resp = ui.interact(grab, ui.scope_id().with("colorSwapHeader"), Sense::click_and_drag());
     crate::widgets::announce_disclosure(&resp, true, !folded, &shown);
     register(ui, format!("colorSwapHeader:{i}"), rect);
     let name_rect = Rect::from_min_size(pos2(rect.left() + 20.0, rect.top()), vec2(name_w, rect.height()));

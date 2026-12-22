@@ -546,7 +546,7 @@ impl LightcraftApp {
         let params = if id == "crop.aspect"
             && params.get("aspect").and_then(Value::as_str) == Some("toggle")
             && self.crop_tool_aspect().is_some()
-            && self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
+            && self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop.is_untouched())
         {
             serde_json::json!({"aspect": "free"})
         } else {
@@ -757,7 +757,7 @@ impl LightcraftApp {
     pub(crate) fn crop_tool_aspect(&self) -> Option<(u32, u32)> {
         let photo = self.session.active()?;
         let d = self.session.develop_of(photo)?;
-        if d.crop != lightcraft_develop::Crop::default() {
+        if !d.crop.is_untouched() {
             return d.crop.aspect;
         }
         // nothing chosen yet: locked to the photo's own shape, as Lightroom starts (#991); one
@@ -781,10 +781,10 @@ impl LightcraftApp {
     }
 
     fn active_crop_untouched(&self) -> bool {
-        self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
+        self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop.is_untouched())
     }
 
-    /// `params` of a command that turns or picks a crop by itself, with the ratio the crop tool shows for a photo that has
+    /// `params` of a command that turns or cuts a crop by itself, with the ratio the crop tool shows for a photo that has
     /// no crop yet: that ratio belongs to the tool until a crop is stored, and a crop stored without it read as Free with
     /// its lock open (issue #568). From a button, a shortcut or a control request alike.
     fn with_tool_ratio(&self, id: &str, mut params: Value) -> Value {
@@ -806,23 +806,12 @@ impl LightcraftApp {
         }
         let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null());
         match id {
-            "crop.straighten" | "crop.autoStraighten" | "crop.applySuggestion" | "crop.toFilmFrame" if !given("initialAspect") => {
+            "crop.straighten" | "crop.autoStraighten" | "crop.toFilmFrame" if !given("initialAspect") => {
                 if params.is_null() {
                     params = Value::Object(Default::default());
                 }
                 if let Some(p) = params.as_object_mut() {
                     p.insert("initialAspect".into(), ratio);
-                }
-            }
-            "crop.suggest" if !given("aspect") => {
-                if let (Some(preview), Some(p)) = (self.crop_tool_preview(), params.as_object_mut())
-                    && let Some((w, h)) = self.session.active().and_then(|id| self.session.catalog.photo(id)).map(|p| {
-                        let (w, h) = (f64::from(p.width.max(1)), f64::from(p.height.max(1)));
-                        if p.develop.orientation.swaps_axes() { (h, w) } else { (w, h) }
-                    })
-                {
-                    let r = preview.rect_px(w, h);
-                    p.insert("aspect".into(), serde_json::json!([r.width(), r.height()]));
                 }
             }
             _ => {}
@@ -835,7 +824,7 @@ impl LightcraftApp {
     pub(crate) fn crop_tool_preview(&self) -> Option<lightcraft_geom::CropGeometry> {
         let photo = self.session.active()?;
         let d = self.session.develop_of(photo)?;
-        if d.crop != lightcraft_develop::Crop::default() || !matches!(self.ui.crop_default_aspect, Some(Value::Array(_))) {
+        if !d.crop.is_untouched() || !matches!(self.ui.crop_default_aspect, Some(Value::Array(_))) {
             return None;
         }
         let (aw, ah) = self.crop_tool_aspect()?;
@@ -887,7 +876,7 @@ impl LightcraftApp {
         // nothing chosen yet: the photo's own shape, as `crop_tool_aspect` shows it
         let aspect = self.ui.crop_default_aspect.clone().unwrap_or_else(|| serde_json::json!("original"));
         if self.session.interaction.is_some()
-            && self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
+            && self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop.is_untouched())
             && aspect != serde_json::json!("free")
         {
             // the remembered ratio, turned like the new photo's crop (as a named ratio is)

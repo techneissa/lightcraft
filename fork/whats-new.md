@@ -5,7 +5,15 @@
 ### A Finished Crop Stays in Place
 - When you finish a crop, the picture stays where it is, cropped and turned the right way at once; it only gets sharper
   when the full picture is ready. Dragging a crop no longer draws the photo again at every step.
-- Auto, Straighten, Suggested Crops and Crop to Frame keep the ratio you chose or locked.
+- Auto, Straighten and Crop to Frame keep the ratio you chose or locked.
+- Flipping a photo that has no crop yet keeps your ratio and its lock too.
+
+### Moving a Crop Follows Your Hand
+- A crop stays under the pointer until you let go, also when a finger resting on the trackpad scrolls, pinches or
+  right-clicks by accident.
+- A right-click or right-drag never changes the crop, and no drag leaves a crop as thin as a line.
+- The straighten line ends when you let go. Esc, or letting go of ⌘, drops it without turning the photo.
+- Crop Suggestions is gone from the Crop panel.
 
 ## 2026-12-13
 

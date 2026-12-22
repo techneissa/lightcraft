@@ -74,15 +74,27 @@ fn auto_straighten_keeps_the_chosen_ratio_locked() {
     assert_eq!(ratio(&h).0, None, "Free stays free");
 }
 
-/// A suggested crop asked for and applied by its commands on a photo with no crop yet has the chosen ratio, locked.
+/// A flip of a photo with no crop yet cuts nothing off and leaves the tool's ratio and its lock as they were; the first
+/// crop after it has that ratio (issue #575).
 #[test]
-fn a_suggested_crop_keeps_the_chosen_ratio_locked() {
-    let (_lib, mut h) = untouched_photo_with(&json!("4x5"), [900, 600]);
-    let found = exec(&mut h, "crop.suggest", json!({"maxTrim": 0.7}));
-    let choice = found["suggestions"][0].clone();
-    assert!(choice.is_object(), "a suggestion: {found}");
-    exec(&mut h, "crop.applySuggestion", choice);
-    let (lock, shape) = ratio(&h);
-    assert!(lock.is_some_and(|l| (l - 1.25).abs() < 0.01), "the lock is {lock:?}");
-    assert!((shape - 1.25).abs() < 0.01, "the crop is {shape}");
+fn a_flip_keeps_the_chosen_ratio_and_crops_nothing() {
+    for (aspect, want) in RATIOS {
+        for flip in ["photo.flipHorizontal", "photo.flipVertical"] {
+            let (_lib, mut h) = untouched_photo_with(&json!(aspect), [900, 600]);
+            exec(&mut h, flip, json!({}));
+            let (lock, shape) = ratio(&h);
+            assert!(lock.is_some_and(|l| (l - want).abs() < 0.01), "{aspect}, {flip}: the lock is {lock:?}");
+            assert!((shape - 1.5).abs() < 0.01, "{aspect}, {flip}: the photo is still whole ({shape})");
+            exec(&mut h, "crop.autoStraighten", json!({}));
+            let (lock, shape) = ratio(&h);
+            assert!(lock.is_some_and(|l| (l - want).abs() < 0.01), "{aspect}, {flip}: the lock after Auto is {lock:?}");
+            assert!((shape - want).abs() < 0.01, "{aspect}, {flip}: the crop is {shape}");
+            let id = h.app.session.active().expect("a photo");
+            let crop = h.app.session.develop_of(id).expect("settings").crop;
+            assert!(crop.flip_h || crop.flip_v, "{aspect}, {flip}: the flip stays");
+        }
+    }
+    let (_lib, mut h) = untouched_photo_with(&json!("free"), [900, 600]);
+    exec(&mut h, "photo.flipHorizontal", json!({}));
+    assert_eq!(ratio(&h).0, None, "Free stays free");
 }
