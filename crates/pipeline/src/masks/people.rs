@@ -1,7 +1,7 @@
 //! Fork (`fork/select-people.md`): the edge filter of a Select People part's grids.
 //!
 //! A Select People part stores one grid over the selection and up to four finer ones over small faces. The guided
-//! filter that lands a grid's edge on the photo's ([`super::sample_seg`]) is sized from the grid that gave each pixel
+//! filter that lands a grid's edge on the photo's ([`crate::masks::sample_seg`]) is sized from the grid that gave each pixel
 //! its logit: the coarse grid's wide window would otherwise smear a small face's lips or irises, and an edge an edge
 //! model drew (`+matting`, `+vision`) is not filtered at all, so preview and export draw the same outline.
 
@@ -9,12 +9,12 @@ use lightcraft_develop::SegMask;
 use lightcraft_geom::Point;
 use lightcraft_raster::Plane;
 
-use super::{SEG_EPS, SEG_WINDOW, SegGrid, guided_cross_fast, smooth};
 use crate::for_rows;
 use crate::geometry::Frame;
+use crate::masks::{SEG_EPS, SEG_WINDOW, SegGrid, guided_cross_fast, smooth};
 
 /// Whether these grids are a Select People part's (their model is `people:<set>`).
-pub(super) fn is_people(seg: Option<&SegMask>, detail: &[SegMask]) -> bool {
+pub(in crate::masks) fn is_people(seg: Option<&SegMask>, detail: &[SegMask]) -> bool {
     model(seg, detail).is_some_and(|m| m.starts_with("people:"))
 }
 
@@ -22,10 +22,10 @@ fn model<'a>(seg: Option<&'a SegMask>, detail: &'a [SegMask]) -> Option<&'a str>
     seg.or(detail.first()).and_then(|s| s.model.as_deref())
 }
 
-/// Filter `out` (the logits [`super::sample_seg`] sampled, `coarse` outside every finer grid, the highest of `patches`
+/// Filter `out` (the logits [`crate::masks::sample_seg`] sampled, `coarse` outside every finer grid, the highest of `patches`
 /// inside them) with each pixel's own grid's window.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn filter(
+pub(in crate::masks) fn filter(
     coarse: Option<&SegGrid>,
     seg: Option<&SegMask>,
     patches: &[SegGrid],
@@ -36,7 +36,7 @@ pub(super) fn filter(
     log_l: &Plane,
     out: &mut Plane,
 ) {
-    if super::edge_drawn(seg, detail, true) {
+    if crate::masks::edge_drawn(seg, detail, true) {
         return;
     }
     let h = out.height;

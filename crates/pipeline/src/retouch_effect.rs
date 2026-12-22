@@ -261,4 +261,5 @@ fn moves(info: &SourceInfo, p: &Plan<'_>, without: &DevelopSettings, face: u8) -
 }
 
 #[cfg(test)]
+#[path = "retouch_effect/tests.rs"]
 mod tests;

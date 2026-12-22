@@ -1,7 +1,7 @@
 //! Fork (`fork/select-people.md`): a Select People part's finer grid (a small face in a group) keeps its own edge:
 //! its pixels are filtered with its own window, not with the coarse grid's.
 
-use super::*;
+use crate::masks::*;
 
 /// A photo with a small dark disc (a small face), a coarse 64² people grid over the photo and a fine 256² one over the
 /// disc, each one cell larger than the photo's disc.

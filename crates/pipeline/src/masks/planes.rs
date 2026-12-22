@@ -6,8 +6,8 @@ use std::hash::{Hash, Hasher};
 use lightcraft_develop::Mask;
 use lightcraft_raster::Plane;
 
-use super::alpha_key;
 use crate::Plan;
+use crate::masks::alpha_key;
 
 /// Which masks' planes are wanted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

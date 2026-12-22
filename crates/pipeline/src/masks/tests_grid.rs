@@ -1,8 +1,8 @@
 //! Linear and radial masks through a lens or perspective warp (issue #212): the alphas from the position grid equal
 //! the exact per-pixel ones within a quarter of an 8-bit level, over the whole frame and in a zoom window.
 
-use super::grid::{self, ALPHA_TOL};
-use super::*;
+use crate::masks::grid::{self, ALPHA_TOL};
+use crate::masks::*;
 use lightcraft_develop::{DevelopSettings, EmbeddedLens, EmbeddedWarp};
 use lightcraft_geom::Point;
 

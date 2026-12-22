@@ -1,7 +1,7 @@
 //! Fork feature (`fork/apple-vision-masks.md`, issue #115): a Subject grid whose edge Apple Vision drew
 //! (`SegMask::model` ending `+vision`) draws the same outline in a preview and in an export, like a `+matting` one.
 
-use super::*;
+use crate::masks::*;
 
 /// Where the edge crosses the centre row of an `n × n` render of a dark disc (r 0.3) whose stored grid is one cell
 /// larger, as a fraction of the width.

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use lightcraft_develop::BrushStroke;
 use lightcraft_raster::{Plane, Rgb32f};
 
-use super::auto_edge::{AutoColor, AutoRef, AutoRefs, MedianBox, dab_sample, median_radius, search_margin, search_reach};
-use super::{BrushDabs, accumulate, dab_alpha, dab_pixel, feather_dab, stroke_coverage};
 use crate::for_rows;
 use crate::geometry::Frame;
+use crate::masks::auto_edge::{AutoColor, AutoRef, AutoRefs, MedianBox, dab_sample, median_radius, search_margin, search_reach};
+use crate::masks::{BrushDabs, accumulate, dab_alpha, dab_pixel, feather_dab, stroke_coverage};
 
 thread_local! {
     static STROKES: Cell<usize> = const { Cell::new(0) };
@@ -63,7 +63,7 @@ impl BrushCache {
 /// What a brush part is rasterized against, when its plane may be kept.
 pub struct BrushCtx<'a> {
     pub cache: &'a mut BrushCache,
-    /// The render's frame and size ([`super::AlphaKeys::geo`]) and, for Auto Mask, its image.
+    /// The render's frame and size ([`crate::masks::AlphaKeys::geo`]) and, for Auto Mask, its image.
     pub geo: u64,
     pub image: u64,
 }
@@ -75,9 +75,9 @@ pub fn brush_chain(strokes: &[BrushStroke]) -> Vec<u64> {
     strokes
         .iter()
         .map(|s| {
-            let mut h = super::key::Words::new();
+            let mut h = crate::masks::key::Words::new();
             h.write_u64(prev);
-            super::key::stroke(&mut h, s);
+            crate::masks::key::stroke(&mut h, s);
             prev = h.finish();
             prev
         })
@@ -95,7 +95,7 @@ pub fn rasterize(strokes: &[BrushStroke], frame: &Frame, w: usize, h: usize, img
     }
     // one dab budget for the whole mask, as the GPU path keeps: a stroke's own cap alone let a
     // thousand far-flung two-point strokes build and stamp a billion dabs
-    let mut room = super::MAX_STROKE_DABS;
+    let mut room = crate::masks::MAX_STROKE_DABS;
     let Some(ctx) = ctx else {
         let mut out = Plane::new(w, h);
         for s in strokes {
@@ -133,7 +133,7 @@ pub fn rasterize(strokes: &[BrushStroke], frame: &Frame, w: usize, h: usize, img
     };
     // the held part spent its share of the budget
     for s in strokes.iter().take(from) {
-        room = room.saturating_sub(super::brush_dabs_within(s, frame, w, h, room).dabs.len());
+        room = room.saturating_sub(crate::masks::brush_dabs_within(s, frame, w, h, room).dabs.len());
     }
     for s in strokes.iter().skip(from) {
         if room == 0 {
@@ -210,7 +210,7 @@ pub(crate) fn auto_refs(
 fn stamp(s: &BrushStroke, frame: &Frame, img: &Rgb32f, log_l: &Plane, out: &mut Plane, room: &mut usize) {
     note_stroke();
     let (w, h) = (out.width, out.height);
-    let bd = super::brush_dabs_within(s, frame, w, h, *room);
+    let bd = crate::masks::brush_dabs_within(s, frame, w, h, *room);
     *room = room.saturating_sub(bd.dabs.len());
     if bd.dabs.is_empty() {
         return;
@@ -238,7 +238,7 @@ fn stamp(s: &BrushStroke, frame: &Frame, img: &Rgb32f, log_l: &Plane, out: &mut 
         let y = y0 + ry;
         let cy = y as f64 + 0.5;
         // process V10: `row` holds the Flow build-up and `edge` the highest dab falloff
-        // ([`super::feather_dab`]), combined once every dab is in ([`super::stroke_coverage`])
+        // ([`crate::masks::feather_dab`]), combined once every dab is in ([`crate::masks::stroke_coverage`])
         let mut edge = if by_stroke { vec![0.0f32; bw] } else { Vec::new() };
         for (k, d) in bd.dabs.iter().enumerate() {
             let (r, hard, flow) = bd.dab(k);

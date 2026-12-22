@@ -1,7 +1,7 @@
 //! Fork feature (`fork/hair-edges.md`): a Subject grid whose edge BiRefNet-matting drew (`SegMask::model` ending
 //! `+matting`, 1024²) draws the same outline in a preview and in an export.
 
-use super::*;
+use crate::masks::*;
 
 fn frame(w: usize, h: usize) -> Frame {
     Frame::new(w, h, &lightcraft_develop::DevelopSettings::default(), true)
