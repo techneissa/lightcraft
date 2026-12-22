@@ -85,7 +85,7 @@ impl Session {
     /// given with the command, else the one the active photo's first crop took in the drag that ends now (issue #568).
     pub(super) fn turned_crop(&self, x: PhotoId, d: &DevelopSettings, old: &DevelopSettings, new: &DevelopSettings) -> lightcraft_develop::Crop {
         let (w, h) = cmd::develop::crop_dims(self, x);
-        let taken = || new.crop.aspect.filter(|_| old.crop == Default::default()).map(|(w, h)| cmd::develop::InitialRatio::Of(w, h));
+        let taken = || new.crop.aspect.filter(|_| old.crop.is_untouched()).map(|(w, h)| cmd::develop::InitialRatio::Of(w, h));
         let mut own = DevelopSettings { crop: d.crop, ..Default::default() };
         cmd::develop::lock_untouched(&mut own, w, h, self.first_crop_ratio.or_else(taken));
         own.crop.geometry = own.crop.geometry.with_angle(new.crop.geometry.angle, w, h);

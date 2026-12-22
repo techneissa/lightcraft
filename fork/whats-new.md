@@ -6,6 +6,7 @@
 - When you finish a crop, the picture stays where it is, cropped and turned the right way at once; it only gets sharper
   when the full picture is ready. Dragging a crop no longer draws the photo again at every step.
 - Auto, Straighten, Suggested Crops and Crop to Frame keep the ratio you chose or locked.
+- Flipping a photo that has no crop yet keeps your ratio and its lock too.
 
 ## 2026-12-13
 

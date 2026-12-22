@@ -20,7 +20,7 @@ pub(crate) enum InitialRatio {
 
 /// Lock a crop nobody has touched on a `w × h` photo to `ratio`, turned like the photo, and fit it. Whether it was.
 pub(crate) fn lock_untouched(d: &mut DevelopSettings, w: f64, h: f64, ratio: Option<InitialRatio>) -> bool {
-    let Some(ratio) = ratio.filter(|_| d.crop == lightcraft_develop::Crop::default()) else { return false };
+    let Some(ratio) = ratio.filter(|_| d.crop.is_untouched()) else { return false };
     let aspect = match ratio {
         InitialRatio::Original => ((w * 100.0) as u32, (h * 100.0) as u32),
         InitialRatio::Of(aw, ah) => (aw, ah),

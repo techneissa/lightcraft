@@ -39,7 +39,7 @@ fn rounds_to(a: &CustomAspect, (w, h): (u32, u32)) -> bool {
 fn picked_label(app: &LightcraftApp) -> Option<String> {
     use crate::state::PickedAspect;
     let active = app.session.active()?;
-    let untouched = app.session.develop_of(active).is_some_and(|d| d.crop == lightcraft_develop::Crop::default());
+    let untouched = app.session.develop_of(active).is_some_and(|d| d.crop.is_untouched());
     let picked = if untouched { app.ui.crop_aspect_picked_last.as_ref() } else { app.ui.crop_aspect_picked.get(&active) }?;
     let lock = app.crop_tool_aspect()?;
     match picked {
