@@ -328,3 +328,46 @@ fn auto_sync_carries_the_crop_rectangle_with_its_angle() {
     assert_eq!(gb.rect, ga.rect, "the rectangle reached B");
     assert_eq!(gb.angle, ga.angle, "and its angle came with it");
 }
+
+/// Issue #568: Auto straighten with several photos selected and Auto Sync on turns each photo's own crop: each keeps its
+/// own ratio, orientation and lock, where the active photo's rectangle has another shape on a photo of other proportions.
+#[test]
+fn auto_straighten_on_several_photos_keeps_each_ones_ratio() {
+    let mut s = Session::with_demo();
+    let ids: Vec<_> = s.catalog.photos().take(3).map(|p| p.id).collect();
+    // a square crop, a 4:5 one on a photo turned upright, and a free one
+    for (id, turn, aspect) in [(ids[0], false, "1x1"), (ids[1], true, "4x5"), (ids[2], false, "free")] {
+        s.selection = crate::Selection { ids: vec![id], active: Some(id) };
+        if turn {
+            s.execute("photo.rotateRight", &json!({})).unwrap();
+        }
+        s.execute("crop.aspect", &json!({"aspect": aspect})).unwrap();
+    }
+    // the active photo's horizon falls 3° to the right
+    let (w, h) = (900usize, 600usize);
+    let mut img = lightcraft_raster::Rgb32f::new(w, h);
+    for (i, px) in img.data.iter_mut().enumerate() {
+        let horizon = h as f64 * 0.45 + ((i % w) as f64 - w as f64 / 2.0) * 3f64.to_radians().tan();
+        *px = if ((i / w) as f64) < horizon { [0.5, 0.6, 0.8] } else { [0.05, 0.08, 0.03] };
+    }
+    s.media.insert_with_info(ids[0], crate::media::SourceLevel::Preview, std::sync::Arc::new(img), Default::default());
+    let before: Vec<_> = ids.iter().map(|id| shape(&s, *id)).collect();
+    s.selection = crate::Selection { ids: ids.clone(), active: Some(ids[0]) };
+    s.execute("develop.autoSync", &json!({"on": true})).unwrap();
+    s.execute("crop.autoStraighten", &json!({})).unwrap();
+    let turned: Vec<_> = ids.iter().map(|id| s.develop_of(*id).unwrap().crop.geometry.angle).collect();
+    assert!(turned[0].abs() > 2.0 && turned.iter().all(|a| *a == turned[0]), "every photo is turned alike: {turned:?}");
+    for (id, (lock, ratio)) in ids.iter().zip(before) {
+        let now = shape(&s, *id);
+        assert_eq!(now.0, lock, "photo {}: its lock", id.0);
+        assert!((now.1 - ratio).abs() < 1e-6, "photo {}: its proportions, {} from {ratio}", id.0, now.1);
+    }
+}
+
+/// The lock of photo `id` and its crop's width over height in pixels.
+fn shape(s: &Session, id: lightcraft_catalog::PhotoId) -> (Option<(u32, u32)>, f64) {
+    let p = s.catalog.photo(id).unwrap();
+    let (w, h) = (f64::from(p.width), f64::from(p.height));
+    let (w, h) = if p.develop.orientation.swaps_axes() { (h, w) } else { (w, h) };
+    (p.develop.crop.aspect, p.develop.crop.geometry.rect_px(w, h).aspect())
+}

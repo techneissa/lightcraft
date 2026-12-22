@@ -59,6 +59,20 @@ impl SyntheticLibrary {
         lib
     }
 
+    /// A fresh folder for `tag` whose one photo, `a.png` of `size`, says by its colour where on the photo a pixel is: red
+    /// grows to the right, green downwards.
+    pub(crate) fn with_place_colours(tag: &str, size: [usize; 2]) -> SyntheticLibrary {
+        let ramp = |v: usize, n: usize| (40 + v * 170 / n) as u8;
+        Self::with_pictures(tag, 1, size, |x, y| [ramp(x, size[0]), ramp(y, size[1]), 110, 255])
+    }
+
+    /// A fresh folder for `tag` with `n` photos of `size` that all have `pixel(x, y)` at `(x, y)`.
+    pub(crate) fn with_pictures(tag: &str, n: usize, size: [usize; 2], pixel: impl Fn(usize, usize) -> [u8; 4]) -> SyntheticLibrary {
+        let lib = SyntheticLibrary::with_dimensions(tag, n, size);
+        lib.photos.iter().for_each(|path| write_png(path, size, &pixel));
+        lib
+    }
+
     /// A session whose library holds only the fixture photos, the first active and selected, with
     /// the file system loaders installed so Detail really decodes the PNGs.
     pub(crate) fn app(&self) -> LightcraftApp {

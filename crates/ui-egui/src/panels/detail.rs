@@ -1,6 +1,7 @@
 //! The Detail (loupe) view: the developed photo, before/after, zoom & pan, the filmstrip, and the
 //! on-canvas tools (crop, brush/gradient masks, remove spots, white-balance picker).
 
+use self::fork::placed;
 use craft::theme::TypeRole;
 use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use lightcraft_catalog::PhotoId;
@@ -28,6 +29,7 @@ pub(crate) mod eyedropper;
 mod film_bar;
 mod filmstrip;
 mod find_overlay;
+mod fork;
 pub(crate) mod geometry;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hidden_preview_tests;
@@ -306,7 +308,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let drawn_long = target_rect.width().max(target_rect.height()) * ppp;
     // the whole frame at about canvas size; the zoomed part of it is a window render (below)
     // (the look is remembered per photo: the settings are hashed when they change, not on every frame)
-    let look = app.session.settings_hash(id).unwrap_or_default();
+    let look = app.session.view_settings_hash(id, !crop_tool).unwrap_or_default();
     let window_scope = WindowScope { id, look, pan: app.ui.pan, crop_tool, pane_size: after_pane.size() * ppp, drawn_long };
     // Diagnostic views that need whole-frame context, or reads too far for one window, still
     // render the whole frame at the size it is drawn. Mask overlays and soft proofing (both act
@@ -930,12 +932,12 @@ struct Wipe {
     cut: Rect,
     /// where the line is, as a fraction of the photo on screen (fork: it can be dragged, `split_divider`)
     at: f32,
-    /// the turns the After view and the Before side are drawn with ([`drawn_turn`])
+    /// the turns the After view and the Before side are drawn with (none for a side that has no picture)
     main_turn: Option<(egui::Vec2, f64)>,
     before_turn: Option<(egui::Vec2, f64)>,
-    /// The Before side's picture meets the After view at the line: both are drawn alike (both turned, or both
-    /// straight). One drawn differently (one turned, the other a render that already holds the crop) would not, so
-    /// the Before side then draws nothing and says it is rendering until its render agrees.
+    /// The Before side's picture meets the After view at the line: both cover the same part of the photo. A picture of
+    /// the present frame beside one of another frame ([`placed`]) may not, so the Before side then draws nothing and
+    /// says it is rendering until its render agrees.
     agrees: bool,
 }
 
@@ -952,12 +954,14 @@ impl Wipe {
 /// Outside a wipe, the Before side isn't looked at: its stand-in compares settings ([`before_stand_in`]). The line is in
 /// the middle until the caller puts it where the divider is (`at`).
 fn wipe_cut(app: &LightcraftApp, of: (PhotoId, bool), turn: Option<(egui::Vec2, f64)>, [img, canvas]: [Rect; 2]) -> Wipe {
-    let main_turn = drawn_turn(app, of, Slot::Main, turn);
+    let main = slot_texture(app, of, Slot::Main);
     let wipe = matches!(app.ui.before_after, BeforeAfter::Split | BeforeAfter::SplitTopBottom);
     let before = if wipe { slot_texture(app, of, Slot::Before) } else { None };
-    let before_turn = before.and_then(|(tex, what)| turn.filter(|_| turns_texture(what, tex.look)));
+    let whole = |shown: Option<(&crate::render::Tex, &str)>| shown.is_none_or(|(tex, what)| place_of(app, of, tex, what) == placed::Place::Whole);
+    let (main_turn, before_turn) = (turn.filter(|_| main.is_some()), turn.filter(|_| before.is_some()));
+    let agrees = before_turn == main_turn && (!wipe || whole(before) == whole(main));
     let cut = wipe_rect(img, canvas, main_turn);
-    Wipe { img, canvas, cut, at: super::split_divider::MIDDLE, main_turn, before_turn, agrees: before_turn == main_turn }
+    Wipe { img, canvas, cut, at: super::split_divider::MIDDLE, main_turn, before_turn, agrees }
 }
 
 /// The Before side of a wipe, drawn as the Before view alone is: its own whole-frame render with the photo's
@@ -1299,7 +1303,7 @@ fn request_windows(
 fn visible_texture_aspect(app: &LightcraftApp, id: PhotoId, d: &DevelopSettings, crop_tool: bool) -> Option<f32> {
     // A previous crop/rotation can stay visible while its replacement renders. Its pixels
     // must not override the current frame geometry, even when it is the same photo.
-    let current_texture = |t: &&crate::render::Tex| t.photo == id && t.look == Some((crate::render::geometry_look(d), !crop_tool));
+    let current_texture = |t: &&crate::render::Tex| t.photo == id && t.look == Some(crate::render::Look::of(d, !crop_tool));
     // The camera's own JPEG (an unedited raw's grid thumbnail or embedded preview) has the camera's
     // colours and lens correction, not LightCraft's: put up as a stand-in, the render replacing it
     // made the photo change colour and shift. The loupe shows it only when the raw can't be rendered.
@@ -1957,17 +1961,28 @@ fn draw_slot(app: &LightcraftApp, p: &egui::Painter, of: (PhotoId, bool), ppp: f
         p.with_clip_rect(v.clip).rect_filled(v.r, 0.0, t.skeleton);
         return ("none", v.r);
     };
-    let image_rect = snap_fit_rect(fit_texture_rect(v.r, tex.size), tex.size, ppp);
     let painter = p.with_clip_rect(v.clip);
-    match v.turn.filter(|_| turns_texture(what, tex.look)) {
+    let place = place_of(app, of, tex, what);
+    if place != placed::Place::Whole {
+        // a picture of another crop or turn: its pixels go where they belong in the frame, and nothing outside it shows
+        let corners = turned(place.on_screen(v.r), v.r, v.turn);
+        if v.turn.is_none() {
+            painter.rect_filled(v.r, 0.0, Tokens::get(p.ctx()).skeleton);
+            placed::draw(&painter.with_clip_rect(v.clip.intersect(v.r)), tex.id(), corners);
+        } else {
+            placed::draw(&painter, tex.id(), corners);
+        }
+        return (what, v.r);
+    }
+    let image_rect = snap_fit_rect(fit_texture_rect(v.r, tex.size), tex.size, ppp);
+    if v.turn.is_some() {
         // the image turns with the crop angle; the frame around it stays put
-        Some((pan, angle)) => crop::draw_rotated_image(&painter, tex.id(), image_rect.translate(pan), angle),
-        None => {
-            painter.image(tex.id(), image_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-            // (only over the loupe's own render of the photo: never a stand-in, which has no masks)
-            if v.slot == Slot::Main && what == "render" {
-                app.renderer.tints.paint(&painter, Slot::Main, tex.photo, tex.key, image_rect);
-            }
+        placed::draw(&painter, tex.id(), turned_corners(image_rect, v.turn));
+    } else {
+        painter.image(tex.id(), image_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        // (only over the loupe's own render of the photo: never a stand-in, which has no masks)
+        if v.slot == Slot::Main && what == "render" {
+            app.renderer.tints.paint(&painter, Slot::Main, tex.photo, tex.key, image_rect);
         }
     }
     (what, image_rect)
@@ -1984,32 +1999,38 @@ fn before_stand_in(app: &LightcraftApp, id: PhotoId) -> Option<&crate::render::T
 }
 
 /// The outline of the photo as it is seen: `r` moved by the pan and turned by the angle (degrees)
-/// about its own centre, as `crop::draw_rotated_image` draws it. `r`'s own corners when it is not
-/// turned.
+/// about its own centre. `r`'s own corners when it is not turned.
 fn turned_corners(r: Rect, turn: Option<(egui::Vec2, f64)>) -> [Pos2; 4] {
-    let Some((pan, angle)) = turn else { return [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] };
-    let r = r.translate(pan);
-    let c = r.center();
+    turned([r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()], r, turn)
+}
+
+/// `points` of the photo drawn at `r`, moved and turned with it.
+fn turned(points: [Pos2; 4], r: Rect, turn: Option<(egui::Vec2, f64)>) -> [Pos2; 4] {
+    let Some((pan, angle)) = turn else { return points };
+    let c = r.center() + pan;
     let xf = Affine::rotate_about(angle.to_radians(), Point::new(f64::from(c.x), f64::from(c.y)));
-    [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|q| {
+    points.map(|q| {
+        let q = q + pan;
         let m = xf.apply(Point::new(f64::from(q.x), f64::from(q.y)));
         pos2(m.x as f32, m.y as f32)
     })
 }
 
-/// Whether the crop display's turn is drawn on this texture: only on pixels that are the uncropped
-/// photo. The last settled render (cropped, its angle already in its pixels) stays on screen while
-/// the uncropped one is on its way, and so does the thumbnail; turning those again would apply the
-/// angle twice, so they are drawn straight until the uncropped render arrives.
-fn turns_texture(what: &str, look: Option<(u64, bool)>) -> bool {
-    what != "thumb" && !look.is_some_and(|(_, with_crop)| with_crop)
+/// Where the picture `tex` of a view slot lies in the photo's frame as it is now ([`placed`]). A thumbnail that doesn't
+/// say what it was made for shows the photo with its present crop.
+fn place_of(app: &LightcraftApp, (id, with_crop): (PhotoId, bool), tex: &crate::render::Tex, what: &str) -> placed::Place {
+    let Some(photo) = app.session.catalog.photo(id) else { return placed::Place::Whole };
+    let look = tex.look.or_else(|| {
+        (what == "thumb" && !with_crop && tex.quick != Some(QuickSource::Embedded)).then(|| crate::render::Look::of(&photo.develop, true))
+    });
+    placed::place(photo, with_crop, look)
 }
 
-/// The turn a slot's texture is drawn with: `turn` where [`draw_slot`] applies it to what the slot
-/// shows now, `None` where that is drawn straight (or the slot shows nothing).
-fn drawn_turn(app: &LightcraftApp, of: (PhotoId, bool), slot: Slot, turn: Option<(egui::Vec2, f64)>) -> Option<(egui::Vec2, f64)> {
-    let (tex, what) = slot_texture(app, of, slot)?;
-    turn.filter(|_| turns_texture(what, tex.look))
+/// Whether the loupe's picture of `id` is of the frame shown now, so that a place in the frame is the same place in its
+/// pixels (not the last picture before a crop or turn, whose replacement is on its way).
+fn main_fills_frame(app: &LightcraftApp, id: PhotoId) -> bool {
+    let with_crop = app.ui.right != RightPanel::Crop || app.ui.fullscreen;
+    app.renderer.textures.get(&Slot::Main).is_none_or(|t| t.photo != id || place_of(app, (id, with_crop), t, "render") == placed::Place::Whole)
 }
 
 /// What a wipe cuts: the photo as it is seen, as far as the canvas shows it. A turned photo's
@@ -2436,6 +2457,9 @@ fn clipping_overlay(app: &mut LightcraftApp, ctx: &egui::Context, p: &egui::Pain
         return;
     }
     let Some((photo, key, size)) = app.renderer.textures.get(&Slot::Main).map(|t| (t.photo, t.key, t.size)) else { return };
+    if !main_fills_frame(app, photo) {
+        return;
+    }
     let made_for = (key, size, shadows, highlights);
     if app.renderer.clip_overlay.as_ref().is_none_or(|o| o.made_for != made_for) {
         let Some(view) = app.renderer.view_pixels(Slot::Main, photo) else { return };
@@ -2758,17 +2782,6 @@ mod tests {
         let boxed = crate::region::wipe_line(turned_bounds(img, turn), canvas);
         assert!(boxed.x.abs() + boxed.y.abs() > 260.0 + 1.0, "the box's own middle is off the photo: {boxed:?}");
         assert_eq!(wipe_rect(img, canvas, None), img, "an unturned photo keeps its rect");
-    }
-
-    /// The crop display's turn goes on the uncropped render only: the settled cropped render that
-    /// stays up while the uncropped one is on its way already has the angle in its pixels.
-    #[test]
-    fn the_turn_is_not_applied_to_pixels_that_already_have_the_crop() {
-        use super::turns_texture;
-        assert!(turns_texture("render", Some((1, false))), "the uncropped render is turned");
-        assert!(!turns_texture("render", Some((1, true))), "the previous cropped render is not turned again");
-        assert!(!turns_texture("thumb", None), "a thumbnail shows the cropped photo");
-        assert!(turns_texture("preview", None), "a stand-in asked for with the tool's crop mode is turned");
     }
 
     /// A wipe's divider stops at the edges of the turned photo, not at the box that holds it; an

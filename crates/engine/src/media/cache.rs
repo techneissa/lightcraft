@@ -55,6 +55,7 @@ impl Default for MediaCache {
         let budget = crate::memory::cache_share(crate::memory::budget());
         MediaCache {
             settings_hashes: SettingsHashes::default(),
+            uncropped: Default::default(),
             thumbs: Lru::new(THUMB_SOURCE_BYTES.min(budget)),
             previews: Vec::new(),
             unmeasurable_scans: HashMap::new(),
@@ -157,11 +158,13 @@ impl MediaCache {
     /// Forget the photos' remembered settings hashes: an app setting that [`crate::files::render_key`] holds changed.
     pub fn clear_settings_hashes(&mut self) {
         self.settings_hashes = SettingsHashes::default();
+        self.uncropped = Default::default();
     }
 
     /// Forget every decoded source (photo ids changed meaning, e.g. another library was opened).
     pub fn clear_sources(&mut self) {
         self.settings_hashes = SettingsHashes::default();
+        self.uncropped = Default::default();
         self.thumbs = Lru::new(THUMB_SOURCE_BYTES.min(self.budget));
         self.previews.clear();
         self.unmeasurable_scans.clear();

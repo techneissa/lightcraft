@@ -80,6 +80,8 @@ impl From<&DevelopSettings> for NegativeFrame {
 
 pub struct MediaCache {
     settings_hashes: SettingsHashes,
+    /// The Crop tool's view of the photo on screen.
+    uncropped: settings_hash::Uncropped,
     /// Decoded thumbnail-level sources (LRU by bytes).
     thumbs: Lru<PhotoId, DecodedSource>,
     /// Decoded previews, last use ([`lightcraft_preview::next_tick`]) and any frame that failed

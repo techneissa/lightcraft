@@ -51,9 +51,12 @@ pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views:
     // the whole frame
     let zoomed =
         window.filter(|w| w.shown.contains(q)).and_then(|w| Some((w.rect, w.origin, app.renderer.view_pixels(Slot::Region, id)?, Some(w.long))));
-    let Some((shown, origin, view, long)) =
-        zoomed.or_else(|| app.renderer.view_pixels(Slot::Main, id).map(|v| (fit_texture_rect(img, v.size), [0, 0], v, None)))
-    else {
+    let Some((shown, origin, view, long)) = zoomed.or_else(|| {
+        super::main_fills_frame(app, id)
+            .then(|| app.renderer.view_pixels(Slot::Main, id))
+            .flatten()
+            .map(|v| (fit_texture_rect(img, v.size), [0, 0], v, None))
+    }) else {
         return;
     };
     if !shown.contains(q) {

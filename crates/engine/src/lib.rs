@@ -586,6 +586,9 @@ pub struct Session {
     /// Set by `cmd::develop::edit_naming_wb` and `develop.merge` right before `set_develop`: the edit names its white
     /// balance, so an interaction preview records it as requested even when it equals the one shown.
     names_wb: bool,
+    /// While a turn of the crop is committed: the ratio the crop tool shows for photos with no crop yet
+    /// ([`cmd::develop::InitialRatio`]), for the ones Auto Sync carries it to.
+    pub(crate) first_crop_ratio: Option<cmd::develop::InitialRatio>,
     pub catalog: Catalog,
     pub source: LibrarySource,
     pub filter: Filter,
@@ -986,6 +989,7 @@ impl Session {
             auto_sync_chosen: None,
             kept_own_profile: Default::default(),
             names_wb: false,
+            first_crop_ratio: None,
             catalog: Catalog::new(),
             source: LibrarySource::All,
             filter: Filter::default(),
@@ -2821,6 +2825,9 @@ impl Session {
             if wb_changed {
                 sync_same::synced_wb(&ainfo, &old, new, &self.source_info(x), &d, own_auto.get(&x).copied(), &mut synced);
             }
+            if label == cmd::develop::STRAIGHTEN {
+                synced.crop = self.turned_crop(x, &d, &old, new);
+            }
             // (fork, `fork/adaptive-masks.md`: an AI part is found on this photo, after the command)
             let synced = self.adapted(&d, synced);
             let synced = self.fit_constrained_crop(x, synced);
@@ -2829,6 +2836,19 @@ impl Session {
             }
         }
         ops
+    }
+
+    /// The crop of photo `x` (settings `d`) once Auto Sync carries a turn of the active photo's to it (`old` to `new`): its
+    /// own, at the same angle, with its own ratio, orientation and lock. The active photo's rectangle has another shape on
+    /// a photo of other proportions. A photo with no crop yet is locked to the ratio the crop tool shows for it: the one
+    /// given with the command, else the one the active photo's first crop took in the drag that ends now (issue #568).
+    fn turned_crop(&self, x: PhotoId, d: &DevelopSettings, old: &DevelopSettings, new: &DevelopSettings) -> lightcraft_develop::Crop {
+        let (w, h) = cmd::develop::crop_dims(self, x);
+        let taken = || new.crop.aspect.filter(|_| old.crop == Default::default()).map(|(w, h)| cmd::develop::InitialRatio::Of(w, h));
+        let mut own = DevelopSettings { crop: d.crop, ..Default::default() };
+        cmd::develop::lock_untouched(&mut own, w, h, self.first_crop_ratio.or_else(taken));
+        own.crop.geometry = own.crop.geometry.with_angle(new.crop.geometry.angle, w, h);
+        own.crop
     }
 
     /// Auto Sync carries an edit of photo `id` labelled `label` to the other selected photos: it is

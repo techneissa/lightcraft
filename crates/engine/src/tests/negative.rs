@@ -2022,6 +2022,37 @@ fn crop_to_frame_only_crops_when_the_conversion_is_off() {
     assert!(tight.rect.width() > wide.rect.width(), "a smaller margin crops closer: {tight:?} vs {wide:?}");
 }
 
+/// Issue #568: with a ratio locked, Crop to Frame crops to it inside the frame it found, turned as the crop was, and the
+/// lock stays. A crop without a lock is the frame itself.
+#[test]
+fn crop_to_frame_keeps_a_locked_ratio() {
+    let mut s = Session::with_demo();
+    // (a photo of the scan's own shape)
+    let scanned = s.catalog.photos().find(|p| p.width * 2 == p.height * 3).map(|p| p.id).unwrap();
+    s.selection = crate::Selection::single(scanned);
+    insert_film_scan(&mut s, Some(FRAME), 2.0);
+    let (w, h) = (360.0, 240.0);
+    let free = s.execute("crop.toFilmFrame", &json!({})).map(|_| crop_of(&s)).unwrap();
+    for (aspect, portrait, want) in [("1x1", false, 1.0), ("4x5", false, 1.25), ("4x5", true, 0.8), ("original", false, w / h)] {
+        s.execute("crop.reset", &json!({})).unwrap();
+        s.execute("crop.aspect", &json!({"aspect": aspect})).unwrap();
+        if portrait {
+            s.execute("crop.rotateAspect", &json!({})).unwrap();
+        }
+        let lock = s.develop_of(s.active().unwrap()).unwrap().crop.aspect;
+        s.execute("crop.toFilmFrame", &json!({})).unwrap();
+        let g = crop_of(&s);
+        assert!((g.rect_px(w, h).aspect() - want).abs() < 0.01, "{aspect} portrait {portrait}: {}", g.rect_px(w, h).aspect());
+        assert_eq!(s.develop_of(s.active().unwrap()).unwrap().crop.aspect, lock, "{aspect}: the lock");
+        assert!(inside_frame(&g, 2.0) && g.angle == free.angle, "{aspect}: inside the frame found, turned with it");
+        // as large as the frame allows
+        assert!(
+            (g.rect.width() - free.rect.width()).abs() < 1e-6 || (g.rect.height() - free.rect.height()).abs() < 1e-6,
+            "{aspect}: {g:?} in {free:?}"
+        );
+    }
+}
+
 /// A detected frame belongs to the scan it was found on: Auto Sync does not carry it to the other selected photos.
 #[test]
 fn crop_to_frame_does_not_sync_the_crop_to_the_selection() {

@@ -244,19 +244,64 @@ impl ScopeMeasurement {
     }
 }
 
-/// Settings that can change the rendered frame. Colour-only edits, including temporarily
-/// hidden grading wheels, must not discard a decoded RAW's actual aspect ratio.
-pub(crate) fn geometry_look(settings: &lightcraft_develop::DevelopSettings) -> u64 {
-    // (only these few fields are written and hashed: `DevelopSettings::hash64` writes every stroke of every mask, and this
-    // runs for every texture on every frame)
-    let disabled: Vec<&String> = settings.disabled_sections.iter().filter(|s| matches!(s.as_str(), "geometry" | "optics")).collect();
-    let json = serde_json::to_string(&(&settings.crop, &settings.orientation, &settings.geometry, &settings.optics, disabled)).unwrap_or_default();
-    json.as_bytes().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
+/// The frame a picture was made for: the settings that can change it, and whether the crop was applied. Colour-only
+/// edits, including temporarily hidden grading wheels, must not discard a decoded RAW's actual aspect ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Hash of the crop, turn, lens and perspective settings the frame depends on.
+    geometry: u64,
+    /// The crop is applied (everywhere but in the Crop tool, which shows the whole photo).
+    pub with_crop: bool,
+    /// The crop and flips (the crop left at its default when it isn't applied) and the turn, to place the picture in
+    /// another frame of the photo (`panels/detail/placed.rs`).
+    pub crop: lightcraft_develop::Crop,
+    pub orientation: lightcraft_geom::Orientation,
+}
+
+impl Look {
+    /// The frame of a render of `settings`. A crop that isn't applied changes no pixel, and is no part of it.
+    pub(crate) fn of(settings: &lightcraft_develop::DevelopSettings, with_crop: bool) -> Look {
+        let crop = Self::shown_crop(settings, with_crop);
+        // (only these few fields are written and hashed: `DevelopSettings::hash64` writes every stroke of every mask, and
+        // this runs for every texture on every frame)
+        let disabled: Vec<&String> = settings.disabled_sections.iter().filter(|s| matches!(s.as_str(), "geometry" | "optics")).collect();
+        let json = serde_json::to_string(&(&crop, &settings.orientation, &settings.geometry, &settings.optics, disabled)).unwrap_or_default();
+        let geometry = json.as_bytes().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
+        Look { geometry, with_crop, crop, orientation: settings.orientation }
+    }
+
+    fn of_job(job: &RenderJob) -> Look {
+        Look::of(&job.settings, job.request.apply_crop)
+    }
+
+    /// What [`Self::same_frame`] compares, as a key.
+    pub(crate) fn frame_key(settings: &lightcraft_develop::DevelopSettings, with_crop: bool) -> u64 {
+        let c = Self::shown_crop(settings, with_crop);
+        let r = c.geometry.rect;
+        let flags = u64::from(with_crop) | u64::from(c.flip_h) << 1 | u64::from(c.flip_v) << 2 | u64::from(settings.orientation.to_exif()) << 3;
+        [r.x0, r.y0, r.x1, r.y1, c.geometry.angle]
+            .iter()
+            .fold(0xcbf2_9ce4_8422_2325 ^ flags, |h, v| (h.rotate_left(5) ^ v.to_bits()).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    fn shown_crop(settings: &lightcraft_develop::DevelopSettings, with_crop: bool) -> lightcraft_develop::Crop {
+        if with_crop {
+            settings.crop
+        } else {
+            lightcraft_develop::Crop { flip_h: settings.crop.flip_h, flip_v: settings.crop.flip_v, ..Default::default() }
+        }
+    }
+
+    /// Whether a picture of this frame has the crop, turn and flips `settings` show (the ratio lock alone moves nothing).
+    pub(crate) fn same_frame(&self, settings: &lightcraft_develop::DevelopSettings, with_crop: bool) -> bool {
+        let now = lightcraft_develop::Crop { aspect: self.crop.aspect, ..Self::shown_crop(settings, with_crop) };
+        self.with_crop == with_crop && self.orientation == settings.orientation && self.crop == now
+    }
 }
 
 pub struct Tex {
     /// Frame geometry and crop mode captured when these pixels were requested.
-    pub look: Option<(u64, bool)>,
+    pub look: Option<Look>,
     pub key: u64,
     pub photo: PhotoId,
     pub tex: egui::TextureHandle,
@@ -340,7 +385,7 @@ pub trait RenderOffload {
 /// worker (`None` for prefetches and failures). A 10 MP zoom window's conversion took a few ms of
 /// the UI thread on every slider step.
 struct Finished {
-    look: Option<(u64, bool)>,
+    look: Option<Look>,
     result: RenderResult,
     color: Option<Arc<egui::ColorImage>>,
     /// A [`Slot::Full`] job's picture, cut into textures.
@@ -406,7 +451,7 @@ impl PhotoSampling {
 
 /// Immutable identity captured when a request is submitted, not when its result is collected.
 struct Requested {
-    look: Option<(u64, bool)>,
+    look: Option<Look>,
     id: u64,
     source: Option<lightcraft_catalog::Source>,
 }
@@ -653,7 +698,7 @@ pub struct Renderer {
     pub(crate) import_jobs_built: usize,
     requests: HashMap<Slot, Requested>,
     /// Only jobs actually accepted by an offload: queued replacements retain identity in the job.
-    offload_looks: HashMap<u64, ((u64, bool), PhotoSampling)>,
+    offload_looks: HashMap<u64, (Look, PhotoSampling)>,
     #[cfg(test)]
     failure_messages: Vec<String>,
     /// The render decisions [`Self::decided`] logged.
@@ -1570,10 +1615,7 @@ impl Renderer {
         if slot == Slot::Main {
             job = self.note_main_out(job);
         }
-        self.requests.insert(
-            slot,
-            Requested { look: Some((geometry_look(&job.settings), job.request.apply_crop)), id: job.request_id, source: Some(job.origin.clone()) },
-        );
+        self.requests.insert(slot, Requested { look: Some(Look::of_job(&job)), id: job.request_id, source: Some(job.origin.clone()) });
         // (an offload keeps its own per-view stage caches; the flag tells it to)
         // (a job for the masks' planes works from the alphas of the render it goes beside)
         let stages_of = match slot {
@@ -1637,7 +1679,7 @@ impl Renderer {
                 if lightcraft_pipeline::profiling() && !background {
                     eprintln!("  worker: {slot:?} waited {:.1} ms in the queue (at {:.1})", ms(queued, clock()), stamp());
                 }
-                let look = Some((geometry_look(&job.settings), job.request.apply_crop));
+                let look = Some(Look::of_job(&job));
                 // (a grid thumbnail of a raw leaves its photo's view preview, made from the same decode, for after it
                 // is shown: the worker makes it before its next job)
                 let sampling = PhotoSampling::new(&job);
@@ -1776,10 +1818,7 @@ impl Renderer {
         self.note_request(slot, job.key, priority, "stand-in requested", || render_subject(slot, job.photo, source.as_ref()));
         self.pending.insert(slot, (job.key, priority));
         job.request_id = lightcraft_preview::next_tick();
-        self.requests.insert(
-            slot,
-            Requested { look: job.small.as_ref().map(|j| (geometry_look(&j.settings), j.request.apply_crop)), id: job.request_id, source },
-        );
+        self.requests.insert(slot, Requested { look: job.small.as_ref().map(|j| Look::of_job(j)), id: job.request_id, source });
         let key = job.key;
         let panicked = Self::panicked(Self::failed_result(job.request_id, job.photo, key, lightcraft_engine::SourceLevel::Thumb));
         let display = self.display.clone();
@@ -2057,7 +2096,7 @@ impl Renderer {
         let Some(off) = self.offload.as_mut() else { return };
         while let Some(i) = self.queue.iter().enumerate().max_by_key(|(_, q)| (q.priority, q.seq)).map(|(i, _)| i) {
             let q = self.queue.swap_remove(i);
-            let identity = (q.job.request_id, ((geometry_look(&q.job.settings), q.job.request.apply_crop), PhotoSampling::new(&q.job)));
+            let identity = (q.job.request_id, (Look::of_job(&q.job), PhotoSampling::new(&q.job)));
             if let Some(job) = off.try_start(q.slot, q.job) {
                 self.queue.push(Queued { job, ..q });
                 break;
@@ -2491,7 +2530,7 @@ impl Renderer {
     fn take_finished(
         &mut self,
         inline_ms: f64,
-    ) -> Vec<((Slot, RenderResult, Option<Arc<egui::ColorImage>>, Option<(u64, bool)>, bool, f64), Option<crate::full_picture::Built>)> {
+    ) -> Vec<((Slot, RenderResult, Option<Arc<egui::ColorImage>>, Option<Look>, bool, f64), Option<crate::full_picture::Built>)> {
         let mut finished = Vec::new();
         while let Some(done) = self.pool.try_recv() {
             let ms = if done.ms > 0.0 { done.ms } else { inline_ms };
@@ -2730,7 +2769,7 @@ impl Renderer {
     /// Show a render that stayed on the GPU (`r.frame`) in `slot`; whether it could be. When it
     /// can't, views come back as pixels from then on. `full_res` picks the sampler as for pixels:
     /// the host registers the texture with nearest magnification past 100 % (#2643).
-    fn show_frame(&mut self, ctx: &egui::Context, slot: Slot, r: &RenderResult, look: Option<(u64, bool)>, full_res: bool, ms: f64) -> bool {
+    fn show_frame(&mut self, ctx: &egui::Context, slot: Slot, r: &RenderResult, look: Option<Look>, full_res: bool, ms: f64) -> bool {
         let (Some(frame), Ok(rendered)) = (r.frame.as_ref(), r.rendered.as_ref()) else { return false };
         self.failed.remove(&slot);
         let options = self.texture_options(slot, full_res);

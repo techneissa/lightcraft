@@ -513,7 +513,8 @@ fn a_wipe_keeps_the_edits_off_a_before_side_drawn_unlike_the_after_view() {
         h.app.ui.before_after = mode;
         h.settle(SETTLE);
         let id = h.app.session.active().expect("a photo");
-        let with_crop = |h: &Headless, slot: Slot| h.app.renderer.textures.get(&slot).filter(|t| t.photo == id).and_then(|t| t.look).map(|(_, c)| c);
+        let with_crop =
+            |h: &Headless, slot: Slot| h.app.renderer.textures.get(&slot).filter(|t| t.photo == id).and_then(|t| t.look).map(|l| l.with_crop);
         assert_eq!(with_crop(&h, Slot::Before), Some(true), "{mode:?}: the wipe's Before render holds the crop");
         // only the Before render is held back: the After view's comes at once
         h.app.renderer.set_offload(Box::new(crate::headless::RenderGate::holding(Rc::new(Cell::new(false)), |s| s == Slot::Before)));

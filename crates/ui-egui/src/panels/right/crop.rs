@@ -698,7 +698,8 @@ fn straighten_block(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId, d: 
     // step that is not part of a drag (a key, a typed value, a reset) begins and stops in one
     // go, so it measures against the crop as it stands, which is what it would do without one.
     if out.drag_started {
-        app.ui.crop_angle_from = Some(d.crop.geometry);
+        // (an untouched photo's crop is the box shown for the tool's ratio, which the first step stores)
+        app.ui.crop_angle_from = Some(app.crop_tool_preview().unwrap_or(d.crop.geometry));
     }
     let from = app.ui.crop_angle_from;
     let (stopped, cancelled) = (out.drag_stopped, out.cancelled);

@@ -213,7 +213,7 @@ fn recipe_partial(recipe: &[(String, f64)]) -> Option<Value> {
 /// The longest name or group a saved recipe preset may have (characters).
 const MAX_PRESET_TEXT: usize = 100;
 
-pub(super) fn crop_dims(s: &Session, id: PhotoId) -> (f64, f64) {
+pub(crate) fn crop_dims(s: &Session, id: PhotoId) -> (f64, f64) {
     let p = s.catalog.photo(id);
     let (w, h) = p.map(|p| (p.width.max(1) as f64, p.height.max(1) as f64)).unwrap_or((3.0, 2.0));
     let o = p.map(|p| p.develop.orientation).unwrap_or_default();
@@ -222,7 +222,7 @@ pub(super) fn crop_dims(s: &Session, id: PhotoId) -> (f64, f64) {
 
 /// A suggestion protects one photo. Keep its validation and commit together:
 /// a deferred interaction could finish on a different Auto Sync selection.
-fn suggestion_lock(s: &Session, id: PhotoId, p: &Value, guard: &Value) -> Result<Option<(u32, u32)>> {
+fn suggestion_lock(s: &Session, id: PhotoId, p: &Value, guard: &Value) -> Result<Option<InitialRatio>> {
     const CMD: &str = "crop.applySuggestion";
     if !s.catalog.photo(id).is_some_and(|photo| *guard == json!(crate::crop_suggest::target(s, photo))) {
         return Err(bad(CMD, "the session, photo, edit or face regions changed. Request new crop suggestions"));
@@ -236,13 +236,48 @@ fn suggestion_lock(s: &Session, id: PhotoId, p: &Value, guard: &Value) -> Result
     if p.get("angle").is_some() || !p.get("rect").and_then(Value::as_array).is_some_and(|r| r.len() == 4 && r.iter().all(Value::is_number)) {
         return Err(bad(CMD, "pass the complete crop suggestion without changing its angle"));
     }
+    initial_ratio(p, CMD)
+}
+
+/// The ratio the crop tool shows for a photo that has no crop yet (`initialAspect`): it belongs to the tool until a crop
+/// is stored, so a command that stores the first one is given it, and locks the crop to it (issue #568).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum InitialRatio {
+    /// The photo's own shape.
+    Original,
+    Of(u32, u32),
+}
+
+pub(super) fn initial_ratio(p: &Value, c: &str) -> Result<Option<InitialRatio>> {
     match p.get("initialAspect") {
-        None => Ok(None),
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(a)) if a == "original" => Ok(Some(InitialRatio::Original)),
         Some(v) => match numbers(Some(v)).as_deref() {
-            Some(&[w, h]) => aspect_tuple(CMD, w, h).map(Some),
-            _ => Err(bad(CMD, "initialAspect needs a width and height")),
+            Some(&[w, h]) => aspect_tuple(c, w, h).map(|(w, h)| Some(InitialRatio::Of(w, h))),
+            _ => Err(bad(c, "initialAspect needs a width and height, or \"original\"")),
         },
     }
+}
+
+/// Lock a crop nobody has touched on a `w × h` photo to `ratio`, turned like the photo, and fit it. Whether it was.
+pub(crate) fn lock_untouched(d: &mut DevelopSettings, w: f64, h: f64, ratio: Option<InitialRatio>) -> bool {
+    let Some(ratio) = ratio.filter(|_| d.crop == lightcraft_develop::Crop::default()) else { return false };
+    let aspect = match ratio {
+        InitialRatio::Original => ((w * 100.0) as u32, (h * 100.0) as u32),
+        InitialRatio::Of(aw, ah) => (aw, ah),
+    };
+    set_aspect(d, w, h, Some(aspect), Turn::LikeCrop);
+    true
+}
+
+/// The largest crop of the locked ratio inside `d`'s crop, about its centre, turned as the crop was before (`was`, in
+/// pixels). Without a lock the crop stays.
+pub(super) fn fit_locked_ratio(d: &mut DevelopSettings, was: Rect, w: f64, h: f64) {
+    let Some((aw, ah)) = d.crop.aspect.filter(|(aw, ah)| *aw > 0 && *ah > 0) else { return };
+    let ratio = f64::from(aw) / f64::from(ah);
+    let ratio = if (ratio > 1.0) == (was.width() > was.height()) || was.width() == was.height() { ratio } else { 1.0 / ratio };
+    let r = d.crop.geometry.rect_px(w, h).fit_aspect(ratio);
+    d.crop.geometry.rect = Rect { x0: r.x0 / w, y0: r.y0 / h, x1: r.x1 / w, y1: r.y1 / h };
 }
 
 /// After a generic control write (`develop.set`, `develop.adjust`, …) that touched `crop.angle`:
@@ -255,6 +290,9 @@ fn refit_crop_angle(touched: bool, before: CropGeometry, d: &mut DevelopSettings
 }
 
 const CROP_ANGLE: &str = "crop.angle";
+
+/// The undo label of a turn by the crop angle, from `crop.straighten` and the Straighten slider alike.
+pub(crate) const STRAIGHTEN: &str = "Straighten";
 
 /// The mean colour of the 5×5 neighbourhood at normalized `(x, y)` of the oriented source, with
 /// `convert` applied to each pixel before the mean (a negative's positive): how the pickers (white
@@ -1403,7 +1441,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Apply Crop Suggestion",
             [],
             None,
-            "{rect, suggestionFor, kept?, initialAspect?: [width, height]} from crop.suggest. Applies to a single photo. An optional initial aspect locks a previously untouched crop.",
+            "{rect, suggestionFor, kept?, initialAspect?: [width, height] | \"original\"} from crop.suggest. Applies to a single photo. An optional initial aspect locks a previously untouched crop.",
             has_active,
             |s, p| {
                 if p.get("suggestionFor").is_none() {
@@ -1434,11 +1472,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     })
                 };
                 edit(s, "crop.set", "Crop", |d| {
-                    if let Some(lock) = initial_lock
-                        && d.crop == lightcraft_develop::Crop::default()
-                    {
-                        set_aspect(d, w, h, Some(lock), Turn::LikeCrop);
-                    }
+                    lock_untouched(d, w, h, initial_lock);
                     let explicit = p.get("rect").and_then(Value::as_array);
                     if let Some(a) = explicit {
                         let v: Vec<f64> = a.iter().filter_map(Value::as_f64).collect();
@@ -1544,7 +1578,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Straighten",
             [],
             None,
-            "{angle: degrees -45..45, from?: {rect: [x0,y0,x1,y1] normalized in the straightened frame, angle: degrees}, interaction?: number} — keeps the crop if it still fits, else shrinks it about its centre (the largest crop of its aspect stays the largest). `from` is the crop a drag began with, measured instead of the current one; a malformed `from` is an error, a `from.rect` below the smallest crop is not used (the crop as it stands is turned instead); a turn that would fit a crop of at least the smallest size to less than it is an error",
+            "{angle: degrees -45..45, from?: {rect: [x0,y0,x1,y1] normalized in the straightened frame, angle: degrees}, initialAspect?: [width, height] | \"original\" (the ratio a photo with no crop yet is locked to), interaction?: number} — keeps the crop, its ratio and its lock if it still fits, else shrinks it about its centre (the largest crop of its aspect stays the largest). `from` is the crop a drag began with, measured instead of the current one; a malformed `from` is an error, a `from.rect` below the smallest crop is not used (the crop as it stands is turned instead); a turn that would fit a crop of at least the smallest size to less than it is an error",
             has_active,
             |s, p| {
                 let id = active(s, "crop.straighten")?;
@@ -1563,7 +1597,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let min_side = MIN_CROP_FRACTION * w.min(h) * (1.0 - 1e-9);
                 let above_min = |g: CropGeometry| g.rect.width() * w >= min_side && g.rect.height() * h >= min_side;
                 let from = from.filter(|c| above_min(*c));
-                edit(s, "crop.straighten", "Straighten", |d| {
+                // (a turn by nothing stores no crop, and so no lock)
+                let first = initial_ratio(p, "crop.straighten")?.filter(|_| angle != 0.0);
+                s.first_crop_ratio = first;
+                let done = edit(s, "crop.straighten", STRAIGHTEN, |d| {
+                    // (a crop fitted to its first ratio here is not the one the drag began with)
+                    let from = if lock_untouched(d, w, h, first) { None } else { from };
                     let fitted = match from {
                         Some(c) => d.crop.geometry.with_angle_from(c.rect, c.angle, angle, w, h),
                         None => d.crop.geometry.with_angle(angle, w, h),
@@ -1583,7 +1622,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     d.crop.geometry = fitted;
                     Ok(())
-                })
+                });
+                s.first_crop_ratio = None;
+                done
             }
         ),
         cmd!(
@@ -1591,9 +1632,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "Auto Straighten",
             [],
             None,
-            "{} — level the horizon (or plumb lines) with the crop angle",
+            "{initialAspect?: [width, height] | \"original\" (as crop.straighten)} — level the horizon (or plumb lines) with the crop angle; the crop keeps its ratio and its lock",
             has_active,
-            |s, _| {
+            |s, p| {
                 let id = active(s, "crop.autoStraighten")?;
                 let src = s.source_now(id, SourceLevel::Preview).map_err(|e| bad("crop.autoStraighten", e))?;
                 let info = s.source_info(id);
@@ -1604,7 +1645,11 @@ pub fn specs() -> Vec<CommandSpec> {
                 // Same convention as the crop angle (verified: a horizon descending 6° to the right
                 // comes out level with angle = level ≈ −6°).
                 let angle = level.clamp(-45.0, 45.0);
-                s.execute("crop.straighten", &json!({"angle": (angle * 100.0).round() / 100.0}))?;
+                let mut turn = json!({"angle": (angle * 100.0).round() / 100.0});
+                if let Some(ratio) = p.get("initialAspect") {
+                    turn["initialAspect"] = ratio.clone();
+                }
+                s.execute("crop.straighten", &turn)?;
                 Ok(json!({"changed": true, "angle": angle}))
             }
         ),

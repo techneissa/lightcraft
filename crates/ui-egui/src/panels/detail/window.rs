@@ -129,7 +129,7 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
     // (the photo's remembered hash, with the wheels hidden for viewing: hashing the settings every frame writes every
     // stroke of every mask to JSON. The Before side renders other settings, hashed here: it is only on screen on request)
     let (look, shown_as) = if v.before {
-        let shown_as = overlay.key().rotate_left(17) ^ proof_key.rotate_left(41);
+        let shown_as = overlay.key().rotate_left(17) ^ proof_key.rotate_left(41) ^ frame_key(app, c.scope);
         (job.settings.hash64() ^ shown_as, shown_as)
     } else {
         after_look(app, c)
@@ -156,7 +156,7 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
 }
 
 /// The look of the After window ([`crate::region::RegionView::settings`]) and the part of it that is how the photo
-/// is viewed (`view`): the photo's remembered settings hash with the wheels hidden for viewing (hashing the settings
+/// is viewed (`view`), its crop and turn among it: the photo's remembered settings hash with the wheels hidden for viewing (hashing the settings
 /// every frame writes every stroke of every mask to JSON), the mask overlay and the soft proof.
 pub(super) fn after_look(app: &LightcraftApp, c: &WindowCtx) -> (u64, u64) {
     let hidden = app.ui.grading_hidden_for(c.scope.id);
@@ -165,8 +165,13 @@ pub(super) fn after_look(app: &LightcraftApp, c: &WindowCtx) -> (u64, u64) {
     let masks_off = Some(c.scope.id) == app.session.active() && app.mask_effects_hidden();
     let settings = settings ^ u64::from(masks_off).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let proof_key = app.ui.soft_proof.then_some(app.ui.proof).map_or(0, |p| p.key());
-    let shown_as = c.overlay.key().rotate_left(17) ^ proof_key.rotate_left(41);
+    let shown_as = c.overlay.key().rotate_left(17) ^ proof_key.rotate_left(41) ^ frame_key(app, c.scope);
     (settings ^ shown_as, shown_as)
+}
+
+/// The crop and turn the windows are cut from: a window of another one never stays up while the new one renders.
+fn frame_key(app: &LightcraftApp, scope: WindowScope) -> u64 {
+    app.session.catalog.photo(scope.id).map_or(0, |p| crate::render::Look::frame_key(&p.develop, !scope.crop_tool))
 }
 
 /// The window of a tile held for `v`'s side of photo `id` in a frame of `full` px that still covers `visible`

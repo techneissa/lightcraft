@@ -70,6 +70,7 @@ mod fixed_slider_labels;
 mod focus_point;
 mod folder_drop;
 mod folder_move_message;
+mod fork;
 mod fork_update;
 mod full_decode;
 mod fullscreen_cursor;
