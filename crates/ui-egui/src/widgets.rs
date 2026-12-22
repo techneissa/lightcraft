@@ -15,9 +15,6 @@ pub(crate) fn measuring(ui: &Ui) -> bool {
     ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx())
 }
 
-/// The shortest list whose framework dropdown gets a search field.
-const SEARCHABLE_FROM: usize = 12;
-
 /// A framework dropdown (`Select`) named `label` over `entries`, showing `current` (or `placeholder` while `current` is
 /// none of them), registered as `name` with its real response. `width` fixes the field's width; without it the field
 /// is as wide as its widest entry. Returns the entry picked in this pass when it differs from `current`.
@@ -171,28 +168,6 @@ pub fn context_menu(response: &Response, add_contents: impl FnOnce(&mut Ui)) -> 
         return None;
     }
     egui::Popup::context_menu(response).close_behavior(context_menu_close(response, egui::PopupCloseBehavior::CloseOnClick)).show(add_contents)
-}
-
-/// egui's own response of the widget `response` is of. A framework control keeps right-clicks for its own menus and
-/// hands out a response without them; egui's still has them.
-///
-/// A control that is several widgets inside has none under its own id; its right-click is read from where the pointer is.
-pub(crate) fn as_egui(response: &Response) -> Response {
-    if let Some(raw) = response.ctx.read_response(response.id).filter(|raw| raw.enabled() == response.enabled()) {
-        return raw;
-    }
-    let mut response = response.clone();
-    let on_it = |at: egui::Pos2| response.interact_rect.contains(at) && response.ctx.layer_id_at(at) == Some(response.layer_id);
-    let released = response.ctx.input(|i| i.pointer.button_clicked(egui::PointerButton::Secondary).then(|| i.pointer.interact_pos()).flatten());
-    if response.enabled() && released.is_some_and(on_it) {
-        response.flags.insert(egui::response::Flags::CLICKED);
-    }
-    response
-}
-
-/// Whether `response` was right-clicked this pass, a framework control's included ([`as_egui`]).
-pub(crate) fn right_clicked(response: &Response) -> bool {
-    response.secondary_clicked() || as_egui(response).secondary_clicked()
 }
 
 /// Record whether photos are being carried as the frame starts, for [`context_menu`] to read. A
@@ -373,14 +348,6 @@ pub fn take_escape(ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("lc-escape-taken"), frame));
 }
 
-/// Whether Escape was pressed this frame, for what isn't the framework's: it takes the key out of egui's input to hand
-/// it to its focused control or the window. An open framework menu keeps its Escape.
-pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
-    ctx.input(|i| i.key_pressed(egui::Key::Escape))
-        || (craft::ui::runtime::keys::escape_mods(ctx).is_some()
-            && !craft::ui::runtime::overlay::any_open(ctx, craft::ui::runtime::overlay::OpenFilter::Keys))
-}
-
 /// Whether [`take_escape`] was called this frame.
 pub fn escape_taken(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("lc-escape-taken"))) == Some(ctx.cumulative_frame_nr())
@@ -527,17 +494,6 @@ pub(crate) fn nudge_unit(spec: &ControlSpec) -> f64 {
     if spec.id == "wb.temp" { 50.0 } else { (((spec.max - spec.min) / 200.0 / step).round().max(1.0)) * step }
 }
 
-/// Convert vertical wheel movement to bounded slider steps, keeping sub-notch
-/// trackpad movement between frames without amplifying a single large event. One mouse-wheel
-/// notch ([`crate::theme::WHEEL_LINE_POINTS`]) is one step.
-pub(crate) fn wheel_nudges(remainder: &mut f32, delta: f32) -> f64 {
-    const POINTS_PER_STEP: f32 = crate::theme::WHEEL_LINE_POINTS;
-    let total = (*remainder + delta).clamp(-10.0 * POINTS_PER_STEP, 10.0 * POINTS_PER_STEP);
-    let steps = (total / POINTS_PER_STEP).trunc();
-    *remainder = total - steps * POINTS_PER_STEP;
-    f64::from(steps)
-}
-
 /// `value` moved by `steps` keyboard nudges: one nudge is about 1/200 of the range, a whole
 /// number of the control's steps (exposure 0.05, most sliders 1, temperature 50 K).
 pub fn nudged(spec: &ControlSpec, value: f64, steps: f64) -> f64 {
@@ -680,14 +636,6 @@ pub fn flyout_row(ui: &mut Ui, id: &str, title: &str, icon: Icon, open: bool) ->
 pub fn text_button(ui: &mut Ui, id: &str, label: &str, active: bool) -> TextButtonOutput {
     let button = text_button::show(ui, id, label, None, active, text_button::Face::Filled);
     with_shortcut_menu(ui, id, button)
-}
-
-/// (fork, `fork/shortcut-editing.md`) Every text button gets the right-click Assign Shortcut… menu.
-fn with_shortcut_menu(ui: &Ui, id: &str, button: TextButtonOutput) -> TextButtonOutput {
-    if !measuring(ui) {
-        crate::keybinds::context::attach(&button, &format!("button:{id}"));
-    }
-    button
 }
 
 /// A [`text_button`] showing `label` whose accessible name is `name` (already translated), for a row of buttons whose
@@ -1325,8 +1273,10 @@ pub mod album_picker;
 pub mod button;
 pub mod date_picker;
 mod fork;
+use fork::{SEARCHABLE_FROM, with_shortcut_menu};
 pub use fork::{SectionHeader, combo_box, focus_ring, focus_stroke, icon_button_dimmed, menu_button, name_combo, section_header_solo};
 pub(crate) use fork::{accessibility_nudge, announce_selected, open_menu_for, raw_part, register_opener};
+pub(crate) use fork::{as_egui, escape_pressed, right_clicked, wheel_nudges};
 pub(crate) use fork::{combo, label_column};
 pub use fork::{dropdown_search, magnifier, preset_grid};
 mod menu_field;

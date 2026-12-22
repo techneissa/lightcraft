@@ -48,6 +48,7 @@ pub mod slideshow_export;
 pub mod updates_ui;
 
 mod fork;
+pub(crate) use fork::{Answer, question};
 pub use fork::{animated_gif, hair_edges, people_parts};
 pub(crate) use fork::{delete_permanently, delete_rejected, quick_delete};
 
@@ -244,50 +245,6 @@ pub(crate) fn popup_open(ctx: &egui::Context) -> bool {
 pub(crate) fn host_ui<R>(ctx: &egui::Context, id: egui::Id, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let mut ui = egui::Ui::new(ctx.clone(), id, egui::UiBuilder::new().layer_id(egui::LayerId::background()).max_rect(ctx.content_rect()));
     add(&mut ui)
-}
-
-/// What [`question`] was answered with.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Answer {
-    /// The button at this index.
-    Button(usize),
-    /// Closed without one (Escape, a click outside).
-    Closed,
-}
-
-/// A small framework dialog the app opens by itself, over Settings too: `body` and one row of `buttons`. (An egui
-/// window would lie behind the framework's dialogs, which hold the modal layer.) `None` while it stays open.
-pub(crate) fn question(
-    ctx: &egui::Context,
-    id: &'static str,
-    title: String,
-    width: f32,
-    buttons: &[FooterSpec],
-    mut body: impl FnMut(&mut egui::Ui),
-) -> Option<Answer> {
-    use craft::ui::contract::{Bind, Props as _, ShowContainer as _};
-    if craft::ui::runtime::measure::active(ctx) {
-        return None;
-    }
-    let picked = std::cell::Cell::new(None);
-    let mut closed = false;
-    host_ui(ctx, egui::Id::unique(id).with("host"), |ui| {
-        let output = craft::ui::dialog::Dialog::new(title)
-            .id_salt(id)
-            .opened(Bind::given(true))
-            .footer(|ui, _| {
-                if let Some(at) = footer_buttons(ui, id, buttons) {
-                    picked.set(Some(at));
-                }
-            })
-            .show(ui, |ui, _| {
-                ui.set_width(width);
-                body(ui);
-            })
-            .output;
-        closed = output.closed.is_some();
-    });
-    picked.get().map(Answer::Button).or(closed.then_some(Answer::Closed))
 }
 
 /// Block the underlying panels from the first frame, before the dialog's modal layer is recorded. Close background

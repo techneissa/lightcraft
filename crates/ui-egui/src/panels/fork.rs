@@ -1,5 +1,7 @@
 //! The fork's modules of `panels` (`fork/merging.md`).
 
+use super::{TOAST_FADE_SECONDS, TOAST_REPAINT_MS};
+
 #[path = "activity_ring.rs"]
 pub mod activity_ring;
 #[path = "book.rs"]
@@ -69,3 +71,16 @@ pub mod split_divider;
 pub mod tool_strip_order;
 #[path = "topbar_items.rs"]
 pub mod topbar_items;
+
+/// How long to sleep after drawing a toast with `left` seconds to go: until its fade starts (the
+/// toast is still), then a frame every 30 ms while it fades.
+pub(super) fn toast_wake(left: f64) -> std::time::Duration {
+    if left > TOAST_FADE_SECONDS {
+        std::time::Duration::try_from_secs_f64(left - TOAST_FADE_SECONDS).unwrap_or_default()
+    } else {
+        std::time::Duration::from_millis(TOAST_REPAINT_MS)
+    }
+}
+
+#[cfg(test)]
+mod tests;

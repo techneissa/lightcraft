@@ -1,6 +1,6 @@
 //! Guard the production display surfaces without banning compatibility identifiers or notices.
 #[path = "fork/own_copies.rs"]
-mod own_copies;
+mod fork;
 
 use std::path::Path;
 
@@ -130,7 +130,7 @@ fn check_tree(path: &Path, failures: &mut Vec<String>) {
         }
     } else if path.extension().is_some_and(|ext| ext == "rs") {
         let name = path.file_name().expect("source filename").to_string_lossy();
-        if name == "tests.rs" || name.ends_with("_tests.rs") || own_copies::is_replaced(path) {
+        if name == "tests.rs" || name.ends_with("_tests.rs") || fork::is_replaced(path) {
             return;
         }
         let source = std::fs::read_to_string(path).expect("UTF-8 Rust source");

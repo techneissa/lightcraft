@@ -44,6 +44,7 @@ pub mod topbar;
 pub mod unnamed;
 
 mod fork;
+use fork::toast_wake;
 pub use fork::{
     activity_ring, book, camera_colour, clipping, command_palette, decontaminate, denoise_auto, depth_range, edit_all, edit_sections, mask_grading,
     mask_menus, mask_name, mask_parts, mask_presets, mask_recolor, mask_stop_ai, mask_tiles, match_look, person_parts_menu, photo_menu, portrait,
@@ -203,16 +204,6 @@ pub fn toast(app: &mut LightcraftApp, ctx: &egui::Context) {
     // (a line that ends before the others is taken off in time)
     let next = ends.into_iter().filter(|e| *e != 0).map(f64::from_bits).fold(until, f64::min) - now;
     ctx.request_repaint_after(toast_wake(until - now).min(std::time::Duration::try_from_secs_f64(next).unwrap_or_default()));
-}
-
-/// How long to sleep after drawing a toast with `left` seconds to go: until its fade starts (the
-/// toast is still), then a frame every 30 ms while it fades.
-fn toast_wake(left: f64) -> std::time::Duration {
-    if left > TOAST_FADE_SECONDS {
-        std::time::Duration::try_from_secs_f64(left - TOAST_FADE_SECONDS).unwrap_or_default()
-    } else {
-        std::time::Duration::from_millis(TOAST_REPAINT_MS)
-    }
 }
 
 fn toast_layer() -> egui::LayerId {
@@ -439,23 +430,6 @@ pub fn empty_state(ui: &mut egui::Ui, rect: Rect, title: &str, body: &str, actio
         p.galley(pos2(rect.center().x, buttons_top + buttons_h + 12.0), g, t.text_dim);
     }
     clicked
-}
-
-#[cfg(test)]
-mod toast_tests {
-    use super::*;
-    use std::time::Duration;
-
-    // A toast is drawn once and left alone until it starts to fade, then redrawn every 30 ms
-    // (it redrew every 30 ms for its whole 1.4 s)
-    #[test]
-    fn a_toast_sleeps_until_its_fade_starts() {
-        assert_eq!(toast_wake(1.4), Duration::from_secs_f64(1.4 - TOAST_FADE_SECONDS));
-        assert_eq!(toast_wake(0.25 + 0.5), Duration::from_secs_f64(0.5));
-        assert_eq!(toast_wake(0.2), Duration::from_millis(30), "fading");
-        assert_eq!(toast_wake(0.0), Duration::from_millis(30));
-        assert_eq!(toast_wake(f64::NAN), Duration::from_millis(30), "a clock that is not a number never panics");
-    }
 }
 
 #[cfg(test)]
