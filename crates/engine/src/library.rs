@@ -41,6 +41,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::{EngineError, Interaction, LibrarySource, Result, Selection, Session};
 
+mod fork;
+use fork::{PresetsRead, read_each, read_mask_presets, strings};
+
 /// Library directory name inside the user's Pictures folder.
 pub const DEFAULT_NAME: &str = "LightCraft Library";
 
@@ -230,19 +233,6 @@ pub struct Library {
     lock: Option<LibraryLock>,
 }
 
-impl Library {
-    /// A small file of the library's own beside `prefs.json`: `Ok(None)` if it is missing, an error if it cannot be read
-    /// or is larger than `max` bytes (never read whole).
-    pub(crate) fn read_file(&mut self, name: &str, max: usize) -> std::io::Result<Option<Vec<u8>>> {
-        self.files.read_capped(name, max)
-    }
-
-    /// Replace such a file (atomically).
-    pub(crate) fn write_file(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
-        self.files.write_atomic(name, data)
-    }
-}
-
 /// Where a library's files live (see [`Session::open_library_in`]).
 pub struct LibraryStores {
     /// Shown as the library's location (`library.info`).
@@ -284,70 +274,6 @@ struct PresetsFile {
 
     /// The user's mask presets (fork, issue #329).
     mask_presets: Vec<lightcraft_develop::mask_presets::MaskPreset>,
-}
-
-/// presets.json as it is read: every list holds its entries as they are written, and each is read alone, so one entry that
-/// isn't what it should be (a name that is `null`, a number among the favourites) costs that entry and not the file: the
-/// rest of the user's presets, favourites and profile lists are kept and nothing is set aside.
-#[derive(Default, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-struct PresetsRead {
-    #[serde(deserialize_with = "entries")]
-    user: Vec<serde_json::Value>,
-    #[serde(deserialize_with = "entries")]
-    favorites: Vec<serde_json::Value>,
-    #[serde(deserialize_with = "entries")]
-    groups: Vec<serde_json::Value>,
-    #[serde(deserialize_with = "entries")]
-    favorite_groups: Vec<serde_json::Value>,
-    #[serde(deserialize_with = "entries")]
-    profile_favorites: Vec<serde_json::Value>,
-    #[serde(deserialize_with = "entries")]
-    profile_recent: Vec<serde_json::Value>,
-    #[serde(deserialize_with = "entries")]
-    relight_presets: Vec<serde_json::Value>,
-
-    #[serde(deserialize_with = "entries")]
-    mask_presets: Vec<serde_json::Value>,
-}
-
-/// A list's entries; anything that isn't a list is an empty one.
-fn entries<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Vec<serde_json::Value>, D::Error> {
-    match serde_json::Value::deserialize(d)? {
-        serde_json::Value::Array(a) => Ok(a),
-        _ => Ok(Vec::new()),
-    }
-}
-
-/// Mask presets from `presets.json` (fork, issue #329): read entry by entry, the bad ones kept in a copy of the file.
-fn read_mask_presets(
-    list: Vec<serde_json::Value>,
-    settings: &mut SettingsLoad,
-    store: &mut dyn Store,
-) -> Vec<lightcraft_develop::mask_presets::MaskPreset> {
-    let (masks, bad_masks) = read_each::<lightcraft_develop::mask_presets::MaskPreset>(list);
-    let (masks, bad_mask_names) = crate::mask_presets::read_user(masks);
-    if bad_masks + bad_mask_names > 0 {
-        settings.set_aside(
-            store,
-            "presets.json",
-            &format!("{} mask preset(s) in it aren't valid or were left out or cut", bad_masks + bad_mask_names),
-        );
-    }
-    masks
-}
-
-/// The entries of `list` that read as `T`, and how many didn't.
-fn read_each<T: serde::de::DeserializeOwned>(list: Vec<serde_json::Value>) -> (Vec<T>, usize) {
-    let total = list.len();
-    let ok: Vec<T> = list.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect();
-    let skipped = total - ok.len();
-    (ok, skipped)
-}
-
-/// The strings among `list`.
-fn strings(list: Vec<serde_json::Value>) -> Vec<String> {
-    list.into_iter().filter_map(|v| v.as_str().map(str::to_string)).collect()
 }
 
 /// The state presets.json was last written (or read) from. Saving checks the preset list's
@@ -1083,36 +1009,6 @@ impl Session {
         }
     }
 
-    /// Presets that couldn't be written are this library's only copy of them (opening another clears the lists): try once
-    /// more, and stay on this library when they still can't be written, so they are never lost silently.
-    fn presets_before_switch(&mut self) -> Result<()> {
-        if self.library.as_ref().is_some_and(|l| l.presets_error.is_some()) {
-            let _ = self.persist();
-            if let Some(why) = self.library.as_ref().and_then(|l| l.presets_error.clone()) {
-                return Err(EngineError::NotSaved(format!("the open library's presets aren't saved yet, so it stays open: {why}")));
-            }
-        }
-        Ok(())
-    }
-
-    /// Let the open library's background snapshot land, and what its log's thread was handed reach the file
-    /// ([`Self::open_stores`]). Fails, leaving it open, when its changes can't be written.
-    fn land_open_library(&mut self) -> Result<()> {
-        let Some(old) = self.library.as_mut() else { return Ok(()) };
-        if let Err(e) = old.journal.wait() {
-            log::error!("library: {e}");
-        }
-        if let Err(e) = old.journal.flush() {
-            old.log_held = old.journal.unwritten();
-            // a snapshot that holds every op leaves nothing for the files to miss
-            if old.journal.snapshot_seq() < old.journal.seq() {
-                return Err(EngineError::NotSaved(format!("the open library's changes aren't on disk yet, so it stays open: {e}")));
-            }
-            log::error!("library: {e} (every change is in its snapshot)");
-        }
-        Ok(())
-    }
-
     fn save_before_switch(&mut self) -> Result<()> {
         self.finish_preview_budget();
         let _ = self.record_prep_cancellation();
@@ -1563,25 +1459,8 @@ impl Session {
     }
 
     fn persist_changes(&mut self) -> Result<()> {
+        self.rewrite_older_snapshot();
         let Some(lib) = self.library.as_mut() else { return Ok(()) };
-        // (a snapshot of an older format that couldn't be rewritten when the library opened: the log takes nothing
-        // under it, so try again now. The snapshot is of what is in memory, which includes the queued ops: they are
-        // saved by it, as in `close_library`. Not mid-interaction: the catalog then holds a preview value.)
-        if lib.journal.upgrade_pending() && self.interaction.is_none() && lib.retry_at.is_none_or(|t| web_time::Instant::now() >= t) {
-            let unlogged = self.pending_log.len() as u64;
-            match lib.journal.snapshot_with_unlogged(&self.catalog, unlogged) {
-                Ok(()) => {
-                    self.pending_log.clear();
-                    lib.unsaved_error = None;
-                    lib.retry_at = None;
-                    lib.last_error = None;
-                }
-                Err(e) => {
-                    log::warn!("library: can't rewrite the older snapshot yet: {e}");
-                    lib.retry_at = Some(web_time::Instant::now() + RETRY_BACKOFF);
-                }
-            }
-        }
         if !self.pending_log.is_empty() {
             let upgrade = lib.journal.needs_snapshot_for(&self.pending_log);
             if upgrade && lib.snapshot_retry_at.is_some_and(|t| web_time::Instant::now() < t) {
@@ -2094,38 +1973,6 @@ impl Session {
         written.map_err(EngineError::Other)
     }
 
-    /// Turn Auto Sync on or off as the user's choice: it is kept in the library's preferences, so it
-    /// survives a restart. A preferences file that can't be written is logged; the choice still
-    /// holds for this session.
-    pub fn set_auto_sync(&mut self, on: bool) {
-        self.auto_sync = on;
-        self.auto_sync_chosen = Some(on);
-        if let Err(e) = self.save_prefs() {
-            log::error!("library: auto sync: {e}");
-        }
-    }
-
-    /// What Auto Sync is where the user has not chosen yet (the desktop app starts it on, so editing
-    /// a selection edits every selected photo). A choice already saved for the open library stays.
-    pub fn set_auto_sync_default(&mut self, on: bool) {
-        self.auto_sync_default = on;
-        if self.auto_sync_chosen.is_none() {
-            self.auto_sync = on;
-        }
-    }
-
-    /// Writes a settings file of the open library (a no-op for an in-memory session); a file that
-    /// couldn't be read when the library opened is not overwritten (the Book module's books.json).
-    pub(crate) fn write_library_file(&mut self, name: &'static str, bytes: &[u8]) -> Result<()> {
-        let Some(lib) = self.library.as_mut() else { return Ok(()) };
-        if lib.blocked.contains(&name) {
-            return Err(EngineError::Other(format!(
-                "{name} was left untouched when the library opened (see the warning shown then), so nothing is saved to it; move the file away and reopen the library to start again"
-            )));
-        }
-        lib.files.write_atomic(name, bytes).map_err(|e| EngineError::Other(format!("{name}: {e}")))
-    }
-
     /// Warnings about the open library not handed out yet: its settings files, an upgrade that
     /// kept the files it was, a lock that couldn't be taken, a saved map source that can't be
     /// used, or a stop that could not be saved (the UI shows each once; the CLI and MCP print them on stderr).
@@ -2240,14 +2087,6 @@ impl Session {
             self.media.set_disk_cache_bytes(&dir, self.cache_bytes(), gate);
         }
         self.save_prefs()
-    }
-
-    /// A compaction asked for is a snapshot asked for now: an older snapshot that couldn't be rewritten yet (fork,
-    /// `Journal::upgrade_pending`) is tried again at once, not after the back-off of a failed try.
-    fn retry_upgrade_now(&mut self) {
-        if let Some(lib) = self.library.as_mut().filter(|l| l.journal.upgrade_pending()) {
-            lib.retry_at = None;
-        }
     }
 
     /// Save, then start compacting in the background (natively; synchronously elsewhere): after
