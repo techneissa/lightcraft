@@ -80,8 +80,11 @@ pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSo
         let mut done = running.done.lock().unwrap_or_else(PoisonError::into_inner);
         running.waiting.fetch_add(1, Ordering::SeqCst);
         while done.is_none() {
+            if crate::memory::is_stopped() {
+                return Err(super::render::STOPPED.to_string());
+            }
             let _wait = (!running.decoding.load(Ordering::Acquire)).then(crate::memory::note_waiting);
-            done = running.finished.wait(done).unwrap_or_else(PoisonError::into_inner);
+            done = running.finished.wait_timeout(done, std::time::Duration::from_millis(50)).unwrap_or_else(PoisonError::into_inner).0;
         }
         if let Some(Some(source)) = done.as_ref() {
             return Ok(source.clone());

@@ -99,6 +99,9 @@ pub struct HeadlessView {
     /// The last frame's AccessKit tree, once a test has turned AccessKit on (`ctx.enable_accesskit()`).
     #[cfg(test)]
     pub(crate) accesskit: Option<egui::accesskit::TreeUpdate>,
+    /// The root viewport's repaint delay from the last frame (`Duration::MAX` when none was requested).
+    #[cfg(test)]
+    pub(crate) repaint_delay: Duration,
 }
 
 /// One accessibility node of a frame, as the hover-help test reads it (fork/hover-help.md).
@@ -141,6 +144,8 @@ impl HeadlessView {
             a11y: vec![],
             #[cfg(test)]
             accesskit: None,
+            #[cfg(test)]
+            repaint_delay: Duration::MAX,
         }
     }
 
@@ -210,7 +215,12 @@ impl HeadlessView {
                 self.clipboard.clone_from(text);
             }
         }
-        let mut commands = out.viewport_output.remove(&ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+        let root = out.viewport_output.remove(&ViewportId::ROOT);
+        #[cfg(test)]
+        {
+            self.repaint_delay = root.as_ref().map_or(Duration::MAX, |v| v.repaint_delay);
+        }
+        let mut commands = root.map(|v| v.commands).unwrap_or_default();
         // 0.37: `ViewportCommand::Screenshot` carries a one-shot callback. A headless host answers
         // it here, after the pass it was issued in, exactly once.
         let mut shots = Vec::new();

@@ -115,9 +115,9 @@ impl LookAhead {
         self.dir < 0
     }
 
-    /// Whether the user is in a run of arrow-key steps right now.
-    pub(crate) fn stepping(&self, now: f64) -> bool {
-        self.pace.step_secs(now).is_some()
+    /// Seconds left before the current stepping run counts as paused (`None` when not stepping).
+    pub(crate) fn stepping_remaining(&self, now: f64) -> Option<f64> {
+        self.pace.stepping_remaining(now)
     }
 }
 

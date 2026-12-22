@@ -164,24 +164,40 @@ impl WorkGate {
 
     /// Hold `bytes` for the current thread: interactive threads (or background jobs promoted to
     /// interactive via [`promote_background`]) proceed without waiting; background threads wait
-    /// until `bytes` fit and no interactive caller is queued ahead of them.
-    pub fn acquire_for_current(&self, bytes: usize) -> Permit<'_> {
+    /// until `bytes` fit and no interactive caller is queued ahead of them, giving up (`None`)
+    /// once `stop` says so.
+    pub fn acquire_for_current(&self, bytes: usize, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
         let mut g = self.lock();
         while is_background() && ((g.held > 0 && g.held.saturating_add(bytes as u128) > g.limit as u128) || g.urgent_waiters > 0) {
+            if stop() {
+                return None;
+            }
             let _wait = note_waiting();
-            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            g = self.cv.wait_timeout(g, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        if is_background() && stop() {
+            return None;
         }
         g.held = g.held.saturating_add(bytes as u128);
-        Permit { gate: self, bytes }
+        Some(Permit { gate: self, bytes })
     }
 
     /// Hold `bytes` respecting the gate's memory limit even for interactive callers (e.g. Core
     /// Image macOS raw decodes), while letting interactive or promoted callers jump ahead of
-    /// queued background work.
-    pub fn acquire_priority(&self, bytes: usize) -> Permit<'_> {
+    /// queued background work. Gives up (`None`) once `stop` says so.
+    pub fn acquire_priority(&self, bytes: usize, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
         let mut g = self.lock();
         let mut counted_urgent = false;
         loop {
+            if stop() {
+                if counted_urgent {
+                    g.urgent_waiters -= 1;
+                    if g.urgent_waiters == 0 {
+                        self.cv.notify_all();
+                    }
+                }
+                return None;
+            }
             let urgent = !is_background();
             if urgent && !counted_urgent {
                 g.urgent_waiters += 1;
@@ -196,17 +212,17 @@ impl WorkGate {
                     }
                 }
                 g.held = g.held.saturating_add(bytes as u128);
-                return Permit { gate: self, bytes };
+                return Some(Permit { gate: self, bytes });
             }
             let _wait = note_waiting();
-            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+            g = self.cv.wait_timeout(g, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
     /// [`Self::acquire`] that gives up (`None`) once `stop` says so: a wait that may outlast the work's point.
     pub fn acquire_unless(&self, bytes: usize, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
         let mut g = self.lock();
-        while (g.held > 0 && g.held.saturating_add(bytes as u128) > g.limit as u128) || (is_background() && g.urgent_waiters > 0) {
+        while g.held > 0 && g.held.saturating_add(bytes as u128) > g.limit as u128 {
             if stop() {
                 return None;
             }
@@ -239,6 +255,7 @@ thread_local! {
     static BACKGROUND: Cell<bool> = const { Cell::new(false) };
     static URGENT_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
     static WAITING_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static STOP_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
 }
 
 /// Marks the current background job as parked on a gate/wait condition until dropped.
@@ -277,29 +294,44 @@ pub fn in_background<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-/// Like [`in_background`], tracking whether the job is currently parked at a gate (`waiting`) and
-/// allowing [`promote_background`] on `urgent` to turn the running job interactive.
-pub fn in_background_tracked<R>(urgent: Arc<AtomicBool>, waiting: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
-    struct Restore(bool, Option<Arc<AtomicBool>>, Option<Arc<AtomicBool>>);
+/// Like [`in_background`], tracking whether the job is currently parked at a gate (`waiting`),
+/// allowing [`promote_background`] on `urgent` to turn the running job interactive, and
+/// [`stop_background`] on `stop` to cancel a wait at the gate.
+pub fn in_background_tracked<R>(urgent: Arc<AtomicBool>, waiting: Arc<AtomicBool>, stop: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool, Option<Arc<AtomicBool>>, Option<Arc<AtomicBool>>, Option<Arc<AtomicBool>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             BACKGROUND.with(|b| b.set(self.0));
             URGENT_FLAG.with(|u| *u.borrow_mut() = self.1.take());
             WAITING_FLAG.with(|w| *w.borrow_mut() = self.2.take());
+            STOP_FLAG.with(|s| *s.borrow_mut() = self.3.take());
         }
     }
     let prev_bg = BACKGROUND.with(|b| b.replace(true));
     let prev_flag = URGENT_FLAG.with(|u| u.replace(Some(urgent)));
     let prev_wait = WAITING_FLAG.with(|w| w.replace(Some(waiting)));
-    let _restore = Restore(prev_bg, prev_flag, prev_wait);
+    let prev_stop = STOP_FLAG.with(|s| s.replace(Some(stop)));
+    let _restore = Restore(prev_bg, prev_flag, prev_wait, prev_stop);
     f()
 }
 
-/// Promote a background job running under [`in_background_until`] to interactive and wake
+/// Promote a background job running under [`in_background_tracked`] to interactive and wake
 /// [`work_gate`] so it proceeds ahead of queued background work.
 pub fn promote_background(urgent: &AtomicBool) {
     urgent.store(true, Ordering::Release);
     work_gate().wake_all();
+}
+
+/// Tell a background job running under [`in_background_tracked`] to stop and wake [`work_gate`]
+/// so a job parked at the memory gate exits its wait immediately.
+pub fn stop_background(stop: &AtomicBool) {
+    stop.store(true, Ordering::Release);
+    work_gate().wake_all();
+}
+
+/// Whether the current background job has been told to stop.
+pub fn is_stopped() -> bool {
+    STOP_FLAG.with(|s| s.borrow().as_ref().is_some_and(|f| f.load(Ordering::Acquire)))
 }
 
 /// Is this thread running background work ([`in_background`])?
@@ -472,15 +504,17 @@ mod background_flag_tests {
         let held = gate.acquire(100);
         let urgent = Arc::new(AtomicBool::new(false));
         let waiting = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
         let (entered_tx, entered_rx) = std::sync::mpsc::channel();
         let (got_tx, got_rx) = std::sync::mpsc::channel();
         let g = gate.clone();
         let u = urgent.clone();
         let w = waiting.clone();
+        let s = stop.clone();
         let t = std::thread::spawn(move || {
-            in_background_tracked(u, w, || {
+            in_background_tracked(u, w, s, || {
                 let _ = entered_tx.send(());
-                let _p = g.acquire_for_current(100);
+                let _p = g.acquire_for_current(100, is_stopped).expect("not stopped");
                 let _ = got_tx.send(!is_background());
             });
         });
@@ -499,6 +533,39 @@ mod background_flag_tests {
     }
 
     #[test]
+    fn stopping_a_waiting_background_job_exits_the_gate() {
+        for use_priority in [false, true] {
+            let gate = Arc::new(WorkGate::new(100));
+            let held = gate.acquire(100);
+            let urgent = Arc::new(AtomicBool::new(false));
+            let waiting = Arc::new(AtomicBool::new(false));
+            let stop = Arc::new(AtomicBool::new(false));
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let g = gate.clone();
+            let u = urgent.clone();
+            let w = waiting.clone();
+            let s = stop.clone();
+            let t = std::thread::spawn(move || {
+                in_background_tracked(u, w, s, || {
+                    let permit = if use_priority { g.acquire_priority(100, is_stopped) } else { g.acquire_for_current(100, is_stopped) };
+                    let _ = done_tx.send(permit.is_none());
+                });
+            });
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !waiting.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            assert!(waiting.load(Ordering::Acquire), "parked at gate (priority={use_priority})");
+            stop.store(true, Ordering::Release);
+            gate.wake_all();
+            assert!(done_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "exited gate without permit (priority={use_priority})");
+            drop(held);
+            t.join().unwrap();
+            assert!(!waiting.load(Ordering::Acquire), "waiting flag cleared");
+        }
+    }
+
+    #[test]
     fn acquire_priority_lets_interactive_waiter_go_before_background_waiter() {
         let gate = Arc::new(WorkGate::new(100));
         let held = gate.acquire(100);
@@ -512,7 +579,7 @@ mod background_flag_tests {
         let bg = std::thread::spawn(move || {
             in_background(|| {
                 let _ = bg_started_tx.send(());
-                let _p = g1.acquire_priority(100);
+                let _p = g1.acquire_priority(100, || false).expect("not stopped");
                 o1.lock().unwrap().push("bg");
             });
         });
@@ -522,7 +589,7 @@ mod background_flag_tests {
         let o2 = order.clone();
         let fg = std::thread::spawn(move || {
             let _ = fg_started_tx.send(());
-            let _p = g2.acquire_priority(100);
+            let _p = g2.acquire_priority(100, || false).expect("not stopped");
             o2.lock().unwrap().push("fg");
             let _ = fg_done_tx.send(());
         });

@@ -96,6 +96,14 @@ impl Pace {
         self.step.filter(|_| now - since <= PAUSE_SECS)
     }
 
+    /// Seconds left before the current stepping run counts as paused (`None` when not stepping).
+    pub fn stepping_remaining(&self, now: f64) -> Option<f64> {
+        let (_, _, since) = self.at?;
+        self.step?;
+        let elapsed = now - since;
+        (elapsed <= PAUSE_SECS).then(|| (PAUSE_SECS - elapsed).max(0.0))
+    }
+
     /// Whether the last step went back.
     pub fn backward(&self) -> bool {
         self.backward

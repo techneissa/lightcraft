@@ -103,7 +103,7 @@ impl Renderer {
         self.note_request(slot, job.key, priority, "prefetch requested", || render_subject(slot, job.photo, Some(&job.origin)));
         self.pending.insert(slot, (job.key, priority));
         job.request_id = lightcraft_preview::next_tick();
-        let job = job.with_stop(stop);
+        let job = job.with_stop(stop.clone());
         self.requests.insert(
             slot,
             Requested { look: Some((geometry_look(&job.settings), job.request.apply_crop)), id: job.request_id, source: Some(job.origin.clone()) },
@@ -121,7 +121,7 @@ impl Renderer {
             priority,
             Box::new(move || Finished {
                 look: None,
-                result: lightcraft_engine::memory::in_background_tracked(urgent, waiting, || job.run()),
+                result: lightcraft_engine::memory::in_background_tracked(urgent, waiting, stop, || job.run()),
                 color: None,
                 full: None,
                 then: None,
@@ -185,7 +185,7 @@ impl Renderer {
             return false;
         }
         if asked.waiting.load(Ordering::Acquire) {
-            asked.stop.store(true, Ordering::Relaxed);
+            lightcraft_engine::memory::stop_background(&asked.stop);
             return false;
         }
         let fresh = asked.at.is_some_and(|at| at.elapsed().as_secs_f64() < ADOPT_LIMIT_SECS);
