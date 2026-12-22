@@ -1026,8 +1026,6 @@ pub(super) fn crop(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     overlay_block(app, ui, id);
     ui.add_space(craft::theme::Space::S16.px());
     divider(ui);
-    padded(ui, |ui| crate::crop_suggestions::show(app, ui, id));
-    divider(ui);
     geometry_block(app, ui, &d);
     manual_block(app, ui, &d);
 }
