@@ -587,7 +587,7 @@ impl StageCache {
                 add(Arc::as_ptr(edge) as usize, edge.bytes());
             }
         }
-        masks_bytes += self.spots.bytes();
+        masks_bytes += self.spots.bytes() + self.noise.bytes();
         total + masks_bytes
     }
 
@@ -957,8 +957,9 @@ pub fn plan_kept<'a>(
     let d = &s.detail;
     let learned = s.spots.iter().any(spots_learned::is_learned);
     // the keys of the linear stage for the image `place` names (the frame and size, or for `shape` the frame alone),
-    // with red eye as `eyes` gives it, noise reduction at `nr_scale` and, for `draft_lama`, a draft's LaMa spots
-    let keys = |place: u64, eyes: String, nr_scale: u32, draft_lama: bool| {
+    // with red eye as `eyes` gives it, noise reduction at `nr_scale`, a draft's LaMa spots (`draft_lama`),
+    // and a draft's fast chroma-Gaussian colour NR approximation (`draft_nr`).
+    let keys = |place: u64, eyes: String, nr_scale: u32, draft_lama: bool, draft_nr: bool| {
         let pre_retouch_key = hash_of((
             place,
             [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
@@ -985,6 +986,8 @@ pub fn plan_kept<'a>(
             nr_scale,
             // the process picks the colour filter (Update to Current Process, undo)
             local::joint_colour_nr(s),
+            // a draft render approximates joint colour NR with the faster chroma blur; the full render must not reuse it
+            draft_nr,
             // and the lens blur, which runs right after noise reduction (in the image both `lin_key` and `edge_lin_key`
             // name; left out of `pre_retouch_key`, so a Lens Blur slider keeps the image before the retouching)
             lens_blur::key(s, masks::max_masks(&frame, w, h)),
@@ -992,11 +995,12 @@ pub fn plan_kept<'a>(
         LinKeys { lin: hash_of((pre_nr_key, nr_key)), edge_lin: hash_of((pre_retouch_key, nr_key)), pre_nr: pre_nr_key, pre_retouch: pre_retouch_key }
     };
     let draft = req.quality == Quality::Draft;
+    let draft_nr = draft && local::joint_colour_nr(s) && local::nr_params(s, detail_scale).1.is_some();
     let LinKeys { lin: lin_key, edge_lin: edge_lin_key, pre_nr: pre_nr_key, pre_retouch: pre_retouch_key } =
-        keys(geo, format!("{eyes:?}"), detail_scale.to_bits(), draft && learned);
-    let full_keys = keys(geo, format!("{eyes:?}"), detail_scale.to_bits(), false);
+        keys(geo, format!("{eyes:?}"), detail_scale.to_bits(), draft && learned, draft_nr);
+    let full_keys = keys(geo, format!("{eyes:?}"), detail_scale.to_bits(), false, false);
     // (issue #372: the whole frame at any size, so a draft can tell the image a full render kept at another size)
-    let shape = (req.window.is_none()).then(|| keys(hash_of(("shape", format!("{:?}", full.0))), format!("{:?}", s.red_eye), 0, false).lin);
+    let shape = (req.window.is_none()).then(|| keys(hash_of(("shape", format!("{:?}", full.0))), format!("{:?}", s.red_eye), 0, false, false).lin);
     // (the noise model leaves the retouching out: a Portrait slider never measures it again; but whether a one-tile
     // frame is measured apart from the retouching, `colour_noise`, is part of it)
     // (issue #176: and it leaves the spots, red eye and the window out, as [`colour_noise`] does: it measures tiles of the
@@ -1112,6 +1116,21 @@ impl NoiseMemo {
         *self.model.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.tiles.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
+
+    /// Host bytes held by the cached pre-white-balance sampled tiles.
+    pub fn bytes(&self) -> usize {
+        self.tiles
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map_or(0, |(_, tiles)| tiles.iter().map(|t| t.data.len() * std::mem::size_of::<[f32; 3]>()).sum())
+    }
+}
+
+/// Whether `plan` approximates joint colour NR with the faster chroma-Gaussian blur during an
+/// interactive drag (`Quality::Draft`). Full renders always run the exact joint colour NR.
+pub fn draft_fast_colour_nr(plan: &Plan<'_>) -> bool {
+    plan.draft && local::joint_colour_nr(&plan.settings) && local::nr_params(&plan.settings, plan.detail_scale).1.is_some()
 }
 
 /// The joint colour NR's noise model of the whole frame, measured on fixed tiles of it
@@ -1482,13 +1501,14 @@ fn prepare_cpu(
     // (a Portrait slider's ⌥-drag map retouches the image before the step again, `retouch_effect`)
     let wants_pre = matches!(req.overlay, Overlay::RetouchEffect { .. });
     let mut overlay_pre: Option<Arc<Rgb32f>> = None;
-    let lin = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == lin_key) {
-        Some((_, img)) => {
+    let (lin, lin_key) = match cached.as_ref().and_then(|e| e.lin.clone()).filter(|(k, _)| *k == lin_key || (plan.draft && *k == plan.full_keys.lin))
+    {
+        Some((k, img)) => {
             if wants_pre {
                 overlay_pre = kept_pre_retouch.as_ref().map(|(_, _, img)| img.clone());
             }
             pre_retouch = kept_pre_retouch.map(|(k, kept, _)| (k, kept));
-            img
+            (img, k)
         }
         None => {
             let mut img = match (shared, &kept_pre_retouch) {
@@ -1520,15 +1540,20 @@ fn prepare_cpu(
                 overlay_pre = Some(Arc::new(img.clone()));
             }
             retouch_step::apply(&mut img, info, plan);
-            if colour_noise.is_none() {
-                colour_noise = self::colour_noise_memo(src_img, info, plan, cache.map(|c| &c.noise)).map(|n| (plan.noise_key, n));
-                if let (Some(c), Some(n)) = (cache, colour_noise) {
-                    c.noise.put(n);
+            if draft_fast_colour_nr(plan) {
+                let (lum, col) = local::nr_params(s, detail_scale);
+                local::apply_nr(&mut img, lum, col);
+            } else {
+                if colour_noise.is_none() {
+                    colour_noise = self::colour_noise_memo(src_img, info, plan, cache.map(|c| &c.noise)).map(|n| (plan.noise_key, n));
+                    if let (Some(c), Some(n)) = (cache, colour_noise) {
+                        c.noise.put(n);
+                    }
                 }
+                local::denoise(&mut img, s, detail_scale, colour_noise.as_ref().map(|c| &c.1));
             }
-            local::denoise(&mut img, s, detail_scale, colour_noise.as_ref().map(|c| &c.1));
             lens_blur::apply_with(&mut img, s, frame, px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
-            Arc::new(img)
+            (Arc::new(img), lin_key)
         }
     };
     lap("wb/spots/nr", t);

@@ -594,9 +594,16 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
         let zoom_out_anim = app.ui.zoom_anim && main_long > 0 && img_long > main_long as f32 * 1.05;
         let drag_stand_in = app.session.interaction.is_some() && app.renderer.is_pending(Slot::Region);
         if zoom_out_anim || drag_stand_in {
-            let require_key =
-                if zoom_out_anim && !drag_stand_in { crate::full_picture::picture_job(app, id, native, !crop_tool).map(|j| j.key) } else { None };
-            if let Some(level) = crate::full_picture::stand_in_level(app, id, img_rect, main_area.intersect(canvas), ppp, require_key) {
+            let ask = crate::full_picture::StandIn {
+                id,
+                native,
+                with_crop: !crop_tool,
+                img_rect,
+                visible: main_area.intersect(canvas),
+                ppp,
+                match_look: zoom_out_anim && !drag_stand_in,
+            };
+            if let Some(level) = crate::full_picture::stand_in_level(app, &ask) {
                 crate::full_picture::draw(app, &p, img_rect, level);
                 full_drawn = true;
             } else if zoom_out_anim {

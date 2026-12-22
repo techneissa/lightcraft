@@ -215,7 +215,8 @@ impl GpuStages {
         self.decontam.each(|b| add(&mut parts.other, b));
         // (each spot's patches are its own)
         parts.other += self.spots.bytes();
-        parts.host = self.host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |k| k.bytes) + self.alphas.host_bytes();
+        parts.host =
+            self.host.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |k| k.bytes) + self.alphas.host_bytes() + self.noise.bytes();
         parts
     }
 
@@ -1672,7 +1673,7 @@ fn linear_stage(cx: &mut Cx<'_>, at: &ViewAt<'_>, sampled: &Buf, info: &SourceIn
         return Linear { lin: b, tiles: same, post: old_post, colour_noise, pre_retouch, retouch_boxes: old_retouch };
     }
     draft_from::note_linear();
-    if colour_noise.is_none() {
+    if !lightcraft_pipeline::draft_fast_colour_nr(plan) && colour_noise.is_none() {
         let memo = at.stages.map(|g| &g.noise).or_else(|| at.read_stages.map(|g| &g.noise));
         colour_noise = gpu_colour_noise(cx, sampled, info, plan)
             .or_else(|| lightcraft_pipeline::colour_noise_memo(src, info, plan, memo))
@@ -2191,7 +2192,7 @@ pub(crate) fn denoise(cx: &mut Cx<'_>, img: Buf, plan: &Plan<'_>, colour_noise: 
         map(cx, "nr_lum", n, &[nr.k.to_bits(), nr.contrast.to_bits()], [Some(&img), Some(&l), Some(&f)], &out);
         img = out;
     }
-    if col.is_some() && local::joint_colour_nr(&plan.settings) {
+    if col.is_some() && local::joint_colour_nr(&plan.settings) && !lightcraft_pipeline::draft_fast_colour_nr(plan) {
         let Some(p) = local::nrc_params(&plan.settings, plan.detail_scale) else { return img };
         let s = &plan.settings.detail;
         let (detail, amount) = ((s.nr_color_detail / 100.0) as f32, (s.nr_color / 100.0) as f32);
@@ -2432,7 +2433,7 @@ fn color_nr_joint(
     while y0 < h {
         let y1 = (y0 + core).min(h);
         let (b0, b1) = if core >= h { (0, h) } else { (y0.saturating_sub(halo), (y1 + halo).min(h)) };
-        let filtered = joint_band_inner(cx, img, w, b0, b1 - b0, &noise, brake, &plan, multi_band);
+        let filtered = joint_band_inner(cx, &JointBand { img, w, b0, bh: b1 - b0, noise: &noise, brake, plan: &plan }, multi_band);
         let kept = (y1 - y0) * w;
         nrcj(cx, "nrcj_recon", kept, &[kept as u32, strength.to_bits(), (y0 * w) as u32, (b0 * w) as u32], img, Some(&filtered), &out);
         drop(filtered);
@@ -2457,33 +2458,24 @@ pub(crate) fn joint_halo(plan: &[(usize, f32)]) -> usize {
     plan.iter().map(|d| 2 * d.0).sum::<usize>() + plan.last().map_or(0, |d| d.0) + 10
 }
 
-/// The filtered chroma pairs of rows `b0 .. b0 + bh` of the image, treated as an image of their own.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn joint_band(
-    cx: &mut Cx<'_>,
-    img: &Buf,
-    w: usize,
-    b0: usize,
-    bh: usize,
-    noise: &lightcraft_pipeline::nrc_joint::JointNoise,
-    brake: lightcraft_pipeline::nrc_joint::SpeckBrake,
-    plan: &[(usize, f32)],
-) -> Buf {
-    joint_band_inner(cx, img, w, b0, bh, noise, brake, plan, true)
+/// Parameters for filtering one horizontal band of the joint colour NR ([`joint_band`]).
+pub(crate) struct JointBand<'a> {
+    pub(crate) img: &'a Buf,
+    pub(crate) w: usize,
+    pub(crate) b0: usize,
+    pub(crate) bh: usize,
+    pub(crate) noise: &'a lightcraft_pipeline::nrc_joint::JointNoise,
+    pub(crate) brake: lightcraft_pipeline::nrc_joint::SpeckBrake,
+    pub(crate) plan: &'a [(usize, f32)],
 }
 
-#[allow(clippy::too_many_arguments)]
-fn joint_band_inner(
-    cx: &mut Cx<'_>,
-    img: &Buf,
-    w: usize,
-    b0: usize,
-    bh: usize,
-    noise: &lightcraft_pipeline::nrc_joint::JointNoise,
-    brake: lightcraft_pipeline::nrc_joint::SpeckBrake,
-    plan: &[(usize, f32)],
-    sync_each: bool,
-) -> Buf {
+/// The filtered chroma pairs of rows `b.b0 .. b.b0 + b.bh` of `b.img`, treated as an image of their own.
+pub(crate) fn joint_band(cx: &mut Cx<'_>, b: &JointBand<'_>) -> Buf {
+    joint_band_inner(cx, b, true)
+}
+
+fn joint_band_inner(cx: &mut Cx<'_>, b: &JointBand<'_>, sync_each: bool) -> Buf {
+    let JointBand { img, w, b0, bh, noise, brake, plan } = *b;
     let n = w * bh;
     let mut np = vec![n as u32, w as u32, bh as u32];
     np.extend(noise.model.alpha.iter().chain(&noise.model.beta).chain(&noise.ymax).map(|v| v.to_bits()));
@@ -2940,6 +2932,68 @@ mod tests {
                     assert_eq!(r.get(x as usize, y as usize), img.get(sx as usize, sy as usize), "{o:?} at {x},{y}");
                 }
             }
+        }
+    }
+
+    /// `gpu_colour_noise` matches CPU `colour_noise_memo` (`noise_from_wb_tiles`) tightly on
+    /// multi-tile whole-frame renders (both 1:1 and downscaled Fit, neutral and shifted WB).
+    #[test]
+    fn gpu_colour_noise_matches_cpu_noise_from_wb_tiles() {
+        let _serial = crate::DEVICE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(gpu) = crate::device() else {
+            let why = crate::unavailable_reason().unwrap_or_default();
+            assert!(!why.contains("kernels failed to build"), "{why}");
+            lightcraft_testkit::skip!(Gpu, "no GPU adapter");
+            return;
+        };
+        let _scope = crate::ctx::RenderScope::new(gpu);
+        // Synthetic noisy multi-tile scene (> 12×12×128×128 = 2.36 MP so `nrc_joint::tiles` uses 144 tiles).
+        let make_scene = |w: usize, h: usize| -> Arc<Rgb32f> {
+            Arc::new(Rgb32f::from_fn(w, h, |x, y| {
+                let u = x as f32 / w as f32;
+                let v = y as f32 / h as f32;
+                let base = 0.04 + 0.45 * u * (1.0 - 0.3 * v);
+                let mut h1 = (x as u32).wrapping_mul(374_761_393).wrapping_add((y as u32).wrapping_mul(668_265_263));
+                h1 = (h1 ^ (h1 >> 13)).wrapping_mul(1_274_126_177);
+                let n1 = ((h1 ^ (h1 >> 16)) as f32 / u32::MAX as f32) - 0.5;
+                let h2 = h1.wrapping_mul(2_246_822_519).wrapping_add(326_648_991);
+                let n2 = ((h2 ^ (h2 >> 16)) as f32 / u32::MAX as f32) - 0.5;
+                let h3 = h2.wrapping_mul(668_265_263).wrapping_add(1_274_126_177);
+                let n3 = ((h3 ^ (h3 >> 16)) as f32 / u32::MAX as f32) - 0.5;
+                let sigma = 0.02 + 0.06 * base.sqrt();
+                [(base * 1.05 + sigma * n1).max(0.0), (base * 0.98 + sigma * 0.5 * n2).max(0.0), (base * 0.92 + sigma * n3).max(0.0)]
+            }))
+        };
+        let info = SourceInfo { raw: true, as_shot_temp: 5500.0, as_shot_tint: 0.0, ..Default::default() };
+        let cases = [("1:1 2400x1600", make_scene(2400, 1600), 2400, 1600), ("fit 3600x2400->2400x1600", make_scene(3600, 2400), 2400, 1600)];
+        for (label, src, fw, fh) in cases {
+            let mut max_rel_alpha = 0.0f32;
+            let mut max_rel_beta = 0.0f32;
+            let mut max_rel_ymax = 0.0f32;
+            for (temp, tint) in [(5500.0, 0.0), (6800.0, 15.0), (4200.0, -20.0)] {
+                let mut s = DevelopSettings::default();
+                s.detail.nr_color = 25.0;
+                s.wb.mode = lightcraft_develop::WbMode::Custom;
+                s.wb.temp = temp;
+                s.wb.tint = tint;
+                let req = RenderRequest::fit(fw, fh);
+                let plan = lightcraft_pipeline::plan(&src, &info, &s, &req);
+                let cpu = lightcraft_pipeline::colour_noise_memo(&src, &info, &plan, None).expect("cpu noise");
+                let mut cx = Cx::new(gpu);
+                let mut host = Host::default();
+                let sampled = sample_stage(&mut cx, &src, &plan, None, false, &mut host);
+                let got = gpu_colour_noise(&mut cx, &sampled, &info, &plan).expect("gpu noise");
+                let rel = |a: f32, b: f32| (a - b).abs() / a.abs().max(b.abs()).max(1e-12);
+                for i in 0..3 {
+                    max_rel_alpha = max_rel_alpha.max(rel(got.model.alpha[i], cpu.model.alpha[i]));
+                    max_rel_beta = max_rel_beta.max(rel(got.model.beta[i], cpu.model.beta[i]));
+                    max_rel_ymax = max_rel_ymax.max(rel(got.ymax[i], cpu.ymax[i]));
+                }
+            }
+            eprintln!("gpu_colour_noise vs cpu ({label}): max rel diff alpha={max_rel_alpha:.2e}, beta={max_rel_beta:.2e}, ymax={max_rel_ymax:.2e}");
+            assert!(max_rel_alpha < 1e-4, "{label}: alpha rel diff {max_rel_alpha}");
+            assert!(max_rel_beta < 1e-4, "{label}: beta rel diff {max_rel_beta}");
+            assert!(max_rel_ymax < 1e-4, "{label}: ymax rel diff {max_rel_ymax}");
         }
     }
 }

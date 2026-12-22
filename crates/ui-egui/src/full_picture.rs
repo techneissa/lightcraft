@@ -438,7 +438,10 @@ pub fn update(app: &mut LightcraftApp, ctx: &egui::Context, a: &Ask) -> Option<u
         app.renderer.full.rest = None;
         return None;
     }
-    let job = picture_job(app, a.id, a.native, a.with_crop)?;
+    let Some(job) = picture_job(app, a.id, a.native, a.with_crop) else {
+        app.renderer.cancel_full();
+        return None;
+    };
     let key = job.key;
     let store = &app.renderer.full;
     // another look: stop any build for the old look; drop the old picture at once except during a
@@ -466,16 +469,36 @@ pub fn update(app: &mut LightcraftApp, ctx: &egui::Context, a: &Ask) -> Option<u
     level
 }
 
-/// Level of a held full-size picture of `id` that can stand in during a click-zoom-out animation
-/// (matching look) or the opening frames of a 100 % slider drag until `Slot::Region` renders.
-pub fn stand_in_level(app: &mut LightcraftApp, id: PhotoId, img_rect: Rect, visible: Rect, ppp: f32, require_key: Option<u64>) -> Option<u8> {
+/// What the loupe passes to [`stand_in_level`] when asking if a held full-size picture may stand
+/// in during a click-zoom-out animation or the opening frames of a 100 % slider drag.
+pub struct StandIn {
+    pub id: PhotoId,
+    pub native: [usize; 2],
+    pub with_crop: bool,
+    pub img_rect: Rect,
+    pub visible: Rect,
+    pub ppp: f32,
+    /// When `true` (zoom-out animation), the held picture's key must match the current look.
+    /// When `false` (100 % drag stand-in), any held picture of the same SDR photo may stand in
+    /// until `Slot::Region` arrives.
+    pub match_look: bool,
+}
+
+/// Level of a held full-size picture of `s.id` that can stand in during a click-zoom-out animation
+/// or the opening frames of a 100 % slider drag until `Slot::Region` renders. Returns `None` (and
+/// drops any held picture) when `s.id` has no full-picture job (e.g. an HDR edit).
+pub fn stand_in_level(app: &mut LightcraftApp, s: &StandIn) -> Option<u8> {
+    let Some(job) = picture_job(app, s.id, s.native, s.with_crop) else {
+        app.renderer.cancel_full();
+        return None;
+    };
     let (photo, held_key) = app.renderer.full.held()?;
-    if photo != id || require_key.is_some_and(|k| k != held_key) {
+    if photo != s.id || (s.match_look && held_key != job.key) {
         return None;
     }
-    let drawn_long = img_rect.width().max(img_rect.height()) * ppp;
-    let view = fractions(img_rect, visible);
-    app.renderer.full.ready_for(id, held_key, drawn_long, view)
+    let drawn_long = s.img_rect.width().max(s.img_rect.height()) * s.ppp;
+    let view = fractions(s.img_rect, s.visible);
+    app.renderer.full.ready_for(s.id, held_key, drawn_long, view)
 }
 
 /// Drop a held full-size picture whose look is no longer `id`'s current look (called once

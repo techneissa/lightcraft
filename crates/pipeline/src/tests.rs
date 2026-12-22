@@ -1251,4 +1251,36 @@ fn colour_noise_memo_matches_direct_tiles() {
         assert_eq!(got.model.beta, want.model.beta, "temp={temp} tint={tint}");
         assert_eq!(got.ymax, want.ymax, "temp={temp} tint={tint}");
     }
+    let cache = crate::StageCache::default();
+    assert_eq!(cache.bytes(), 0);
+    let mut s = DevelopSettings::default();
+    s.detail.nr_color = 25.0;
+    let req = RenderRequest { window: Some(crate::PixelWindow { x: 100, y: 80, w: 200, h: 160 }), ..RenderRequest::fit(600, 400) };
+    let p = crate::plan(&src, &info, &s, &req);
+    assert!(crate::colour_noise_memo(&src, &info, &p, Some(&cache.noise)).is_some());
+    let tile_bytes = cache.noise.bytes();
+    assert!(tile_bytes > 0, "pre-WB noise tiles cached");
+    assert_eq!(cache.bytes(), tile_bytes, "StageCache::bytes counts pre-WB noise tiles");
+    cache.clear();
+    assert_eq!(cache.bytes(), 0);
+}
+
+/// A draft render with approximate colour NR must not pollute a subsequent full-quality render:
+/// the final render after a Temperature drag matches a fresh full render byte-for-byte.
+#[test]
+fn draft_colour_nr_does_not_pollute_full_render() {
+    let src = std::sync::Arc::new(colour_noise_scene(240, 160, 60));
+    let info = SourceInfo { raw: true, as_shot_temp: 5500.0, as_shot_tint: 0.0, ..Default::default() };
+    let cache = crate::StageCache::default();
+    let mut s = DevelopSettings::default();
+    s.detail.nr_color = 25.0;
+    s.wb.mode = lightcraft_develop::WbMode::Custom;
+    s.wb.temp = 6800.0;
+    s.wb.tint = 10.0;
+    let full_req = RenderRequest::fit(240, 160);
+    let draft_req = RenderRequest { quality: crate::Quality::Draft, ..full_req };
+    let _draft = crate::render_cached(&src, &info, &s, &draft_req, &cache);
+    let after_draft = crate::render_cached(&src, &info, &s, &full_req, &cache);
+    let fresh = render(&src, &info, &s, &full_req);
+    assert_eq!(after_draft.image, fresh.image, "full render after draft matches fresh full render");
 }
