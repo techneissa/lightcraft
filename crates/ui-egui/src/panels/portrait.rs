@@ -21,19 +21,32 @@ use crate::state::RightPanel;
 use crate::theme::Tokens;
 use crate::widgets::{divider, register};
 
+#[path = "portrait/background.rs"]
 mod background;
+#[path = "portrait/blemish.rs"]
 mod blemish;
+#[path = "portrait/eyes.rs"]
 mod eyes;
+#[path = "portrait/glare.rs"]
 mod glare;
+#[path = "portrait/hair.rs"]
 mod hair;
+#[path = "portrait/presets.rs"]
 mod presets;
+#[path = "portrait/reshape.rs"]
 mod reshape;
+#[path = "portrait/skin.rs"]
 mod skin;
+#[path = "portrait/skin_tone.rs"]
 mod skin_tone;
+#[path = "portrait/teeth_lips.rs"]
 mod teeth_lips;
+#[path = "portrait/wrinkles.rs"]
 mod wrinkles;
 
+#[path = "portrait/overlay.rs"]
 mod overlay;
+#[path = "portrait/refine.rs"]
 mod refine;
 #[cfg(test)]
 pub(crate) use overlay::FOLDED;
@@ -76,7 +89,7 @@ pub(crate) const SECTIONS: &[Section] = &[
 ];
 
 /// What a feature's section draws with.
-pub(super) struct Ctx<'a> {
+pub(in crate::panels) struct Ctx<'a> {
     pub app: &'a mut LightcraftApp,
     pub ui: &'a mut egui::Ui,
     pub d: &'a DevelopSettings,
@@ -173,7 +186,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId) {
     divider(ui);
     let keys = app.session.retouch_key_map(photo);
     // (one slider label column, Edit's: long labels shrink or wrap in it, so no section's sliders get shorter)
-    super::edit::fix_label_column(ui);
+    super::super::edit::fix_label_column(ui);
     let mut cx = Ctx { app, ui, d: &d, photo, face, input, keys };
     for s in SECTIONS {
         let id = format!("portrait.{}", s.key);

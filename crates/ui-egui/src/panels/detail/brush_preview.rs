@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 /// Changes the loupe's result key while the brush tool is open, so the render that follows keeps
 /// its pixels even when the tool was opened after the loupe was last rendered.
-pub(super) const BRUSH_KEY_SALT: u64 = 0x5bd1_e995_0b4a_c7d3;
+pub(in crate::panels::detail) const BRUSH_KEY_SALT: u64 = 0x5bd1_e995_0b4a_c7d3;
 
 /// Priority of the full-coverage render: below the loupe's own.
 const PRIORITY: u32 = 95;
@@ -40,7 +40,7 @@ fn key_hash(key: &MemoKey) -> u64 {
 
 /// What the loupe render being asked for is.
 #[derive(Clone, Copy)]
-pub(super) struct Ask {
+pub(in crate::panels::detail) struct Ask {
     pub id: PhotoId,
     /// The loupe's render size.
     pub size: [usize; 2],
@@ -54,7 +54,7 @@ pub(super) struct Ask {
 /// Keep the loupe's pixels while the brush tool is open and request the full-coverage render of
 /// the photo at the loupe's size. Nothing is requested during a slider drag, over a diagnostic
 /// overlay or a soft proof, or when painting would show no adjustment.
-pub(super) fn request(app: &mut LightcraftApp, ui: &egui::Ui, a: &Ask) {
+pub(in crate::panels::detail) fn request(app: &mut LightcraftApp, ui: &egui::Ui, a: &Ask) {
     let Ask { id, size: [rw, rh], with_crop, fit_px, interacting, plain } = *a;
     let open = app.ui.tool == "brush";
     app.renderer.keep_brush_pixels = open;
@@ -72,8 +72,8 @@ pub(super) fn request(app: &mut LightcraftApp, ui: &egui::Ui, a: &Ask) {
     }
     let Some(d) = app.session.develop_of(id) else { return stop(app) };
     // holding ⌥ (Alt) paints with the other mode; in a Subtract part a stroke goes the other way
-    let (part, turned) = super::super::mask_parts::painting_into(app, &d);
-    let erase = super::super::mask_parts::stroke_erase(app.ui.brush_erase != ui.input(|i| i.modifiers.alt), turned);
+    let (part, turned) = super::super::super::mask_parts::painting_into(app, &d);
+    let erase = super::super::super::mask_parts::stroke_erase(app.ui.brush_erase != ui.input(|i| i.modifiers.alt), turned);
     let fresh = lightcraft_engine::cmd::mask_effects::new_mask_adjust(&app.session, "brush");
     // (the same settings are made once, not on every frame: a copy of a mask with many strokes, and its hash, are slow)
     let key = MemoKey { id, settings: app.session.settings_hash(id).unwrap_or_default(), mask: app.session.active_mask, part, erase, fresh };

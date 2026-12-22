@@ -1,6 +1,6 @@
 //! A slider's columns come from its control, not its value: going from one digit to three, or adding a minus sign,
 //! never moves the track or the label.
-use super::{slider, take_registry};
+use super::super::{slider, take_registry};
 use crate::headless::HeadlessView;
 use egui::{Rect, vec2};
 use lightcraft_develop::controls;

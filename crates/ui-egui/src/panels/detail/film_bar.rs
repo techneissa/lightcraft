@@ -5,12 +5,12 @@ use egui::{Rect, pos2, vec2};
 /// Height of the badge bar on a strip of the usual height (points).
 const BAR_H: f32 = 15.0;
 /// Corner radius of the badge bar (points).
-pub(super) const BAR_ROUNDING: f32 = 3.0;
+pub(in crate::panels::detail) const BAR_ROUNDING: f32 = 3.0;
 /// Gap between the photo and the bar.
 const GAP: f32 = 2.0;
 
 /// Where a cell draws its photo and its badge bar.
-pub(super) struct CellLayout {
+pub(in crate::panels::detail) struct CellLayout {
     /// The photo, fitted and centred in the picture area above the bar.
     pub image: Rect,
     /// The badge bar: along the cell's bottom edge, inset from the cell's left and right edges by the picture
@@ -22,7 +22,7 @@ pub(super) struct CellLayout {
 /// badges on, the bar is the same rectangle in every cell and the photo is fitted into the space above it, so
 /// photos of different shapes show their bars at one height and the bar never covers a photo. `scale` is how much
 /// taller than usual the strip is: the bar grows with it.
-pub(super) fn layout(cell: Rect, area: Rect, tex: [usize; 2], badges: bool, scale: f32) -> CellLayout {
+pub(in crate::panels::detail) fn layout(cell: Rect, area: Rect, tex: [usize; 2], badges: bool, scale: f32) -> CellLayout {
     let bar =
         Rect::from_min_max(pos2(area.left().max(cell.left()), cell.bottom() - BAR_H * scale), pos2(area.right().min(cell.right()), cell.bottom()));
     let area = if badges { Rect::from_min_max(area.min, pos2(area.right(), area.bottom().min(bar.top() - GAP).max(area.top()))) } else { area };

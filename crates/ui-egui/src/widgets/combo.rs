@@ -144,7 +144,7 @@ fn popup_id(button_id: Id) -> Id {
 fn show<R>(ui: &mut Ui, button_id: Id, mut combo: ComboBox<'_>, open: impl FnOnce(Menu<'_>) -> Option<R>) -> InnerResponse<Option<R>> {
     // The framework's measuring run only takes the button's room: a disabled button of the same id there would lose the
     // keyboard focus of the real one.
-    if super::measuring(ui) {
+    if super::super::measuring(ui) {
         let width = combo.width.unwrap_or_else(|| ui.spacing().combo_width);
         let response = ui.allocate_response(vec2(width, ui.spacing().interact_size.y), Sense::hover());
         return InnerResponse { inner: None, response };

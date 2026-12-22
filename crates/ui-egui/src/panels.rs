@@ -2,25 +2,15 @@
 
 #[path = "fork/activity.rs"]
 pub mod activity;
-pub mod activity_ring;
 pub mod aidefringe;
-pub mod book;
 pub mod bottombar;
 pub mod bursts;
-pub mod camera_colour;
 pub mod chips;
-pub mod clipping;
-pub mod command_palette;
 pub mod compare;
 pub mod crop_overlay;
-pub mod decontaminate;
 pub mod denoise;
-pub mod denoise_auto;
-pub mod depth_range;
 pub mod detail;
 pub mod edit;
-pub mod edit_all;
-pub mod edit_sections;
 pub mod empty_library;
 pub mod filterbar;
 pub mod grid;
@@ -33,50 +23,33 @@ pub mod library_problem;
 pub mod locations;
 pub mod map;
 pub mod mask_effects;
-pub(crate) mod mask_favorites;
-pub(crate) mod mask_float;
-pub mod mask_grading;
-pub(crate) mod mask_list;
-pub mod mask_menus;
-pub mod mask_name;
-pub mod mask_parts;
-pub mod mask_presets;
-pub mod mask_recolor;
-pub mod mask_stop_ai;
-pub(crate) mod mask_thumbs;
-pub mod mask_tiles;
 #[path = "fork/masking.rs"]
 pub mod masking;
-pub mod match_look;
 pub mod negative;
 pub mod notices;
 pub mod people;
 pub mod person;
-pub mod person_parts_menu;
-pub mod photo_menu;
 pub mod pixel_values;
 pub mod presets;
-// fork: the Portrait tab (`fork/retouch-foundation.md`)
-pub mod portrait;
 pub mod profiles;
-pub mod quick_filters;
 pub mod right;
-pub mod rough_mask;
 pub mod scopes;
 pub(crate) mod scroll_focus;
 pub mod second;
-pub mod select_people;
-pub mod selection_model;
-pub mod selection_order;
 pub mod slideshow;
-pub mod split_divider;
 pub mod spot_outline;
 #[path = "fork/strip.rs"]
 pub mod strip;
-pub mod tool_strip_order;
 pub mod topbar;
-pub mod topbar_items;
 pub mod unnamed;
+
+mod fork;
+pub use fork::{
+    activity_ring, book, camera_colour, clipping, command_palette, decontaminate, denoise_auto, depth_range, edit_all, edit_sections, mask_grading,
+    mask_menus, mask_name, mask_parts, mask_presets, mask_recolor, mask_stop_ai, mask_tiles, match_look, person_parts_menu, photo_menu, portrait,
+    quick_filters, rough_mask, select_people, selection_model, selection_order, split_divider, tool_strip_order, topbar_items,
+};
+pub(crate) use fork::{mask_favorites, mask_float, mask_list};
 
 use craft::theme::TypeRole;
 use craft::ui::buttons::IconButton;

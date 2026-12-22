@@ -1,12 +1,12 @@
 //! Find People / Find Wires on the photo: every candidate's outline, the selected ones bold; a click picks one.
 
-use super::geometry::CanvasMap;
-use super::{Color32, LightcraftApp, Pos2, Rect, Stroke, json, register, vec2};
+use super::super::geometry::CanvasMap;
+use super::super::{Color32, LightcraftApp, Pos2, Rect, Stroke, json, register, vec2};
 use lightcraft_pipeline::find::Kind;
 
 /// Draw the candidates of the active photo and handle a click on one. `true` when the click was taken (so the
 /// Remove tool does not also start a spot there).
-pub(super) fn show(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap) -> bool {
+pub(in crate::panels::detail) fn show(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap) -> bool {
     let view = app.session.finds.view(app.session.active());
     if view.entries.is_empty() {
         return false;

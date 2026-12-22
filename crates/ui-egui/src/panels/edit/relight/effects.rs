@@ -12,7 +12,7 @@ use lightcraft_develop::DevelopSettings;
 use lightcraft_develop::relight_effects::{GELS, LightEffects, PATTERNS};
 use serde_json::json;
 
-use super::super::{Icon, LightcraftApp, Tokens, control, register};
+use super::super::super::{Icon, LightcraftApp, Tokens, control, register};
 
 /// A gel's colour as its swatch shows it: the hue at full chroma, towards white as the strength drops.
 fn swatch(hue: f64, strength: f64) -> Color32 {

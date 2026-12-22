@@ -23,24 +23,22 @@ use crate::widgets::{
 };
 use craft::theme::TypeRole;
 
-mod area_rows;
+mod fork;
+use fork::{color_swap, favorites, keep_color, menu_level, profile_search, relight};
+pub(crate) use color_swap::{Side as ColorSwapSide, hover as color_swap_hover, overlay as color_swap_overlay, pick_target as color_swap_pick_target};
+pub(crate) use keep_color::{hover as keep_color_hover, overlay as keep_color_overlay, pick_target as keep_color_pick_target};
+pub(crate) use relight::{light_tint, paint_light, topmost};
+
 mod color_controls;
-mod color_swap;
 pub(crate) use color_controls::frame_begin as color_frame_begin;
 mod curve;
-mod favorites;
 mod grading;
 mod hdr_flow;
 mod histogram;
-mod keep_color;
 mod lens_blur;
 mod lens_profile_picker;
 mod light_controls;
-mod menu_level;
 mod mixer;
-mod profile_search;
-/// Fork (issue #288): the Relight section.
-mod relight;
 mod sliders;
 mod value_keys;
 pub(crate) use value_keys::{slider_command, take_horizontal};
@@ -66,7 +64,6 @@ pub(crate) fn guard_value_nudge(app: &LightcraftApp, ctx: &egui::Context) {
     value_keys::guard(app, ctx);
 }
 
-pub(crate) use color_swap::{Side as ColorSwapSide, hover as color_swap_hover, overlay as color_swap_overlay, pick_target as color_swap_pick_target};
 use curve::curve_editor;
 use grading::grading;
 pub(crate) use grading::{GRADING_TABS, GRADING_WHEELS, WheelCfg, interactive_wheel, wheel_pointer_frame_end};
@@ -74,11 +71,9 @@ pub(crate) use grading::{GRADING_TABS, GRADING_WHEELS, WheelCfg, interactive_whe
 pub(crate) use grading::{WheelGrab, WheelLock, WheelMods, wheel_pick};
 pub(crate) use histogram::histogram;
 use histogram::soft_proofing;
-pub(crate) use keep_color::{hover as keep_color_hover, overlay as keep_color_overlay, pick_target as keep_color_pick_target};
 use lens_blur::lens_blur;
 use mixer::mixer;
 pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
-pub(crate) use relight::{light_tint, paint_light, topmost};
 use sliders::{REL_TEMP, REL_TINT, hdr_row, header_buttons, profile_menu, quick_develop, reset_tip, section};
 pub use sliders::{apply_slider_out, sub_title};
 pub(crate) use sliders::{control, control_override, end_hidden_drag, reload_preview_only};

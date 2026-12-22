@@ -3,11 +3,11 @@
 //! [`FADE`] once none of those holds.
 
 /// How long a gradient guide takes to fade out once the pointer leaves the photo (seconds).
-pub(super) const FADE: f64 = 0.15;
+pub(in crate::panels::detail) const FADE: f64 = 0.15;
 
 /// How opaque a guide is: 1 while `live`, then fading linearly to 0 over [`FADE`] seconds from the last moment
 /// it was (`since`: seconds since then, `None` if never live).
-pub(super) fn opacity(live: bool, since: Option<f64>) -> f32 {
+pub(in crate::panels::detail) fn opacity(live: bool, since: Option<f64>) -> f32 {
     if live {
         return 1.0;
     }
@@ -20,7 +20,7 @@ pub(super) fn opacity(live: bool, since: Option<f64>) -> f32 {
 /// Opacity for the guide identified by `id` now. When `suppressed` (an ⌥-drag preview or slider adjustment),
 /// hides immediately without refreshing the fade timer; otherwise stays at 1 while `live` and fades to 0 over
 /// [`FADE`] seconds, requesting repaints while fading.
-pub(super) fn now(ui: &egui::Ui, id: egui::Id, live: bool, suppressed: bool) -> f32 {
+pub(in crate::panels::detail) fn now(ui: &egui::Ui, id: egui::Id, live: bool, suppressed: bool) -> f32 {
     if suppressed {
         ui.ctx().data_mut(|m| m.remove::<f64>(id));
         return 0.0;
@@ -39,7 +39,7 @@ pub(super) fn now(ui: &egui::Ui, id: egui::Id, live: bool, suppressed: bool) -> 
 
 /// Clear the stored fade timestamp for `id` (when the guide stops being active, so reopening it off-photo
 /// doesn't replay an old fade).
-pub(super) fn reset(ctx: &egui::Context, id: egui::Id) {
+pub(in crate::panels::detail) fn reset(ctx: &egui::Context, id: egui::Id) {
     ctx.data_mut(|m| m.remove::<f64>(id));
 }
 

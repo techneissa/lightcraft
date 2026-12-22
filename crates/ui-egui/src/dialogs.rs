@@ -10,12 +10,9 @@ use craft::theme::TypeRole;
 
 mod confirm;
 mod cull;
-pub(crate) mod delete_permanently;
-pub(crate) mod delete_rejected;
 pub(crate) mod export;
 mod frame;
 mod keyword_set;
-pub(crate) mod quick_delete;
 mod rename;
 mod sam_model;
 mod save_effect;
@@ -37,21 +34,22 @@ pub(crate) use sam_model::show_model_folder;
 use sam_model::{sam_by_hand, sam_model_body};
 use slideshow_export::slideshow_export_body;
 
-pub mod animated_gif;
 pub mod credits;
 pub mod faces;
-pub mod hair_edges;
 pub mod import;
 #[path = "fork/keymap.rs"]
 pub mod keymap;
 pub mod lightroom_destination;
 pub mod merge;
-pub mod people_parts;
 pub mod print_view;
 pub mod rules_editor;
 pub mod settings;
 pub mod slideshow_export;
 pub mod updates_ui;
+
+mod fork;
+pub use fork::{animated_gif, hair_edges, people_parts};
+pub(crate) use fork::{delete_permanently, delete_rejected, quick_delete};
 
 /// About dialog tabs: (widget id suffix, label). The credits come from `crate::credits`.
 pub const ABOUT_TABS: &[(&str, &str)] = &[("about", "About"), ("contributors", "Contributors"), ("models", "Models")];

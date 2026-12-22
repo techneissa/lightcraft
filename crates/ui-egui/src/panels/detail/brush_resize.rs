@@ -6,7 +6,7 @@
 //! tinted to show the feather, with a small dark Size / Feather label beside the pointer. A selected
 //! Remove spot is let go as the drag begins, so the drag sizes the next stroke's brush.
 
-use super::{Color32, LightcraftApp, Pos2, Stroke, vec2};
+use super::super::{Color32, LightcraftApp, Pos2, Stroke, vec2};
 
 /// Screen points of vertical drag that take the feather from 0 % to 100 %.
 const FEATHER_TRAVEL: f32 = 200.0;
@@ -27,7 +27,7 @@ struct Resize {
 
 /// The size (fraction of the long side, within `limits`) and feather (percent) after the pointer
 /// travelled (`dx`, `dy`) screen points over a photo whose long side is `long` points.
-pub(super) fn travel(size: f32, feather: f32, dx: f32, dy: f32, long: f32, limits: (f32, f32)) -> (f32, f32) {
+pub(in crate::panels::detail) fn travel(size: f32, feather: f32, dx: f32, dy: f32, long: f32, limits: (f32, f32)) -> (f32, f32) {
     let fin = |v: f32| if v.is_finite() { v } else { 0.0 };
     let size = (size + fin(dx) / long.max(1.0)).clamp(limits.0, limits.1);
     let feather = (feather - fin(dy) * 100.0 / FEATHER_TRAVEL).clamp(0.0, 100.0);
@@ -84,7 +84,7 @@ pub(crate) fn resize_drag(
         // the panel shows a selected spot's settings over the brush's every frame, which would undo the resize
         // (official's drag and wheel let the spot go too)
         if remove && live.is_some() {
-            super::brush::deselect_spot(app, crate::state::RightPanel::Remove);
+            super::super::brush::deselect_spot(app, crate::state::RightPanel::Remove);
         }
     }
     let down = live.is_some_and(|r| if r.secondary { secondary_down } else { primary_down });

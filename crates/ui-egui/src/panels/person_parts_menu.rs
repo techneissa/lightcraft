@@ -20,7 +20,7 @@ use lightcraft_engine::select_people::parsing::{NormRect, Parsing, Part, Plane};
 use lightcraft_engine::select_people::{Pick, current, mask_of, person_at, person_name};
 use serde_json::{Value, json};
 
-use super::detail::CanvasMap;
+use super::super::detail::CanvasMap;
 use crate::LightcraftApp;
 use crate::icons::{Icon, paint};
 use crate::state::{PeoplePartPreview, RightPanel};
@@ -182,7 +182,7 @@ pub(crate) fn loupe_menu(app: &mut LightcraftApp, resp: &egui::Response, photo: 
         draw_parts(app, ui, photo, "personMenu", TargetFace::Person(target.person), None);
         // the photo's own menu stays one step away
         ui.separator();
-        let sub = crate::widgets::menu_button(ui, crate::i18n::tr("Photo"), |ui| super::detail::photo_menu_items(app, ui, photo));
+        let sub = crate::widgets::menu_button(ui, crate::i18n::tr("Photo"), |ui| super::super::detail::photo_menu_items(app, ui, photo));
         register(ui, "personMenu:photoMenu", sub.response.rect);
         register(ui, "personMenu:photo", ui.min_rect());
     });

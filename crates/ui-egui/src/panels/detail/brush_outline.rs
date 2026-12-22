@@ -10,7 +10,7 @@ use lightcraft_develop::Spot;
 use lightcraft_geom::Point;
 use lightcraft_pipeline::spot_lasso;
 
-use super::geometry::CanvasMap;
+use super::super::geometry::CanvasMap;
 
 /// Most separate pieces of one outline drawn.
 const MAX_PIECES: usize = 8;
@@ -60,7 +60,7 @@ fn rings(ctx: &egui::Context, map: &CanvasMap, slot: usize, spot: &Spot) -> Arc<
 type Stamp = (usize, (u64, u64), (u64, u64), (u64, u64), u64, u64, u64);
 
 /// A line with a dark 1 px halo under it, so it shows on white sky as well as on dark trees.
-pub(super) fn halo_line(p: &Painter, pts: Vec<Pos2>, stroke: Stroke) {
+pub(in crate::panels::detail) fn halo_line(p: &Painter, pts: Vec<Pos2>, stroke: Stroke) {
     p.add(Shape::line(pts.clone(), Stroke::new(stroke.width + 2.0, Color32::from_black_alpha(110))));
     p.add(Shape::line(pts, stroke));
 }
@@ -75,7 +75,15 @@ fn path(map: &CanvasMap, ring: &[Point], offset: Point) -> Vec<Pos2> {
 
 /// Draw the outline of stroke spot number `slot`, moved by `offset` (the source copy), in `col`. False for a shaped
 /// spot (its own outline is drawn by `object_remove`).
-pub(super) fn outline(ctx: &egui::Context, p: &Painter, map: &CanvasMap, slot: usize, spot: &Spot, offset: Point, stroke: Stroke) -> bool {
+pub(in crate::panels::detail) fn outline(
+    ctx: &egui::Context,
+    p: &Painter,
+    map: &CanvasMap,
+    slot: usize,
+    spot: &Spot,
+    offset: Point,
+    stroke: Stroke,
+) -> bool {
     if spot.area.is_some() {
         return false;
     }
@@ -88,7 +96,15 @@ pub(super) fn outline(ctx: &egui::Context, p: &Painter, map: &CanvasMap, slot: u
 /// The stroke being painted: its area as one translucent filled mesh and one outline. A stroke that has come back
 /// near its start fills its inside, as it will once it is let go (a lasso, `lightcraft_pipeline::spot_lasso`).
 /// Measured again only when the stroke has grown by [`PAINT_EVERY`] points.
-pub(super) fn painting(ctx: &egui::Context, p: &Painter, map: &CanvasMap, points: &[Point], radius: f64, fill: Color32, outline: Stroke) {
+pub(in crate::panels::detail) fn painting(
+    ctx: &egui::Context,
+    p: &Painter,
+    map: &CanvasMap,
+    points: &[Point],
+    radius: f64,
+    fill: Color32,
+    outline: Stroke,
+) {
     let Some(k) = scale(map) else { return };
     let Some(first) = points.first() else { return };
     let key = ((first.x.to_bits(), first.y.to_bits()), radius.to_bits(), k.0.to_bits(), k.1.to_bits());

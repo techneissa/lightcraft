@@ -26,6 +26,9 @@ use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::{Duration, Instant};
 
+mod fork;
+pub(crate) use fork::prefetch;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Slot {
     Thumb(PhotoId),
@@ -493,9 +496,6 @@ fn upload(
 }
 
 use lightcraft_engine::media::dirty::{clock, ms};
-
-pub(crate) mod prefetch;
-mod readback;
 
 /// The rectangle `[x0, y0, x1, y1)` of `img`, as an image (a partial texture upload).
 pub(crate) fn sub_image(img: &egui::ColorImage, r: &[usize; 4]) -> egui::ColorImage {
@@ -3622,8 +3622,6 @@ fn abandoned_line(slot: Slot, request: Option<&Requested>, why: &str) -> String 
         (_, None) => format!("render {slot:?}: abandoned, {why}"),
     }
 }
-
-mod background;
 
 #[cfg(test)]
 mod thumbnail_tests;

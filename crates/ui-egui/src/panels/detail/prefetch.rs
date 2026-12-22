@@ -20,8 +20,8 @@ use egui::Rect;
 use lightcraft_catalog::PhotoId;
 use lightcraft_pipeline::geometry::Frame;
 
-use super::look_ahead::BEHIND;
-use super::{LightcraftApp, fit_rect, output_px, prep_mode};
+use super::super::look_ahead::BEHIND;
+use super::super::{LightcraftApp, fit_rect, output_px, prep_mode};
 use crate::render::Slot;
 
 /// Neighbour prefetch: below the loupe's own views (90–105), above grid and filmstrip thumbnails
@@ -51,7 +51,7 @@ const STEP_WEIGHT: f64 = 0.5;
 /// A prefetch's time before one has been measured (s): a 24–45 MP raw on a laptop.
 const RENDER_GUESS_SECS: f64 = 0.7;
 
-pub(super) fn slot(at: usize) -> Slot {
+pub(in crate::panels::detail) fn slot(at: usize) -> Slot {
     Slot::Prefetch((at % SLOTS) as u8)
 }
 
@@ -153,11 +153,11 @@ pub(crate) fn plan(ahead: usize, step_secs: Option<f64>, render_secs: Option<f64
 /// Note the photo the loupe shows (in the frame at `now`, s) for the pace, before anything is asked for it. On a step to
 /// it, the views still queued for the photo left are dropped (the loupe's render queued for it is replaced by this
 /// one's, and its render running is told to stop when this one's is asked for).
-pub(super) fn observe(app: &mut LightcraftApp, id: PhotoId, now: f64) {
+pub(in crate::panels::detail) fn observe(app: &mut LightcraftApp, id: PhotoId, now: f64) {
     let (visible_gen, ids) = app.session.visible_shared();
     let Some(i) = app.look_ahead.position(&ids, visible_gen, id) else { return };
     if app.look_ahead.pace.observe(id, i, now) {
-        super::drop_unsettled(&mut app.renderer, id);
+        super::super::drop_unsettled(&mut app.renderer, id);
     }
 }
 
@@ -177,7 +177,15 @@ pub(crate) fn order(ids: &[PhotoId], i: usize, backward: bool, plan: Plan) -> Ve
 }
 
 /// Prepare the photos the user is about to step to (source decoded and kept, view render cached): see the module.
-pub(super) fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_area: Rect, ppp: f32, texture_side: usize, with_crop: bool, now: f64) {
+pub(in crate::panels::detail) fn prefetch_neighbours(
+    app: &mut LightcraftApp,
+    id: PhotoId,
+    main_area: Rect,
+    ppp: f32,
+    texture_side: usize,
+    with_crop: bool,
+    now: f64,
+) {
     let (visible_gen, ids) = app.session.visible_shared();
     let Some(i) = app.look_ahead.position(&ids, visible_gen, id) else { return };
     let mode = prep_mode(app);
@@ -231,7 +239,7 @@ pub(super) fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_are
 }
 
 /// The render a neighbour is prepared with: its loupe render at the size it will be drawn at.
-pub(super) fn neighbour_job(
+pub(in crate::panels::detail) fn neighbour_job(
     app: &mut LightcraftApp,
     nid: PhotoId,
     main_area: Rect,

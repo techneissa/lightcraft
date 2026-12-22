@@ -6,8 +6,8 @@
 use egui::{Pos2, Rect, Response, vec2};
 use lightcraft_catalog::PhotoId;
 
-use super::fit_texture_rect;
-use super::window::DrawnWindow;
+use super::super::fit_texture_rect;
+use super::super::window::DrawnWindow;
 use crate::LightcraftApp;
 use crate::render::Slot;
 use crate::widgets::magnifier::{self, Patch};
@@ -23,7 +23,7 @@ pub struct Magnified {
 /// Ask the pick command with parameters `p` for the pixel the magnifier outlines: at the size of the render it was read
 /// from. The command reads it where its own tool works, so a curve, vignette or grain after the tool is in the
 /// magnifier but not in the colour kept (#555). Without a magnifier the command reads a small area.
-pub(super) fn read_at(app: &LightcraftApp, p: &mut serde_json::Value) {
+pub(in crate::panels::detail) fn read_at(app: &LightcraftApp, p: &mut serde_json::Value) {
     if let Some(m) = &app.eyedropper {
         p["edge"] = serde_json::json!(m.long);
     }
@@ -40,7 +40,7 @@ pub(crate) fn armed(tool: &str) -> bool {
 /// Read the pixels under the pointer into `app.eyedropper` (cleared when no eyedropper is armed or the pointer is not on
 /// the photo). `views` are the photo's views, each as (the photo's rectangle, the pane it is shown in): one, or
 /// the two of a side by side view, which show the same frame. `window`: where the edit's zoom window was drawn.
-pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views: &[(Rect, Rect)], window: Option<DrawnWindow>) {
+pub(in crate::panels::detail) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views: &[(Rect, Rect)], window: Option<DrawnWindow>) {
     app.eyedropper = None;
     if !armed(&app.ui.tool) || app.space_hand.is_some() || !(resp.hovered() || resp.dragged()) {
         return;
@@ -52,7 +52,7 @@ pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views:
     let zoomed =
         window.filter(|w| w.shown.contains(q)).and_then(|w| Some((w.rect, w.origin, app.renderer.view_pixels(Slot::Region, id)?, Some(w.long))));
     let Some((shown, origin, view, long)) = zoomed.or_else(|| {
-        super::main_fills_frame(app, id)
+        super::super::main_fills_frame(app, id)
             .then(|| app.renderer.view_pixels(Slot::Main, id))
             .flatten()
             .map(|v| (fit_texture_rect(img, v.size), [0, 0], v, None))
@@ -78,7 +78,7 @@ pub(super) fn read(app: &mut LightcraftApp, resp: &Response, id: PhotoId, views:
 }
 
 /// Draw the magnifier read by [`read`] (after the tools, so its cursor is the one that counts).
-pub(super) fn paint(app: &LightcraftApp, ctx: &egui::Context) {
+pub(in crate::panels::detail) fn paint(app: &LightcraftApp, ctx: &egui::Context) {
     if let Some(m) = &app.eyedropper {
         magnifier::paint(ctx, m.at, &m.patch);
     }

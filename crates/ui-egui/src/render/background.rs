@@ -1,7 +1,7 @@
 //! What the renderer lets go when the window has been in the background a while (issue #304, `fork/idle-memory.md`),
 //! and when the loupe has rested at Fit in front (issue #436).
 
-use super::{Renderer, Slot};
+use super::super::{Renderer, Slot};
 
 impl Renderer {
     /// Free what the photo in front can do without: the per-view stage caches (CPU images and GPU buffers that make a

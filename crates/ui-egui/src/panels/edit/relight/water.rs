@@ -5,7 +5,7 @@
 
 use lightcraft_develop::DevelopSettings;
 
-use super::super::{Icon, LightcraftApp, control};
+use super::super::super::{Icon, LightcraftApp, control};
 
 /// The group: a flyout row "Underwater" that opens the water's controls.
 pub(super) fn water(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {

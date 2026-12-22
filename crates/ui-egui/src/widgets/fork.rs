@@ -239,3 +239,17 @@ pub fn icon_button_dimmed(
 ) -> super::IconButtonOutput {
     super::icon_button::show_dimmed(ui, id, icon, size, active, enabled, dimmed, tooltip)
 }
+
+#[path = "combo.rs"]
+pub(crate) mod combo;
+#[path = "dropdown_search.rs"]
+pub mod dropdown_search;
+#[path = "label_column.rs"]
+pub(crate) mod label_column;
+#[path = "magnifier.rs"]
+pub mod magnifier;
+#[path = "preset_grid.rs"]
+pub mod preset_grid;
+#[cfg(test)]
+#[path = "tests_slider_columns.rs"]
+mod slider_columns_tests;

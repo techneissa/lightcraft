@@ -8,11 +8,6 @@
 //! one and uploads only the rectangle they touched. Its two textures (the coverage and the blend)
 //! are kept from one stroke to the next ([`kept_texture`]).
 
-pub mod auto;
-pub mod composite;
-mod feather;
-pub mod target;
-
 use composite::{Blend, Mapping, PxRect};
 use egui::{Color32, ColorImage, Pos2, Rect, TextureHandle, TextureOptions, pos2};
 use feather::FeatherTiles;
@@ -22,6 +17,10 @@ use lightcraft_pipeline::masks::{
     search_reach, stroke_coverage, travel_flow,
 };
 use std::sync::Arc;
+
+mod fork;
+use fork::feather;
+pub use fork::{auto, composite, target};
 
 /// The largest live-stroke buffer edge (pixels); a bigger canvas is painted at a lower resolution.
 const MAX_SIDE: usize = 4096;

@@ -17,19 +17,15 @@ use crate::theme::Tokens;
 use crate::widgets::{register, register_geometry};
 use lightcraft_engine::media::QuickSource;
 
-mod after_pane;
 mod brush;
-mod brush_outline;
-mod brush_panel;
-pub(crate) mod brush_preview;
-pub(crate) mod brush_resize;
 mod crop;
-pub(crate) mod describe_area;
-pub(crate) mod eyedropper;
-mod film_bar;
 mod filmstrip;
-mod find_overlay;
 mod fork;
+use fork::{
+    after_pane, brush_outline, brush_panel, color_swap_area, film_bar, find_overlay, guide_fade, keep_color_area, object_remove, prefetch, relight,
+    relight_alt,
+};
+pub(crate) use fork::{brush_preview, brush_resize, describe_area, eyedropper, object_box, people_picker};
 pub(crate) mod geometry;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod hidden_preview_tests;
@@ -38,13 +34,7 @@ mod info;
 mod lens_blur;
 mod look_ahead;
 pub(crate) mod masks;
-pub(crate) mod object_box;
-mod object_remove;
 mod point_pick;
-// fork: the prefetch while culling (#224, #223)
-mod prefetch;
-// fork: the people picker over the loupe (`fork/retouch-foundation.md`)
-pub(crate) mod people_picker;
 pub(crate) use masks::{gradient_press, gradient_tool, gradient_wait_release};
 mod retouch;
 mod window;
@@ -79,18 +69,8 @@ use info::{
 };
 pub(crate) use info::{RENDERING_AFTER_SECS, SLOW_RENDERING_AFTER_SECS, draw_focus_point, failed_pill, loupe_pill, rendering_overdue_for};
 use lens_blur::{lens_blur_brush_overlay, lens_blur_shape_overlay};
-/// Fork (issue #288): Relight's light on the photo.
-mod relight;
-// fork (issue #481): the Recolor entry's oval area
-mod color_swap_area;
-// fork (issue #526): off-photo fade for radial and linear gradient guides
-mod guide_fade;
-mod keep_color_area;
-/// Fork (issue #294): what ⌥ shows while a Relight control is dragged.
-mod relight_alt;
 pub use look_ahead::LookAhead;
-pub(crate) use look_ahead::Prepare;
-pub(crate) use look_ahead::thumbs_around;
+pub(crate) use look_ahead::{Prepare, thumbs_around};
 #[cfg(test)]
 pub(crate) use look_ahead::{look_ahead, look_ahead_with_thumb_edge};
 use masks::{RegionContext, RegionEdit, color_range_pick, depth_range_pick, mask_overlay, region_overlay};

@@ -7,8 +7,8 @@ use lightcraft_develop::{Mask, MaskOp};
 use lightcraft_engine::cmd::mask_clipboard;
 use serde_json::{Value, json};
 
+use super::super::masking::menu_label;
 use super::mask_parts::{add_part, op_name};
-use super::masking::menu_label;
 use crate::LightcraftApp;
 use crate::widgets::register;
 
@@ -29,7 +29,7 @@ pub struct MaskUi {
 }
 
 /// The kinds of submask in the Add to Mask menus, grouped like the panel's buttons: id, label.
-pub(super) const GROUPS: [&[(&str, &str)]; 3] = [
+pub(in crate::panels) const GROUPS: [&[(&str, &str)]; 3] = [
     &[("subject", "Subject"), ("sky", "Sky"), ("background", "Background"), ("object", "Object"), ("prompt", "Describe…")],
     &[("brush", "Brush"), ("linear", "Linear Gradient"), ("radial", "Radial Gradient")],
     &[("colorRange", "Color Range"), ("luminanceRange", "Luminance Range"), ("depthRange", "Depth Range")],
@@ -141,7 +141,7 @@ pub fn mask_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, id: u32, name: &str
 }
 
 /// The kinds of submask, to add to mask `mask` with `op`.
-pub(super) fn kinds_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: u32, op: MaskOp) {
+pub(in crate::panels) fn kinds_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, mask: u32, op: MaskOp) {
     for (g, group) in GROUPS.iter().enumerate() {
         if g > 0 {
             ui.separator();

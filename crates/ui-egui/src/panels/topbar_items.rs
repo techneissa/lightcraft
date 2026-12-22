@@ -23,9 +23,11 @@ use crate::LightcraftApp;
 use crate::icons::Icon;
 use crate::menus::menubar::{MenuNode, display_item_label};
 
+#[path = "topbar_items/editor.rs"]
 pub mod editor;
 
 #[cfg(test)]
+#[path = "topbar_items/tests.rs"]
 mod tests;
 
 /// The Settings tab of the editor (`app.settings {"tab": "topbar"}`).

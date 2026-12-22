@@ -23,8 +23,8 @@ use lightcraft_geom::Point;
 use lightcraft_pipeline::relight::{Input, Scene, scene_of, shading_for, shading_key};
 use lightcraft_relight::overlay::{self, Contours, Marks};
 
-use super::geometry::CanvasMap;
-use super::{DevelopSettings, LightcraftApp};
+use super::super::geometry::CanvasMap;
+use super::super::{DevelopSettings, LightcraftApp};
 use crate::state::{RelightLook, RightPanel};
 use crate::theme::Tokens;
 
@@ -36,7 +36,7 @@ const DIM: u8 = 72;
 const LADDER: [usize; 11] = [12, 18, 24, 36, 48, 72, 96, 144, 192, 288, 400];
 
 /// Whether the preview shows now: ⌥ is held while a Relight control is dragged in the Edit panel.
-pub(super) fn active(app: &LightcraftApp) -> bool {
+pub(in crate::panels::detail) fn active(app: &LightcraftApp) -> bool {
     app.ui.alt_held
         && !app.ui.fullscreen
         && app.ui.right == RightPanel::Edit
@@ -207,7 +207,15 @@ fn screen_axes(map: &CanvasMap) -> [egui::Vec2; 2] {
 }
 
 /// Draw the preview over the photo: the photo dimmed, then the chosen look.
-pub(super) fn draw(app: &LightcraftApp, ui: &egui::Ui, p: &Painter, map: &CanvasMap, d: &DevelopSettings, id: PhotoId, clip: Rect) {
+pub(in crate::panels::detail) fn draw(
+    app: &LightcraftApp,
+    ui: &egui::Ui,
+    p: &Painter,
+    map: &CanvasMap,
+    d: &DevelopSettings,
+    id: PhotoId,
+    clip: Rect,
+) {
     if cfg!(target_arch = "wasm32") {
         return;
     }

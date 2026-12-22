@@ -25,16 +25,24 @@ use serde_json::{Value, json};
 use crate::LightcraftApp;
 use crate::menus::menubar::{MenuNode, display_item_label, menu_bar, run_item};
 
+#[path = "photo_menu/backup.rs"]
 pub mod backup;
+#[path = "photo_menu/cached.rs"]
 mod cached;
+#[path = "photo_menu/editor.rs"]
 pub mod editor;
+#[path = "photo_menu/items.rs"]
 pub mod items;
+#[path = "photo_menu/presets.rs"]
 pub mod presets;
+#[path = "photo_menu/presets_ui.rs"]
 mod presets_ui;
 
 #[cfg(test)]
+#[path = "photo_menu/presets_tests.rs"]
 mod presets_tests;
 #[cfg(test)]
+#[path = "photo_menu/tests.rs"]
 mod tests;
 
 /// A separator's slot.

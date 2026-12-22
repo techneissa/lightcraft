@@ -1323,14 +1323,12 @@ pub(crate) fn elide_head(text: &str, max: f32, width: impl Fn(&str) -> f32) -> S
 
 pub mod album_picker;
 pub mod button;
-pub(crate) mod combo;
 pub mod date_picker;
-pub mod dropdown_search;
 mod fork;
 pub use fork::{SectionHeader, combo_box, focus_ring, focus_stroke, icon_button_dimmed, menu_button, name_combo, section_header_solo};
 pub(crate) use fork::{accessibility_nudge, announce_selected, open_menu_for, raw_part, register_opener};
-pub(crate) mod label_column;
-pub mod magnifier;
+pub(crate) use fork::{combo, label_column};
+pub use fork::{dropdown_search, magnifier, preset_grid};
 mod menu_field;
 pub(crate) use menu_field::{menu_field, menu_field_enabled, menu_field_with_id};
 mod hit_area;
@@ -1338,7 +1336,6 @@ mod icon_button;
 #[cfg(test)]
 #[path = "widgets/tests_numeric_entry.rs"]
 mod numeric_entry_tests;
-pub mod preset_grid;
 pub mod progress;
 pub mod rating;
 #[path = "fork/slider.rs"]
@@ -1362,10 +1359,6 @@ mod slider_reset_tests;
 #[cfg(test)]
 #[path = "widgets/tests_slider_name.rs"]
 mod slider_name_tests;
-
-#[cfg(test)]
-#[path = "widgets/tests_slider_columns.rs"]
-mod slider_columns_tests;
 
 fn focused_slider_key() -> egui::Id {
     egui::Id::unique("lightcraft-focused-slider")
