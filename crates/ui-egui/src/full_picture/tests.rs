@@ -526,3 +526,32 @@ fn an_edit_at_fit_after_zooming_does_not_render_the_full_picture() {
     until_ready(&mut h);
     assert_eq!(h.app.renderer.full.stats.rendered, rendered + 1, "zooming back in builds the new look");
 }
+
+// Given a photo with a held full-size picture, when I switch it to HDR, then `update` drops the
+// held picture and `stand_in_level` returns `None` (no SDR stand-in is drawn for an HDR edit).
+#[test]
+fn hdr_edit_drops_held_picture_and_draws_no_stand_in() {
+    let fixture = RenderFixture::new("full-picture-hdr-drop", 1);
+    let mut h = loupe(&fixture, None);
+    assert!(h.settle(SETTLE), "100 % settles");
+    until_ready(&mut h);
+    let id = h.app.session.active().expect("a photo");
+    let native = h.app.session.catalog.photo(id).map(|p| [p.width as usize, p.height as usize]).expect("photo size");
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(native[0] as f32, native[1] as f32));
+    let visible = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+    let ask = |match_look| super::StandIn { id, native, with_crop: true, img_rect: rect, visible, ppp: 1.0, match_look };
+    assert!(super::stand_in_level(&mut h.app, &ask(true)).is_some(), "SDR photo can use held stand-in");
+    exec(&mut h, "develop.hdr", json!({"enabled": true}));
+    // Even before stepping the loupe, `stand_in_level` must refuse (and drop) the SDR picture for HDR.
+    assert!(super::stand_in_level(&mut h.app, &ask(true)).is_none(), "HDR edit draws no zoom-out stand-in");
+    assert!(super::stand_in_level(&mut h.app, &ask(false)).is_none(), "HDR edit draws no drag stand-in");
+    assert!(!h.app.renderer.full.holds_anything(), "stand_in_level dropped the SDR picture for HDR");
+    // Rebuild SDR picture, then switch to HDR and verify `full_picture::update` drops it on the next frame.
+    exec(&mut h, "develop.hdr", json!({"enabled": false}));
+    assert!(h.settle(SETTLE), "SDR settles");
+    until_ready(&mut h);
+    assert!(h.app.renderer.full.holds_anything(), "SDR picture rebuilt");
+    exec(&mut h, "develop.hdr", json!({"enabled": true}));
+    h.step();
+    assert!(!h.app.renderer.full.holds_anything(), "full_picture::update dropped held picture once HDR enabled");
+}

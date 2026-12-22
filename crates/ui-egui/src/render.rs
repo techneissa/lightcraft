@@ -548,6 +548,8 @@ pub struct Renderer {
     /// Last diagnostic job, so idle frames do not clone and hash the full edit again.
     curve_input_request: Option<(u64, lightcraft_engine::pipeline::curve_input::CurveInput, RenderJob)>,
     pub last_main_ms: f64,
+    /// Duration (ms) of the last zoomed window render (`Slot::Region`), for `wait_for_draft`.
+    pub last_region_ms: f64,
     /// The last loupe render's time by kind, in ms (`ui.inspect` → `perf`): a drag's draft has a
     /// 16 ms budget, the full-quality render a longer one, and one number mixed them.
     pub last_draft_ms: Option<f64>,
@@ -791,6 +793,7 @@ impl Renderer {
             measure_scope: None,
             curve_input_request: None,
             last_main_ms: 0.0,
+            last_region_ms: 0.0,
             last_draft_ms: None,
             last_full_ms: None,
             draft_keys: Default::default(),
@@ -1122,10 +1125,13 @@ impl Renderer {
             return job;
         }
         let job = job.with_display(self.display.clone());
-        // a drag's drafts are only drawn: they may stay on the GPU when the window can show them
-        // (not while a view that makes its grey from the pixels is shown: a draft left on the GPU has none, and the tint would show over colour)
-        let pixels_wanted = self.tints.keep_region && matches!(slot, Slot::Main | Slot::Region);
-        if self.screen.is_some() && !pixels_wanted && job.request.quality == lightcraft_pipeline::Quality::Draft { job.on_screen() } else { job }
+        // views that are only drawn may stay on the GPU when the window can show them
+        // (not while a view that reads CPU pixels directly is active: Color-on-B&W tint or brush preview,
+        // and not full-quality jobs that populate `view_cache`)
+        let pixels_wanted = (self.keep_brush_pixels && slot == Slot::Main) || (self.tints.keep_region && matches!(slot, Slot::Main | Slot::Region));
+        let needs_view_cache = job.view_cache.is_some() && job.request.quality == lightcraft_pipeline::Quality::Full;
+        let on_screen_slot = matches!(slot, Slot::Main | Slot::Region | Slot::Before | Slot::RegionBefore | Slot::Hover);
+        if self.screen.is_some() && !pixels_wanted && !needs_view_cache && on_screen_slot { job.on_screen() } else { job }
     }
 
     /// Show GPU-resident renders through `screen` from now on (the desktop app, once its GPU
@@ -1181,7 +1187,7 @@ impl Renderer {
             lightcraft_engine::display::present(&mut r, d);
         }
         let t_color = clock();
-        let color = r.rendered.as_ref().ok().map(|x| Arc::new(color_image(&x.image)));
+        let color = r.frame.is_none().then(|| r.rendered.as_ref().ok().map(|x| Arc::new(color_image(&x.image)))).flatten();
         if lightcraft_pipeline::profiling() {
             let size = r.rendered.as_ref().map_or((0, 0), |x| (x.image.width, x.image.height));
             eprintln!(
@@ -2067,15 +2073,21 @@ impl Renderer {
 
     /// In a slider drag, give the loupe's draft (just requested) until `budget` to finish, so that it
     /// is drawn in this frame rather than picked up at the start of the next one. Only when the last
-    /// loupe render took well under the budget (a GPU draft takes a few milliseconds; a CPU render
-    /// that would only make the frame late is not waited for).
+    /// render for that slot took well under the budget (a GPU draft takes a few milliseconds; a CPU
+    /// render that would only make the frame late is not waited for).
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_for_draft(&mut self, ctx: &egui::Context, session: &mut Session, budget: std::time::Duration) {
-        if self.offload.is_some() || self.last_main_ms * 1.5 >= budget.as_secs_f64() * 1e3 {
+        self.wait_for_draft_slot(ctx, session, Slot::Main, budget);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_for_draft_slot(&mut self, ctx: &egui::Context, session: &mut Session, slot: Slot, budget: std::time::Duration) {
+        let last_ms = if slot == Slot::Region { self.last_region_ms } else { self.last_main_ms };
+        if self.offload.is_some() || last_ms * 1.5 >= budget.as_secs_f64() * 1e3 {
             return;
         }
         let Some(deadline) = std::time::Instant::now().checked_add(budget) else { return };
-        while self.is_pending(Slot::Main) {
+        while self.is_pending(slot) {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() || !self.pool.wait(left) {
                 break;
@@ -2267,6 +2279,20 @@ impl Renderer {
         };
     }
 
+    /// Record how long a completed render took for `Slot::Main` or `Slot::Region`.
+    fn record_render_ms(&mut self, slot: Slot, key: u64, ms: f64) {
+        if slot == Slot::Main {
+            self.last_main_ms = ms;
+            if self.draft_keys.contains(&key) {
+                self.last_draft_ms = Some(ms);
+            } else {
+                self.last_full_ms = Some(ms);
+            }
+        } else if slot == Slot::Region {
+            self.last_region_ms = ms;
+        }
+    }
+
     /// Show a render that stayed on the GPU (`r.frame`) in `slot`; whether it could be. When it
     /// can't, views come back as pixels from then on. `full_res` picks the sampler as for pixels:
     /// the host registers the texture with nearest magnification past 100 % (#2643).
@@ -2328,9 +2354,7 @@ impl Renderer {
                 self.textures.insert(slot, t);
             }
         }
-        if slot == Slot::Main {
-            self.last_main_ms = ms;
-        }
+        self.record_render_ms(slot, r.key, ms);
         true
     }
 
@@ -2535,13 +2559,8 @@ impl Renderer {
                 self.thumbs_made += 1;
             }
             // (a preview taken from the cache says nothing about how long a render takes)
-            if slot == Slot::Main && r.quick.is_none() {
-                self.last_main_ms = ms;
-                if self.draft_keys.contains(&r.key) {
-                    self.last_draft_ms = Some(ms);
-                } else {
-                    self.last_full_ms = Some(ms);
-                }
+            if r.quick.is_none() {
+                self.record_render_ms(slot, r.key, ms);
             }
             changed = true;
         }

@@ -370,7 +370,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     // copied 1:1 (no resample in the pipeline, whose prefilter and bilinear pass soften detail near
     // the output's limit) and shrunk once, by the Lanczos display fit below.
     // (zoomed in under a window render it keeps this size: hidden there, a size of its own rendered it again)
-    let want = whole_frame_edge(app, interacting, &plan, native_long, texture_side);
+    let want = whole_frame_edge(app, interacting, draft, &plan, native_long, texture_side);
     // The short side is rounded, not truncated: a truncated box (2560 x 1706 for a 2560 x 1707
     // source) made the render a slightly anisotropic resample of its source, a 2-tap blur along
     // one axis only. A box that matches the source to rounding is rendered at exactly its size.
@@ -432,6 +432,16 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         Vec::new()
     };
     let windows = request_windows(app, &window_ctx, window_views);
+    if app.renderer.is_pending(Slot::Region) {
+        signal_foreground(&app.session);
+    }
+    // Wait briefly for a fast GPU zoom-window draft so zoomed-in slider edits land in the same frame.
+    #[cfg(not(target_arch = "wasm32"))]
+    if interacting && !windows.is_empty() {
+        let frame = ui.input(|i| i.predicted_dt).clamp(1.0 / 240.0, 1.0 / 30.0);
+        let budget = std::time::Duration::try_from_secs_f32(frame * 0.4).unwrap_or_default();
+        app.renderer.wait_for_draft_slot(ui.ctx(), &mut app.session, Slot::Region, budget);
+    }
     for slot in [Slot::Main, Slot::Before, Slot::Region, Slot::RegionBefore, Slot::Hover] {
         app.renderer.set_texture_zoom(slot, app.ui.zoom);
     }
@@ -571,10 +581,40 @@ fn loupe_paint_and_finish(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egu
     let drawn = draw_windows(app, &p, window_ctx, windows, [canvas, img_rect], (show_before, split), divider.at);
     // …or, zoomed in once the edit has settled, the finished full-size picture (#178)
     let full = full.filter(|_| hover_key.is_none());
+    let mut full_drawn = false;
     if let Some(level) = full {
         crate::full_picture::draw(app, &p, img_rect, level);
+        full_drawn = true;
+    } else if hover_key.is_none() && !split && !show_before && !split_view && !drawn.any {
+        // Keep the existing sharp full-size picture or zoomed window on screen during:
+        // 1) a click-zoom-out animation while `img_rect` is still larger than `Slot::Main`, or
+        // 2) the opening frames of a 100 % slider drag until the first `Slot::Region` draft arrives.
+        let main_long = app.renderer.textures.get(&Slot::Main).filter(|t| t.photo == id).map_or(0, |t| t.size[0].max(t.size[1]));
+        let img_long = img_rect.width().max(img_rect.height()) * ppp;
+        let zoom_out_anim = app.ui.zoom_anim && main_long > 0 && img_long > main_long as f32 * 1.05;
+        let drag_stand_in = app.session.interaction.is_some() && app.renderer.is_pending(Slot::Region);
+        if zoom_out_anim || drag_stand_in {
+            let ask = crate::full_picture::StandIn {
+                id,
+                native,
+                with_crop: !crop_tool,
+                img_rect,
+                visible: main_area.intersect(canvas),
+                ppp,
+                match_look: zoom_out_anim && !drag_stand_in,
+            };
+            if let Some(level) = crate::full_picture::stand_in_level(app, &ask) {
+                crate::full_picture::draw(app, &p, img_rect, level);
+                full_drawn = true;
+            } else if zoom_out_anim {
+                full_drawn = window::draw_zoom_out_window(&p.with_clip_rect(main_area.intersect(canvas)), app, window_ctx, img_rect);
+            }
+        }
     }
-    let drawn = WindowsDrawn { any: drawn.any || full.is_some(), shown: drawn.shown || full.is_some(), ..drawn };
+    if drawn.any {
+        crate::full_picture::drop_stale(app, id, !crop_tool, native);
+    }
+    let drawn = WindowsDrawn { any: drawn.any || full_drawn, shown: drawn.shown || full_drawn, ..drawn };
     let shown = shown_after_windows(shown, camera_full_drawn, drawn);
     app.loupe_shown = Some((id, shown));
     app.loupe_timing.observe(id, shown, now);
@@ -1208,9 +1248,19 @@ fn loupe_plan(app: &LightcraftApp, id: PhotoId, look: u64, sizes: crate::region:
 
 /// The whole-frame render's long edge. Zoomed in under a window it stays the size it is at Fit:
 /// it is hidden there, and a size of its own made every zoom in and back out render the whole
-/// photo twice (#174).
-fn whole_frame_edge(app: &LightcraftApp, interacting: bool, plan: &crate::region::LoupePlan, native_long: usize, texture_side: usize) -> usize {
-    if interacting {
+/// photo twice (#174). During a full-size GPU drag at Fit (`draft == Some(1.0)`), it keeps the
+/// same preview-level floor as at rest so `StageCache` (`sampled`, `lin`, `planes`, `masks`) is
+/// reused with no size jump between rest, drag, and release.
+fn whole_frame_edge(
+    app: &LightcraftApp,
+    interacting: bool,
+    draft: Option<f32>,
+    plan: &crate::region::LoupePlan,
+    native_long: usize,
+    texture_side: usize,
+) -> usize {
+    let gpu_fit_drag = interacting && plan.window_edge.is_none() && draft.is_some_and(|s| s >= 1.0);
+    if interacting && !gpu_fit_drag {
         plan.main_edge
     } else {
         // (a user's explicit Preview size below the preview level still caps it)
@@ -1406,7 +1456,10 @@ fn request_main(app: &mut LightcraftApp, ui: &egui::Ui, a: &LoupeAsk, [rw, rh]: 
             return;
         }
         let planes_for = job.clone();
-        app.renderer.request(Slot::Main, job, 100);
+        // When covered by a zoom window, `Slot::Main` runs behind `Slot::Region` (priority 101)
+        // so the visible 100 % window never waits behind the hidden whole-frame render.
+        let main_priority = if whole_draft { 100 } else { 96 };
+        app.renderer.request(Slot::Main, job, main_priority);
         request_planes(app, (Slot::Alpha, Slot::Main), &planes_for, a.tint);
         // the photo on screen and the next ones the loupe prepares come first: background preparation waits
         // while they are being made (only then: this runs every loupe frame, and renders already made ask for
@@ -2017,11 +2070,11 @@ fn clipping_overlay(app: &mut LightcraftApp, ctx: &egui::Context, p: &egui::Pain
     if !shadows && !highlights {
         return;
     }
-    let Some(t) = app.renderer.textures.get(&Slot::Main) else { return };
-    let Some(src) = t.pixels.clone() else { return };
-    let made_for = (t.key, t.size, shadows, highlights);
+    let Some((photo, key, size)) = app.renderer.textures.get(&Slot::Main).map(|t| (t.photo, t.key, t.size)) else { return };
+    let made_for = (key, size, shadows, highlights);
     if app.renderer.clip_overlay.as_ref().is_none_or(|o| o.made_for != made_for) {
-        let img = overlay_image(&src, shadows, highlights);
+        let Some(view) = app.renderer.view_pixels(Slot::Main, photo) else { return };
+        let img = overlay_image(&view.pixels, shadows, highlights);
         match app.renderer.clip_overlay.as_mut() {
             Some(o) => {
                 o.tex.set(img, egui::TextureOptions::NEAREST);

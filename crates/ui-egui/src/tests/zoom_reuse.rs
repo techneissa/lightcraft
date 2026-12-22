@@ -105,3 +105,41 @@ fn zooming_and_panning_a_photo_with_masks_and_spots_redoes_none_of_them() {
     redone.push(("Exposure at Fit, then 100 %", after.0 - before.0, after.1 - before.1));
     assert!(redone.iter().all(|(_, masks, spots)| (*masks, *spots) == (0, 0)), "masks built and spots drawn again: {redone:?}");
 }
+
+/// Clicking back to Fit from 100 % reuses the Fit render with zero new renders started, and
+/// during a slider drag with no scope open, the hover pixel readout does not start `Slot::Scopes`.
+#[test]
+fn click_zoom_out_starts_no_render_and_hover_readout_defers_during_drag() {
+    let fixture = RenderFixture::new("zoom-out-and-scopes", 1);
+    let app = LightcraftApp::new(fixture.session(), Services { png: None, ..Default::default() });
+    let mut h = Headless::new(app, [1400.0, 900.0], 1.0);
+    let r = h.request("ui.set", json!({"view": "detail", "right": "edit", "filmstrip": false}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(h.settle(crate::headless::HANG), "Fit settles");
+    let fit_key = h.app.renderer.wanted(Slot::Main).expect("Fit render");
+
+    // Zoom to 100 % and settle
+    view(&mut h, json!({"percent": 100}), [0.5, 0.5]);
+    assert!(h.app.region_view.is_some(), "window at 100 %");
+
+    // Zoom back out to Fit with click-zoom animation enabled: no render is started and Fit is reused
+    let started_before = h.app.renderer.started;
+    h.app.ui.zoom = crate::state::Zoom::Fit;
+    h.app.ui.zoom_anim = true;
+    h.step();
+    assert!(h.settle(crate::headless::HANG), "Fit zoom-out settles");
+    assert_eq!(h.app.renderer.wanted(Slot::Main), Some(fit_key), "Fit render reused");
+    assert_eq!(h.app.renderer.started, started_before, "zooming back to Fit starts no render");
+
+    // With pixel_values on and no scope open, hovering the photo during a slider drag does not start Slot::Scopes
+    h.app.ui.pixel_values = true;
+    assert!(h.app.ui.scopes.is_empty());
+    let img = h.app.image_rect.expect("image rect");
+    let center = img.center();
+    h.app.session.begin_interaction("Exposure").unwrap();
+    let _ = h.request("ui.move", json!({"x": center.x, "y": center.y}), T);
+    exec(&mut h, "develop.set", json!({"control": "light.exposure", "value": 0.4}));
+    h.step();
+    assert!(!h.app.renderer.is_pending(Slot::Scopes), "hover pixel readout defers Slot::Scopes during an active slider drag");
+    let _ = h.app.session.end_interaction();
+}

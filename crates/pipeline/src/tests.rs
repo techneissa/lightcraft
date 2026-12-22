@@ -1222,3 +1222,65 @@ fn overlay_alphas_all_shows_every_rendered_mask() {
     assert_eq!(img.data[15], [255; 4]);
     assert_eq!(img.data[5], [0, 0, 0, 255]);
 }
+
+/// Fast strided `colour_noise_memo` matches `local::white_balance` + `nrc_joint::noise_of_tiles`
+/// bit-for-bit across neutral and shifted white balance, and reuses the sampled tiles in `NoiseMemo`.
+#[test]
+fn colour_noise_memo_matches_direct_tiles() {
+    let src = colour_noise_scene(600, 400, 120);
+    let info = SourceInfo { raw: true, as_shot_temp: 5500.0, as_shot_tint: 0.0, ..Default::default() };
+    let memo = crate::NoiseMemo::default();
+    for (temp, tint) in [(5500.0, 0.0), (6800.0, 15.0), (4200.0, -20.0)] {
+        let mut s = DevelopSettings::default();
+        s.detail.nr_color = 25.0;
+        s.wb.mode = lightcraft_develop::WbMode::Custom;
+        s.wb.temp = temp;
+        s.wb.tint = tint;
+        // Windowed request forces `colour_noise_memo` to measure the full frame's tiles.
+        let req = RenderRequest { window: Some(crate::PixelWindow { x: 100, y: 80, w: 200, h: 160 }), ..RenderRequest::fit(600, 400) };
+        let p = crate::plan(&src, &info, &s, &req);
+        let got = crate::colour_noise_memo(&src, &info, &p, Some(&memo)).expect("noise model");
+        let (full, fw, fh) = &p.full;
+        let windows = crate::nrc_joint::tiles(*fw, *fh);
+        let mut tiles = full.sample_windows(&src, *fw, *fh, &windows);
+        for t in &mut tiles {
+            crate::local::white_balance(t, &info, &s);
+        }
+        let want = crate::nrc_joint::noise_of_tiles(&tiles);
+        assert_eq!(got.model.alpha, want.model.alpha, "temp={temp} tint={tint}");
+        assert_eq!(got.model.beta, want.model.beta, "temp={temp} tint={tint}");
+        assert_eq!(got.ymax, want.ymax, "temp={temp} tint={tint}");
+    }
+    let cache = crate::StageCache::default();
+    assert_eq!(cache.bytes(), 0);
+    let mut s = DevelopSettings::default();
+    s.detail.nr_color = 25.0;
+    let req = RenderRequest { window: Some(crate::PixelWindow { x: 100, y: 80, w: 200, h: 160 }), ..RenderRequest::fit(600, 400) };
+    let p = crate::plan(&src, &info, &s, &req);
+    assert!(crate::colour_noise_memo(&src, &info, &p, Some(&cache.noise)).is_some());
+    let tile_bytes = cache.noise.bytes();
+    assert!(tile_bytes > 0, "pre-WB noise tiles cached");
+    assert_eq!(cache.bytes(), tile_bytes, "StageCache::bytes counts pre-WB noise tiles");
+    cache.clear();
+    assert_eq!(cache.bytes(), 0);
+}
+
+/// A draft render with approximate colour NR must not pollute a subsequent full-quality render:
+/// the final render after a Temperature drag matches a fresh full render byte-for-byte.
+#[test]
+fn draft_colour_nr_does_not_pollute_full_render() {
+    let src = std::sync::Arc::new(colour_noise_scene(240, 160, 60));
+    let info = SourceInfo { raw: true, as_shot_temp: 5500.0, as_shot_tint: 0.0, ..Default::default() };
+    let cache = crate::StageCache::default();
+    let mut s = DevelopSettings::default();
+    s.detail.nr_color = 25.0;
+    s.wb.mode = lightcraft_develop::WbMode::Custom;
+    s.wb.temp = 6800.0;
+    s.wb.tint = 10.0;
+    let full_req = RenderRequest::fit(240, 160);
+    let draft_req = RenderRequest { quality: crate::Quality::Draft, ..full_req };
+    let _draft = crate::render_cached(&src, &info, &s, &draft_req, &cache);
+    let after_draft = crate::render_cached(&src, &info, &s, &full_req, &cache);
+    let fresh = render(&src, &info, &s, &full_req);
+    assert_eq!(after_draft.image, fresh.image, "full render after draft matches fresh full render");
+}
