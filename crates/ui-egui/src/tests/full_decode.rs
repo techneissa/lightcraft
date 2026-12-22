@@ -261,3 +261,45 @@ fn a_rest_at_fit_lets_the_original_go_until_the_next_zoom() {
     assert!(h.app.region_view.is_some_and(|v| v.photo == id), "the window at 100 % arrived");
     assert_eq!(decodes.full(), 2, "the zoom decoded it again");
 }
+
+// Given a stepping run in the Edit view, when the user stops stepping without sending any further input,
+// then full_decode schedules a repaint for the rest of PAUSE_SECS and starts automatically once it elapses
+#[test]
+fn stopping_a_stepping_run_schedules_repaint_and_starts_read_ahead() {
+    let fixture = RenderFixture::new("full-decode-step", 3);
+    let (mut h, decodes) = editing(&fixture);
+    let first = h.app.session.active().expect("first photo");
+    // Pre-warm the first photo's preview in single-photo view (where full_decode does not run) so
+    // landing back on it at the end of a stepping run renders from memory within a few frames.
+    assert_eq!(h.request("ui.set", json!({"view": "detail", "right": "none", "filmstrip": false}), T)["ok"], true);
+    assert!(h.settle(crate::headless::HANG));
+    assert_eq!(h.app.full_decode.started(), 0);
+
+    // Move to the third photo, switch to Edit, then step back twice (2 -> 1 -> 0) to record a stepping run.
+    for _ in 0..2 {
+        assert_eq!(h.request("engine.execute", json!({"command": "library.next"}), T)["ok"], true);
+    }
+    open_in_edit(&mut h);
+    h.step();
+    for _ in 0..2 {
+        assert_eq!(h.request("engine.execute", json!({"command": "library.previous"}), T)["ok"], true);
+        h.step();
+    }
+    assert_eq!(h.app.session.active(), Some(first), "back on the first photo");
+    assert!(
+        h.step_until(SETTLE, |h| {
+            !h.app.renderer.is_pending(crate::render::Slot::Main)
+                && h.app.renderer.textures.get(&crate::render::Slot::Main).is_some_and(|t| t.photo == first)
+        }),
+        "first photo rendered"
+    );
+    assert!(h.app.look_ahead.stepping_remaining(h.app.tick_now()).is_some(), "still inside the stepping run");
+    assert_eq!(h.app.full_decode.started(), 0, "deferred while stepping");
+    assert!(h.view.repaint_delay < Duration::MAX, "repaint scheduled for the rest of PAUSE_SECS");
+
+    // With no further user input, ticking frames wakes full_decode automatically once PAUSE_SECS + DWELL_SECS pass.
+    assert!(h.step_until(SETTLE, |h| h.app.full_decode.started() == 1 && !h.app.full_decode.busy()), "read-ahead started on its own");
+    assert!(h.settle(crate::headless::HANG));
+    assert!(h.app.session.media.has_source(first, SourceLevel::Full), "original decoded and cached");
+    assert_eq!(decodes.full(), 1);
+}

@@ -133,6 +133,13 @@ pub(crate) fn tick(app: &mut LightcraftApp, ctx: &egui::Context, id: PhotoId, at
         return;
     }
     let now = ctx.input(|i| i.time);
+    // (don't start a full-resolution original decode while the user is actively stepping through photos;
+    // wake once the stepping pause elapses so full-size decode starts without waiting for more input)
+    if let Some(remaining) = app.look_ahead.stepping_remaining(now) {
+        app.full_decode.resting = None;
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64((remaining + 0.01).max(0.01)));
+        return;
+    }
     let since = match app.full_decode.resting {
         Some((rid, t)) if rid == id => t,
         _ => {

@@ -85,7 +85,9 @@ mod keep_color_area;
 /// Fork (issue #294): what ⌥ shows while a Relight control is dragged.
 mod relight_alt;
 pub use look_ahead::LookAhead;
-pub(crate) use look_ahead::{Prepare, look_ahead};
+pub(crate) use look_ahead::Prepare;
+#[cfg(test)]
+pub(crate) use look_ahead::{look_ahead, look_ahead_with_thumb_edge};
 use masks::{RegionContext, RegionEdit, color_range_pick, depth_range_pick, mask_overlay, region_overlay};
 use prefetch::prefetch_neighbours;
 pub(crate) use retouch::spot_brush;
@@ -398,7 +400,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     if !interacting {
         // (what Settings ▸ Performance lets this mode prepare ahead)
         let prepare = prepare_ahead(app);
-        look_ahead(app, id, want.max(8), !crop_tool, prepare);
+        look_ahead::look_ahead_with_thumb_edge(app, id, want.max(8), filmstrip::thumb_edge(ppp), !crop_tool, prepare);
     }
     // (the Before render waits for a settled photo like the loupe's own)
     if !settling && (split || show_before || split_view) {
@@ -1460,6 +1462,9 @@ fn request_main(app: &mut LightcraftApp, ui: &egui::Ui, a: &LoupeAsk, [rw, rh]: 
         // so the visible 100 % window never waits behind the hidden whole-frame render.
         let main_priority = if whole_draft { 100 } else { 96 };
         app.renderer.request(Slot::Main, job, main_priority);
+        if app.renderer.is_pending(Slot::Main) {
+            app.renderer.yield_grid_thumbs(id);
+        }
         request_planes(app, (Slot::Alpha, Slot::Main), &planes_for, a.tint);
         // the photo on screen and the next ones the loupe prepares come first: background preparation waits
         // while they are being made (only then: this runs every loupe frame, and renders already made ask for
@@ -1788,7 +1793,8 @@ fn request_stand_in(app: &mut LightcraftApp, id: PhotoId, edge: usize, with_crop
     if app.renderer.textures.get(&Slot::Main).is_none_or(|t| t.photo != id)
         && let Some(q) = app.session.quick_view_job(id, edge.max(8), with_crop, camera_jpeg)
     {
-        app.renderer.request_quick(Slot::Preview, q, 110);
+        let q = if camera_jpeg { q } else { q.cached_small_only() };
+        app.renderer.request_quick(Slot::Preview, q, 99);
     }
 }
 

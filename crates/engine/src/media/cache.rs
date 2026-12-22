@@ -284,7 +284,7 @@ impl MediaCache {
             SourceLevel::Preview => {
                 self.previews.retain(|e| e.0 != id);
                 self.previews.push((id, img, tick));
-                let cap = if self.preview_capacity == 0 { 4 } else { self.preview_capacity };
+                let cap = if self.preview_capacity == 0 { 8 } else { self.preview_capacity };
                 while self.previews.len() > cap {
                     let oldest = self.previews.iter().enumerate().min_by_key(|(_, e)| e.2).map(|(i, _)| i).unwrap_or(0);
                     self.previews.remove(oldest);

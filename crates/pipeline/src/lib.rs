@@ -1175,9 +1175,10 @@ pub fn colour_noise_memo(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, memo: Op
     let noise = if lum.is_none() && !local_tone::enabled(info, s) {
         noise_from_wb_tiles(&sampled, local::wb_matrix_for(info, s))
     } else {
+        use rayon::prelude::*;
         let tiles: Vec<Rgb32f> = windows
-            .into_iter()
-            .zip(sampled.iter().cloned())
+            .into_par_iter()
+            .zip(sampled.par_iter().cloned())
             .map(|(t, mut img)| {
                 let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
                 let tile = Plan {

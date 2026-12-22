@@ -417,6 +417,7 @@ fn a_render_that_panics_fails_instead_of_never_answering() {
         embedded_on_disk: false,
         minimum_embedded_edge: None,
         small: None,
+        small_cache_only: false,
         cache_only: None,
     };
     let r = quick.run();
@@ -687,6 +688,7 @@ fn a_camera_jpeg_decoded_across_a_cache_clear_is_not_kept() {
             embedded_on_disk: on_disk,
             minimum_embedded_edge: None,
             small: None,
+            small_cache_only: false,
             cache_only: None,
         };
         // the user discards the cache while the job is on its way
@@ -704,6 +706,7 @@ fn a_camera_jpeg_decoded_across_a_cache_clear_is_not_kept() {
             embedded_on_disk: on_disk,
             minimum_embedded_edge: None,
             small: None,
+            small_cache_only: false,
             cache_only: None,
         };
         assert!(quick.run().rendered.is_ok());

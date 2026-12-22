@@ -40,12 +40,25 @@ pub struct QuickJob {
     pub minimum_embedded_edge: Option<usize>,
     /// Last resort: run this thumbnail job.
     pub small: Option<Box<RenderJob>>,
+    /// When set, [`Self::small`] only answers from its thumbnail cache and never decodes the file
+    /// from disk: a cold raw stand-in would spend ~1 s decoding at 512 px and starve the loupe's
+    /// own full-size render and neighbour prefetches.
+    pub small_cache_only: bool,
     /// The original's path and the check of whether it is online only: then only kept pictures answer (the cached
     /// renders and a kept embedded preview) and the file is never read ([`RenderJob::cache_only`]).
     pub cache_only: Option<(super::render::CacheOnly, String)>,
 }
 
 impl QuickJob {
+    /// Keep [`Self::small`] as a cache lookup only for file-backed photos (procedural demo scenes
+    /// still draw their quick stand-in).
+    pub fn cached_small_only(mut self) -> Self {
+        if self.small.as_ref().is_some_and(|j| matches!(j.origin, Source::File { .. })) {
+            self.small_cache_only = true;
+        }
+        self
+    }
+
     /// The stand-in, from the first source that has one. A panic inside is this job's failure
     /// (see [`RenderJob::run`]).
     pub fn run(self) -> RenderResult {
@@ -133,9 +146,17 @@ impl QuickJob {
             }
         }
         if let Some(job) = self.small.filter(|_| !cache_only()) {
-            let r = job.run();
-            if r.rendered.is_ok() || embedded_fallback.is_none() {
-                return RenderResult { request_id, key, quick: Some(QuickSource::Small), ..r };
+            if self.small_cache_only {
+                if let Some((cache, k)) = &job.cache
+                    && let Some(img) = cache.get_at(job.cache_generation, *k)
+                {
+                    return done(rendered(Arc::unwrap_or_clone(img)), Some(QuickSource::Small));
+                }
+            } else {
+                let r = job.run();
+                if r.rendered.is_ok() || embedded_fallback.is_none() {
+                    return RenderResult { request_id, key, quick: Some(QuickSource::Small), ..r };
+                }
             }
         }
         if let Some(image) = embedded_fallback {
@@ -234,5 +255,44 @@ fn header_info(p: &Photo) -> SourceInfo {
         }
     } else {
         SourceInfo::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Session;
+    use lightcraft_catalog::{MediaKind, Op};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn cached_small_only_returns_cached_thumbnail_and_skips_cold_decode() {
+        let mut session = Session::new();
+        let loads = Arc::new(AtomicUsize::new(0));
+        let l = loads.clone();
+        session.media.file_loader = Some(Arc::new(move |_, _, _, _| {
+            l.fetch_add(1, Ordering::SeqCst);
+            Ok((lightcraft_raster::Rgb32f::filled(8, 8, [0.4; 3]), Default::default()))
+        }));
+        let mut raw = Photo::new(PhotoId(1), Source::File { path: "cold.arw".into() }, "cold.arw", "ARW", 6000, 4000, "2026-01-01");
+        raw.kind = MediaKind::Raw;
+        raw.develop = Arc::new(raw.camera_defaults());
+        session.catalog.apply(Op::AddPhoto { photo: Box::new(raw) }).unwrap();
+
+        // Cold file: cached_small_only never invokes file_loader.
+        let cold = session.quick_view_job(PhotoId(1), 1024, true, false).unwrap().cached_small_only();
+        let res = cold.run();
+        assert!(res.rendered.is_err(), "cold file has no cached stand-in");
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "cold file must not be decoded");
+
+        // Warm thumbnail cache: cached_small_only serves the cached thumbnail immediately.
+        let thumb = session.thumb_job(PhotoId(1), 512).unwrap();
+        let (cache, key) = thumb.cache.clone().unwrap();
+        cache.put(key, Arc::new(Rgba8::filled(4, 4, [120, 80, 40, 255])));
+        let warm = session.quick_view_job(PhotoId(1), 1024, true, false).unwrap().cached_small_only();
+        let res = warm.run();
+        assert_eq!(res.quick, Some(QuickSource::Small));
+        assert!(res.rendered.is_ok());
+        assert_eq!(loads.load(Ordering::SeqCst), 0, "served from cache without decoding");
     }
 }

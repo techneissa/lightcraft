@@ -376,6 +376,7 @@ impl Frame {
     /// [`Frame::sample`] of each of `windows` of this frame at its `full_w × full_h` output size: the
     /// same pixels, with the source oriented and prefiltered once for all of them rather than per window.
     pub fn sample_windows(&self, src: &Rgb32f, full_w: usize, full_h: usize, windows: &[crate::PixelWindow]) -> Vec<Rgb32f> {
+        use rayon::prelude::*;
         let oriented = if self.orient == Orientation::Normal { None } else { Some(src.oriented(self.orient)) };
         let o = oriented.as_ref().unwrap_or(src);
         let plans: Vec<(Frame, SamplePlan)> = windows
@@ -392,7 +393,6 @@ impl Frame {
                 bases.push((dims, resize(o, dims.0, dims.1, self.downscale)));
             }
         }
-        use rayon::prelude::*;
         plans
             .into_par_iter()
             .zip(windows.par_iter())
