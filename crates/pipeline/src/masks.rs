@@ -15,7 +15,17 @@ use crate::for_rows;
 use crate::geometry::Frame;
 
 mod fork;
-pub use fork::*;
+pub use fork::{
+    AUTO_MEDIAN_LONG, AlphaCache, AlphaKeys, AutoColor, AutoRef, AutoRefs, BRUSH_ENTRIES, BrushCache, BrushCtx, KEPT_ALPHA_BYTES, KEPT_ALPHAS,
+    MaskAlpha, MaskWant, PlanesAsk, PlanesOut, REFINE_EPS, REFINED, alpha_key, auto_color, brush_base, brush_chain, color_range,
+    color_range_tolerance, dab_sample, depth_range_weight, evaluate_alpha, evaluate_alpha_guided, evaluate_alpha_guided_depth, evaluate_cached,
+    evaluate_cached_with_depth, evaluate_one_with_depth, grid, guide_plane, guided_color, held_brush, mask_evaluations, mask_passes, median_at,
+    median_radius, note_evaluation, note_pass, note_stroke, planes_signature, radial_falloff, rasterize_brush, reads, reads_depth, refine_band,
+    refine_guide, refine_mix, refine_moves, refine_reach, refine_sigma, search_reach, shape_alpha_guided, shape_alpha_with_depth, strokes_rasterized,
+    uses_guide, wanted,
+};
+use fork::{amount_of, auto_edge, brush, clip_to, key, people, sample_coverage};
+pub(crate) use fork::{edge_drawn, tonemap_for_select};
 
 /// What an embedded segmentation matte selects.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

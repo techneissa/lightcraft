@@ -15,7 +15,12 @@ use crate::tone::{SliderModel, ToneMap};
 use crate::{Prepared, SourceInfo, for_rows};
 
 mod fork;
-pub use fork::*;
+pub use fork::{
+    MASK_GRADING, MASK_GRADING_TERMS, MASK_RECOLOR, VIG_V3_DARK_CURVE, VIG_V3_DARK_STOPS, VIG_V3_LIGHT, effect_terms, effect_terms_with,
+    upstream_slider_easing, vignette_dark_factor,
+};
+use fork::{encode_pixel, grade_pixel, recolor_pixel, vignette_pixel};
+pub(crate) use fork::{local_temp_tint, local_whites_blacks, scaled_terms, shadows_highlights_delta};
 
 // Fork (`fork/slider-strength.md`): the sharpening helpers are the fork's process V3 ones (`sharpen_mask_weight(…, v3)`,
 // `sharpen_gain(radius)`, `sharpen_mix`), ported into craft-develop; upstream's #757 ones are not taken.

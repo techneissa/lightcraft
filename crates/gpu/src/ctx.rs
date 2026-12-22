@@ -3,7 +3,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 mod fork;
-pub use fork::*;
+pub(crate) use fork::BAND_BUDGET;
+#[cfg(test)]
+use fork::THREAD_BYTES;
+pub use fork::readbacks;
+#[cfg(test)]
+pub(crate) use fork::thread_bytes;
+use fork::{HIGH, READBACKS};
 
 /// A kernel module: WGSL source, its storage bindings (name, writable, element type) after the
 /// parameter block `P` (binding 0), and its entry points.

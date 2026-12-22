@@ -13,7 +13,13 @@ pub mod segmask;
 pub mod settings;
 
 pub use controls::{CONTROLS, ControlSpec, KelvinScale, Section, Track};
-pub use fork::*;
+#[cfg(any(test, feature = "test-hooks"))]
+pub use fork::hash64_calls;
+pub use fork::{
+    ColorSwap, Glare, GlareStroke, KeepColor, LOOK_KNOTS, MAX_SWAPS, ReflectionArea, ReflectionMode, ResidualLook, SpotArea, SpotCircle, SwapArea,
+    adaptive, color_swap, keep_color, mask_presets, reflection_area, relight, relight_effects, relight_kinds, relight_presets, relight_water,
+    residual_look, retouch, spot_area, spot_circle,
+};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups, preset_settings};
 pub use segmask::{SegMask, with_grid_interner};
 pub use settings::*;

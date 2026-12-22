@@ -78,7 +78,15 @@ pub mod visualize;
 
 pub use curve::{PARAM_AMOUNTS, PARAM_LUT, ParametricCurve};
 pub use curve_stage::ParametricGraph;
-pub use fork::*;
+#[cfg(test)]
+pub(crate) use fork::tests_learned_fill;
+pub use fork::{
+    ColourNote, LinKeys, LocalUnavailable, MacosUnavailable, NoiseMemo, color_match, color_range_box, color_swap, decontam, draft_fast_colour_nr,
+    find, keep_color, kept_budget, learned_fill, lin_cpu_pre_retouch, mask_planes, noise_measured, note_noise_measured, official_stages, recolor,
+    relight, relight_sky, reshape_step, residual_look, retouch_effect, retouch_step, spot_area, spot_lasso, spots_keep, spots_learned, spots_scale,
+};
+use fork::{PlanesJob, PreparedCpu, labs_in, noise_from_wb_tiles, window_halos};
+pub(crate) use fork::{learned_resample, native_long, relight_drawn, spots_on_source};
 pub use output::{DeepImage, DeepSamples, DisplaySpace, OutputDepth, OutputSpace, OutputTrc, Proof, ProofLut, proof_profile, register_proof_profile};
 pub use visualize::{MaskView, Overlay};
 

@@ -40,7 +40,15 @@ mod exit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod faces;
 mod fork;
-pub use fork::*;
+use fork::preference;
+#[cfg(not(target_arch = "wasm32"))]
+pub use fork::{
+    FrameNote, HostData, TILE, device_fits, drafts_resampled, edge_uploads, host_of, keep_host, linear_stages_made, mask_planes, readbacks,
+    render_display_for, retouch_full_upload, take_frame_note, tiles_rendered,
+};
+pub use fork::{StageParts, set_band_budget, set_enabled_here, stage_parts, try_render_fit, try_render_shared};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use fork::{decontam, dirty, masks, pre_retouch, spots_keep};
 #[cfg(all(feature = "denoise", not(target_arch = "wasm32")))]
 pub mod nn;
 #[cfg(not(target_arch = "wasm32"))]

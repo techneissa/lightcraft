@@ -3,7 +3,13 @@
 //! view exactly like [`lightcraft_pipeline::StageCache`] (same keys, see [`lightcraft_pipeline::Plan`]).
 
 mod fork;
-pub use fork::*;
+pub(crate) use fork::{BOX_DIRECT_MAX, FLUSH_PASSES, JointBand, KeptSpots, clamp_rgb, cpu_spots, joint_halo, linear_on_device};
+use fork::{
+    Linear, SourceCut, ViewAt, apply_mask_cut, band_rows, can_band, dirty_mask_plan, draft_from, effect_pre, finish_params, fit_on_device,
+    frame_fits, linear_or_drafted, over_limit, pack_tex_buf, planes_stage, record_histogram, rect_contains, retouch_effect, sample_stage,
+    whole_source,
+};
+pub use fork::{Want, device_fits, drafts_resampled, linear_stages_made};
 mod lens_blur;
 
 use std::sync::{Arc, Mutex, Weak};

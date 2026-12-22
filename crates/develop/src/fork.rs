@@ -1,4 +1,5 @@
-//! The fork's own modules and code of this crate, kept out of official's `lib.rs`: a new module of the fork goes here.
+//! The fork's own modules and code of this crate, kept out of official's `lib.rs`: a new module of the fork goes here,
+//! and its name in the `use fork::{…}` list there.
 
 #[path = "adaptive.rs"]
 pub mod adaptive;

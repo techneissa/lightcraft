@@ -29,7 +29,8 @@ use crate::colorops::PointK;
 use crate::{Plan, for_rows};
 
 mod fork;
-pub use fork::*;
+pub use fork::{EFFECT_GLOW, depth_map_view};
+use fork::{mask_range_view, retouch_effect};
 
 /// A diagnostic view of a render.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
