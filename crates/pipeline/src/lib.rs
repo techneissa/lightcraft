@@ -1115,43 +1115,114 @@ pub fn colour_noise(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<nrc
     NOISE_MEASURED.with(|c| c.set(c.get().wrapping_add(1)));
     let t = profiling().then(std::time::Instant::now);
     let (lum, _) = local::nr_params(s, p.detail_scale);
-    // the source oriented and prefiltered once for all tiles
-    let sampled = full.sample_windows(src, *fw, *fh, &windows);
-    let tiles: Vec<Rgb32f> = windows
-        .into_iter()
-        .zip(sampled)
-        .map(|(t, mut img)| {
-            let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
-            let tile = Plan {
-                settings: Cow::Borrowed(s),
-                frame,
-                w: t.w,
-                h: t.h,
-                eyes: Vec::new(),
-                fixed_air: None,
-                keep: None,
-                mattes: None,
-                recolor: Vec::new(),
-                lens_subject: None,
-                full: p.full.clone(),
-                retouch_analysis: None,
-                spots_at: spots_scale::At::default(),
-                relight: None,
-                depth: None,
-                frame_context: None,
-                ..*p
-            };
-            local_tone::apply(&mut img, info, &tile);
-            local::white_balance(&mut img, info, s);
-            local::apply_nr(&mut img, lum, None);
-            img
-        })
-        .collect();
-    let noise = nrc_joint::noise_of_tiles(&tiles);
+    let total_len: usize = windows.iter().map(|w| w.w * w.h).sum();
+    let stride = nrc_joint::noise_sample_stride(total_len);
+    let tile_count = windows.len();
+    let samples = if lum.is_none() && !local_tone::enabled(info, s) {
+        let wb = local::wb_matrix_for(info, s);
+        full.sample_noise_tiles(src, *fw, *fh, &windows, stride, wb)
+    } else {
+        None
+    };
+    let noise = match samples {
+        Some(samples) => {
+            if samples.is_empty() {
+                nrc_joint::JointNoise { model: local::NrcNoise { alpha: [0.0; 3], beta: [1e-14; 3] }, ymax: [0.0; 3], tolerance: 1.0 }
+            } else {
+                nrc_joint::noise_from_samples(samples)
+            }
+        }
+        None => {
+            use rayon::prelude::*;
+            // the source oriented and prefiltered once for all tiles
+            let sampled = full.sample_windows(src, *fw, *fh, &windows);
+            let per_tile: Vec<Vec<nrc_joint::NoiseSample>> = windows
+                .into_par_iter()
+                .zip(sampled.into_par_iter())
+                .map(|(t, mut img)| {
+                    let frame = if (t.w, t.h) == (*fw, *fh) { full.clone() } else { full.window(*fw, *fh, t) };
+                    let tile = Plan {
+                        settings: Cow::Borrowed(s),
+                        frame,
+                        w: t.w,
+                        h: t.h,
+                        eyes: Vec::new(),
+                        fixed_air: None,
+                        keep: None,
+                        mattes: None,
+                        recolor: Vec::new(),
+                        lens_subject: None,
+                        full: p.full.clone(),
+                        retouch_analysis: None,
+                        spots_at: spots_scale::At::default(),
+                        relight: None,
+                        depth: None,
+                        frame_context: None,
+                        ..*p
+                    };
+                    local_tone::apply(&mut img, info, &tile);
+                    local::white_balance(&mut img, info, s);
+                    local::apply_nr(&mut img, lum, None);
+                    tile_noise_samples(&img, stride)
+                })
+                .collect();
+            let cap: usize = per_tile.iter().map(Vec::len).sum();
+            let mut all = Vec::with_capacity(cap);
+            for mut v in per_tile {
+                all.append(&mut v);
+            }
+            if all.is_empty() {
+                nrc_joint::JointNoise { model: local::NrcNoise { alpha: [0.0; 3], beta: [1e-14; 3] }, ymax: [0.0; 3], tolerance: 1.0 }
+            } else {
+                nrc_joint::noise_from_samples(all)
+            }
+        }
+    };
     if let Some(t) = t {
-        eprintln!("    nr colour noise model ({} tiles): {:.0} ms", tiles.len(), t.elapsed().as_secs_f64() * 1e3);
+        eprintln!("    nr colour noise model ({tile_count} tiles): {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
     }
     Some(noise)
+}
+
+/// Extract joint-NR noise samples from one linear-RGB tile without converting unvisited pixels to YUV.
+fn tile_noise_samples(img: &Rgb32f, stride: usize) -> Vec<nrc_joint::NoiseSample> {
+    let (w, h) = (img.width, img.height);
+    if w < 3 || h < 3 {
+        return Vec::new();
+    }
+    let yuv = |idx: usize| -> Option<[f32; 3]> {
+        let c = *img.data.get(idx)?;
+        let y = lightcraft_color::luminance_2020(c);
+        Some([y, c[0] - y, c[2] - y])
+    };
+    let mut out = Vec::with_capacity(img.len().div_ceil(stride));
+    for index in (0..img.len()).step_by(stride) {
+        let (x, y) = (index % w, index / w);
+        if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+            continue;
+        }
+        let Some(c) = yuv(index) else { continue };
+        let mut residual = [[0.0f32; 3]; 3];
+        let mut brightness = 0.0;
+        let mut valid = true;
+        for (scale, delta) in [1usize, 2, 4].into_iter().enumerate() {
+            let d = delta.min(x).min(y).min(w - x - 1).min(h - y - 1);
+            let neighbours = [index - d, index + d, index - d * w, index + d * w];
+            let mut m = [0.0f32; 3];
+            for n in neighbours {
+                if let Some(p) = yuv(n) {
+                    m = std::array::from_fn(|i| m[i] + 0.25 * p[i]);
+                }
+            }
+            residual[scale] = std::array::from_fn(|i| (c[i] - m[i]).powi(2));
+            brightness += m[0] / 3.0;
+            valid &= c.iter().chain(m.iter()).all(|v| v.is_finite());
+        }
+        if valid {
+            out.push((brightness.max(0.0), residual));
+        }
+    }
+    out
 }
 
 /// Whether the scene-linear stage needs work only the CPU does (defringe, spot removal).

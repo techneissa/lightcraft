@@ -119,9 +119,10 @@ fn fs_load<T>(path: &str, max_edge: usize, options: LoadOptions, load: impl FnOn
     let len = std::fs::metadata(path).map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX)).unwrap_or(0);
     let weight = len.saturating_mul(if max_edge <= crate::media::SourceLevel::Thumb.max_edge() { 3 } else { 6 });
     let gate = crate::memory::work_gate();
-    let permit = if crate::memory::is_background() { gate.acquire(weight) } else { gate.acquire_urgent(weight) };
+    let permit = gate.acquire_for_current(weight);
     let bytes = crate::read_file::read_regular(path, crate::read_file::MAX_MEDIA_BYTES).map_err(|e| format!("{path}: {e}"))?;
     let _permit = macos_permit(gate, permit, weight, &bytes, max_edge, options);
+    crate::media::shared_decode::mark_decoding();
     let r = load(bytes);
     // the file, the samples and the intermediate images are gone: give their pages back
     crate::memory::release();
@@ -171,7 +172,7 @@ pub(super) fn macos_permit<'g>(
     match load_weight(own, bytes, macos_edge, options, lightcraft_macraw::available(), gate.usage().1) {
         Some(weight) => {
             drop(permit);
-            gate.acquire(weight)
+            gate.acquire_priority(weight)
         }
         None => permit,
     }

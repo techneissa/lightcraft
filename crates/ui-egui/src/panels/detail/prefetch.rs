@@ -24,8 +24,9 @@ use super::look_ahead::BEHIND;
 use super::{LightcraftApp, fit_rect, output_px, prep_mode};
 use crate::render::Slot;
 
-/// Neighbour prefetch: below on-screen thumbnails, above background thumbnail refreshes.
-const PRIORITY: u32 = 4;
+/// Neighbour prefetch: below the loupe's own views (90–105), above grid and filmstrip thumbnails
+/// (5–10) so the next sharp photo is never starved behind a folder's cold thumbnails.
+const PRIORITY: u32 = 50;
 /// Photos prepared ahead at once at a calm pace (each render spreads over the cores already): the others wait, so the
 /// photo the user steps to next finds a worker free.
 const CALM_AT_ONCE: usize = 2;
@@ -195,7 +196,7 @@ pub(super) fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_are
     // what is wanted, and a cached one would leave the photo undecoded)
     let develop = mode == lightcraft_engine::prep::Mode::Develop;
     let mut room = plan.at_once.saturating_sub(app.renderer.prefetches_pending());
-    for (at, nid) in todo {
+    for (rank, (at, nid)) in todo.into_iter().enumerate() {
         if room == 0 {
             break;
         }
@@ -217,7 +218,7 @@ pub(super) fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_are
             continue;
         }
         room -= 1;
-        app.renderer.prefetch(n, job, PRIORITY);
+        app.renderer.prefetch(n, job, PRIORITY.saturating_sub(rank as u32));
     }
 }
 

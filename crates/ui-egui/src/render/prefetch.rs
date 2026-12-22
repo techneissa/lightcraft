@@ -43,7 +43,7 @@ pub(crate) struct MainOut {
 }
 
 /// What a [`Slot::Prefetch`] was last asked for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Asked {
     /// The job's key.
     pub key: u64,
@@ -54,11 +54,27 @@ pub(crate) struct Asked {
     pub size: [usize; 2],
     /// When it went to the workers (`None`: nothing was rendered, the photo's kept view already covered it).
     pub at: Option<web_time::Instant>,
+    /// Set when the loupe adopts this running prefetch: promotes it past background memory-gate waits.
+    pub urgent: Arc<AtomicBool>,
+    /// True while this prefetch is parked on the memory gate (or behind a gated decode) and has not
+    /// started decoding yet: the loupe does not wait on a parked prefetch.
+    pub waiting: Arc<AtomicBool>,
+    /// Set to cancel this prefetch if the loupe decides to render the photo itself instead.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl Asked {
-    fn of(job: &RenderJob, at: Option<web_time::Instant>) -> Asked {
-        Asked { key: job.key, photo: job.photo, view: job.view_cache.as_ref().map(|(_, k)| *k), size: [job.request.max_w, job.request.max_h], at }
+    fn of(job: &RenderJob, at: Option<web_time::Instant>, urgent: Arc<AtomicBool>, waiting: Arc<AtomicBool>, stop: Arc<AtomicBool>) -> Asked {
+        Asked {
+            key: job.key,
+            photo: job.photo,
+            view: job.view_cache.as_ref().map(|(_, k)| *k),
+            size: [job.request.max_w, job.request.max_h],
+            at,
+            urgent,
+            waiting,
+            stop,
+        }
     }
 }
 
@@ -80,10 +96,14 @@ impl Renderer {
         if self.prefetch_asked(slot, job.key) {
             return;
         }
-        self.prefetched.insert(slot, Asked::of(&job, Some(web_time::Instant::now())));
+        let urgent = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        self.prefetched.insert(slot, Asked::of(&job, Some(web_time::Instant::now()), urgent.clone(), waiting.clone(), stop.clone()));
         self.note_request(slot, job.key, priority, "prefetch requested", || render_subject(slot, job.photo, Some(&job.origin)));
         self.pending.insert(slot, (job.key, priority));
         job.request_id = lightcraft_preview::next_tick();
+        let job = job.with_stop(stop);
         self.requests.insert(
             slot,
             Requested { look: Some((geometry_look(&job.settings), job.request.apply_crop)), id: job.request_id, source: Some(job.origin.clone()) },
@@ -101,7 +121,7 @@ impl Renderer {
             priority,
             Box::new(move || Finished {
                 look: None,
-                result: lightcraft_engine::memory::in_background(|| job.run()),
+                result: lightcraft_engine::memory::in_background_tracked(urgent, waiting, || job.run()),
                 color: None,
                 full: None,
                 then: None,
@@ -114,7 +134,8 @@ impl Renderer {
     /// Note `job` as asked for in `slot` without rendering it: the photo's kept view already covers it (#223).
     pub fn prefetch_covered(&mut self, slot: Slot, job: &RenderJob) {
         self.decided(|| format!("{}: not prefetched, its kept view already covers it", render_subject(slot, job.photo, Some(&job.origin))));
-        self.prefetched.insert(slot, Asked::of(job, None));
+        self.prefetched
+            .insert(slot, Asked::of(job, None, Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false))));
     }
 
     /// Prepared-ahead jobs ([`Slot::Prefetch`]) queued or running.
@@ -153,7 +174,8 @@ impl Renderer {
     /// renders of one look, the smaller finishing last over the larger: #223). A prefetch of it still queued is
     /// dropped (the loupe's own render goes first), and one running too long is not waited for.
     pub fn adopt_prefetch(&mut self, photo: PhotoId, view: Hash128, fit: [usize; 2]) -> bool {
-        let Some((slot, asked)) = self.prefetched.iter().find(|(s, a)| a.photo == photo && self.pending.contains_key(*s)).map(|(s, a)| (*s, *a))
+        let Some((slot, asked)) =
+            self.prefetched.iter().find(|(s, a)| a.photo == photo && self.pending.contains_key(*s)).map(|(s, a)| (*s, a.clone()))
         else {
             return false;
         };
@@ -162,8 +184,16 @@ impl Renderer {
             self.decided(|| format!("{}: abandoned, the loupe renders the photo itself", render_subject(slot, photo, None)));
             return false;
         }
+        if asked.waiting.load(Ordering::Acquire) {
+            asked.stop.store(true, Ordering::Relaxed);
+            return false;
+        }
         let fresh = asked.at.is_some_and(|at| at.elapsed().as_secs_f64() < ADOPT_LIMIT_SECS);
-        fresh && asked.view == Some(view) && covers((asked.size[0], asked.size[1]), fit)
+        let adopt = fresh && asked.view == Some(view) && covers((asked.size[0], asked.size[1]), fit);
+        if adopt {
+            lightcraft_engine::memory::promote_background(&asked.urgent);
+        }
+        adopt
     }
 
     /// How long a prefetch render takes (s), averaged over the recent ones (`None` before the first): the loupe plans how
@@ -296,6 +326,10 @@ mod tests {
         assert!(r.adopt_prefetch(PhotoId(1), view, [900, 600]), "running: its view is the loupe's picture");
         assert!(!r.adopt_prefetch(PhotoId(1), view, [1800, 1200]), "smaller than the loupe draws: not waited for");
         assert!(!r.adopt_prefetch(PhotoId(2), view, [900, 600]), "another photo");
+        // Parked at the memory gate: the loupe renders the photo itself instead of waiting behind it.
+        r.prefetched.get(&Slot::Prefetch(1)).unwrap().waiting.store(true, Ordering::Release);
+        assert!(!r.adopt_prefetch(PhotoId(1), view, [900, 600]), "parked prefetch is not waited for");
+        assert!(r.prefetched.get(&Slot::Prefetch(1)).unwrap().stop.load(Ordering::Relaxed), "parked prefetch is told to stop");
     }
 
     /// The loupe's renders asked for, as (photo, told to stop), oldest first.

@@ -52,6 +52,11 @@ pub(super) fn film_label(name: &str) -> String {
     if name.chars().nth(14).is_some() { format!("{}…", name.chars().take(13).collect::<String>()) } else { name.to_string() }
 }
 
+/// The thumbnail long edge the filmstrip requests for display pixel scale `ppp`.
+pub(super) fn thumb_edge(ppp: f32) -> usize {
+    (256.0 * ppp.min(2.0) / 2.0) as usize * 2
+}
+
 /// Draw the horizontal filmstrip in `r`: selectable thumbnail cells with names and format when
 /// film names are on, badges when film badges are on, and stack counts, following the active
 /// photo and scrolling sideways with the wheel. Clicks select: Command toggles and Shift extends
@@ -133,7 +138,7 @@ pub(crate) fn filmstrip(app: &mut LightcraftApp, ui: &mut egui::Ui, r: Rect) {
                     p.text(pos2(cr.right() - 8.0, cr.top() + 10.0), Align2::RIGHT_CENTER, &ph.format, t.semibold(8.5), t.text_dim);
                 }
                 let img_area = Rect::from_min_max(cr.min + vec2(10.0, 22.0), cr.max - vec2(10.0, 8.0));
-                crate::panels::grid::request_thumb(app, *id, (256.0 * ppp.min(2.0) / 2.0) as usize * 2, 8);
+                crate::panels::grid::request_thumb(app, *id, thumb_edge(ppp), 8);
                 let mut badge = None;
                 if let Some(photo) = app.session.catalog.photo(*id).cloned() {
                     // The badge bar sits at one height in every cell and the photo (or its placeholder) is fitted above

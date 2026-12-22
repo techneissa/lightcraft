@@ -34,7 +34,7 @@ mod quick;
 mod render;
 mod session;
 mod settings_hash;
-mod shared_decode;
+pub(crate) mod shared_decode;
 mod smart_editing;
 mod source;
 

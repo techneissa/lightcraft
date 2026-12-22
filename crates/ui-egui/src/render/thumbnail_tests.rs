@@ -2885,3 +2885,45 @@ fn a_thumbnail_error_after_an_online_only_quick_answer_replaces_it() {
     finish(&mut app, &work, &ctx, slot, result);
     assert_eq!(app.renderer.thumb_failure(id), Some("bad header"));
 }
+
+#[test]
+fn yield_grid_thumbs_drops_other_grid_thumbs_and_view_wanted_but_keeps_active_and_prefetch() {
+    let (mut app, _ctx) = raw_loupe(3);
+    app.renderer.offload = None;
+    app.renderer.pool = JobPool::new(0);
+    // Queue grid thumbnails (priority 10) for photos 1 and 2, plus a filmstrip thumb (priority 8)
+    // and a neighbour prefetch (priority 50) for photo 2.
+    let thumb1 = app.session.thumb_job(PhotoId(1), 512).unwrap();
+    let thumb2 = app.session.thumb_job(PhotoId(2), 512).unwrap();
+    let thumb3 = app.session.thumb_job(PhotoId(3), 512).unwrap();
+    let pref2 = app.session.render_job(PhotoId(2), 1024, 1024, false, true).unwrap();
+    app.renderer.request(Slot::Thumb(PhotoId(1)), thumb1, 10);
+    app.renderer.request(Slot::Thumb(PhotoId(2)), thumb2, 10);
+    app.renderer.request(Slot::Thumb(PhotoId(3)), thumb3, 8);
+    app.renderer.prefetch(Slot::Prefetch(0), pref2, 50);
+    let w1 = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let w2 = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    app.renderer.view_wanted.insert(PhotoId(1), w1.clone());
+    app.renderer.view_wanted.insert(PhotoId(2), w2.clone());
+
+    app.renderer.yield_grid_thumbs(PhotoId(1));
+
+    assert!(app.renderer.is_pending(Slot::Thumb(PhotoId(1))), "active photo's thumb stays");
+    assert!(!app.renderer.is_pending(Slot::Thumb(PhotoId(2))), "unrelated grid thumb dropped");
+    assert!(app.renderer.is_pending(Slot::Thumb(PhotoId(3))), "low-priority filmstrip thumb stays");
+    assert!(app.renderer.is_pending(Slot::Prefetch(0)), "neighbour prefetch stays");
+    assert!(app.renderer.view_wanted.contains_key(&PhotoId(1)), "active photo's view_wanted stays");
+    assert!(w1.load(std::sync::atomic::Ordering::SeqCst), "active photo's view_wanted stays true");
+    assert!(!app.renderer.view_wanted.contains_key(&PhotoId(2)), "other photo's view_wanted cleared");
+    assert!(!w2.load(std::sync::atomic::Ordering::SeqCst), "other photo's view_wanted cancelled");
+}
+
+#[test]
+fn look_ahead_uses_filmstrip_thumb_bucket_below_prefetch_priority() {
+    let (mut app, _ctx) = raw_loupe(3);
+    crate::panels::detail::look_ahead_with_thumb_edge(&mut app, PhotoId(1), 1024, 512, true, ALL);
+    assert_eq!(app.renderer.thumb_bucket(PhotoId(2)), Some(512), "uses caller's filmstrip bucket");
+    let thumb_prio =
+        app.renderer.pending.get(&Slot::Thumb(PhotoId(2))).or_else(|| app.renderer.pending.get(&Slot::ThumbQuick(PhotoId(2)))).map(|p| p.1);
+    assert!(thumb_prio.is_some_and(|p| p < 50), "look-ahead thumb priority {thumb_prio:?} must sit below neighbour prefetch (50)");
+}

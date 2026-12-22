@@ -376,6 +376,7 @@ impl Frame {
     /// [`Frame::sample`] of each of `windows` of this frame at its `full_w × full_h` output size: the
     /// same pixels, with the source oriented and prefiltered once for all of them rather than per window.
     pub fn sample_windows(&self, src: &Rgb32f, full_w: usize, full_h: usize, windows: &[crate::PixelWindow]) -> Vec<Rgb32f> {
+        use rayon::prelude::*;
         let oriented = if self.orient == Orientation::Normal { None } else { Some(src.oriented(self.orient)) };
         let o = oriented.as_ref().unwrap_or(src);
         let plans: Vec<(Frame, SamplePlan)> = windows
@@ -393,16 +394,139 @@ impl Frame {
             }
         }
         plans
-            .into_iter()
-            .zip(windows)
+            .par_iter()
+            .zip(windows.par_iter())
             .map(|((frame, plan), t)| {
                 let base = match plan.prefilter.and_then(|dims| bases.iter().find(|b| b.0 == dims)) {
                     Some(b) => std::borrow::Cow::Borrowed(&b.1),
                     None => std::borrow::Cow::Borrowed(o),
                 };
-                frame.sample_base(base, plan, t.w, t.h)
+                frame.sample_base(base, plan.clone(), t.w, t.h)
             })
             .collect()
+    }
+
+    /// Measure joint-NR noise samples directly at the sampled stencil coordinates of `windows`
+    /// (with white-balance matrix `wb`), avoiding resampling, white-balancing and converting to YUV
+    /// the ~99 % of tile pixels that `nrc_joint::noise_of_tiles` never visits. Returns `None` when
+    /// a reshape-only warp needs full-tile sampling.
+    pub(crate) fn sample_noise_tiles(
+        &self,
+        src: &Rgb32f,
+        full_w: usize,
+        full_h: usize,
+        windows: &[crate::PixelWindow],
+        stride: usize,
+        wb: Option<[[f32; 3]; 3]>,
+    ) -> Option<Vec<crate::nrc_joint::NoiseSample>> {
+        use rayon::prelude::*;
+        if self.warp.as_ref().is_some_and(Warp::reshape_only) {
+            return None;
+        }
+        let oriented = if self.orient == Orientation::Normal { None } else { Some(src.oriented(self.orient)) };
+        let o = oriented.as_ref().unwrap_or(src);
+        let plans: Vec<(Frame, SamplePlan)> = windows
+            .iter()
+            .map(|t| {
+                let frame = if (t.w, t.h) == (full_w, full_h) { self.clone() } else { self.window(full_w, full_h, *t) };
+                let plan = frame.sample_plan(src.width, src.height, t.w, t.h);
+                (frame, plan)
+            })
+            .collect();
+        let mut bases: Vec<((usize, usize), Rgb32f)> = Vec::new();
+        for dims in plans.iter().filter_map(|p| p.1.prefilter) {
+            if !bases.iter().any(|b| b.0 == dims) {
+                bases.push((dims, resize(o, dims.0, dims.1, self.downscale)));
+            }
+        }
+        let per_tile: Vec<Vec<crate::nrc_joint::NoiseSample>> = plans
+            .par_iter()
+            .zip(windows.par_iter())
+            .map(|((frame, plan), t)| {
+                let base = plan.prefilter.and_then(|dims| bases.iter().find(|b| b.0 == dims)).map_or(o, |b| &b.1);
+                let (w, h) = (t.w, t.h);
+                if w < 3 || h < 3 {
+                    return Vec::new();
+                }
+                let eval_yuv = |x: usize, y: usize| -> [f32; 3] {
+                    let raw = frame.sample_point(base, plan, x, y);
+                    let mut c = raw;
+                    if let Some(m) = &wb {
+                        c = [
+                            m[0][0] * c[0] + m[0][1] * c[1] + m[0][2] * c[2],
+                            m[1][0] * c[0] + m[1][1] * c[1] + m[1][2] * c[2],
+                            m[2][0] * c[0] + m[2][1] * c[1] + m[2][2] * c[2],
+                        ];
+                    }
+                    c = [c[0].max(0.0), c[1].max(0.0), c[2].max(0.0)];
+                    let yv = lightcraft_color::luminance_2020(c);
+                    [yv, c[0] - yv, c[2] - yv]
+                };
+                let mut out = Vec::with_capacity((w * h).div_ceil(stride));
+                for index in (0..w * h).step_by(stride) {
+                    let (x, y) = (index % w, index / w);
+                    if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                        continue;
+                    }
+                    let c = eval_yuv(x, y);
+                    let mut residual = [[0.0f32; 3]; 3];
+                    let mut brightness = 0.0;
+                    let mut valid = true;
+                    for (scale, delta) in [1usize, 2, 4].into_iter().enumerate() {
+                        let d = delta.min(x).min(y).min(w - x - 1).min(h - y - 1);
+                        let neighbours = [eval_yuv(x - d, y), eval_yuv(x + d, y), eval_yuv(x, y - d), eval_yuv(x, y + d)];
+                        let mut m = [0.0f32; 3];
+                        for p in neighbours {
+                            m = std::array::from_fn(|i| m[i] + 0.25 * p[i]);
+                        }
+                        residual[scale] = std::array::from_fn(|i| (c[i] - m[i]).powi(2));
+                        brightness += m[0] / 3.0;
+                        valid &= c.iter().chain(m.iter()).all(|v| v.is_finite());
+                    }
+                    if valid {
+                        out.push((brightness.max(0.0), residual));
+                    }
+                }
+                out
+            })
+            .collect();
+        let total: usize = per_tile.iter().map(Vec::len).sum();
+        let mut samples = Vec::with_capacity(total);
+        for mut v in per_tile {
+            samples.append(&mut v);
+        }
+        Some(samples)
+    }
+
+    /// Evaluate a single output pixel `(x, y)` from `base` and `plan` (identical to [`Self::sample_base`]).
+    #[inline]
+    fn sample_point(&self, base: &Rgb32f, plan: &SamplePlan, x: usize, y: usize) -> [f32; 3] {
+        let affine = |xf: Affine| {
+            let p = xf.apply(Point::new(x as f64 + 0.5, y as f64 + 0.5));
+            base.sample_bilinear(p.x as f32, p.y as f32)
+        };
+        match (&plan.mode, self.warp.as_ref()) {
+            (SampleMode::Copy, _) => base.data.get(y * base.width + x).copied().unwrap_or(BLANK),
+            (SampleMode::Warp(o2t), Some(wp)) => {
+                let Some((c, g)) = wp.frame(o2t, x, y) else {
+                    return BLANK;
+                };
+                let mut v = base.sample_bilinear((g.x * plan.sx) as f32, (g.y * plan.sy) as f32);
+                if wp.per_channel() {
+                    for ch in [0usize, 2] {
+                        let q = wp.corrected_to_source(c, ch);
+                        v[ch] = base.sample_bilinear((q.x * plan.sx) as f32, (q.y * plan.sy) as f32)[ch];
+                    }
+                }
+                if wp.has_gain() {
+                    let k = wp.gain(g);
+                    v = v.map(|ch| ch * k);
+                }
+                v
+            }
+            (SampleMode::Warp(o2t), None) => affine(Affine::scale(plan.sx, plan.sy) * *o2t),
+            (SampleMode::Affine(xf), _) => affine(*xf),
+        }
     }
 
     /// Where [`Frame::sample`] into a `w × h` output reads each plane of an output pixel from, in pixels of

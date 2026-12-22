@@ -14,6 +14,8 @@
 //! (`files::fs`). An interactive job (the loupe) that finds a background decode of its file running decodes it
 //! itself, ungated, and the jobs that ask after it wait for that decode instead.
 
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use super::source::DecodedSource;
@@ -23,13 +25,30 @@ use super::source::DecodedSource;
 struct Running {
     done: Mutex<Option<Option<DecodedSource>>>,
     finished: Condvar,
-    /// Run as background work: it may wait at the memory gate, so an interactive job doesn't wait for it.
+    /// Run as background work: while still queued at the memory gate, an interactive job doesn't wait for it.
     background: bool,
+    /// Set once the decode has passed the memory gate and is actively decoding ([`mark_decoding`]):
+    /// an interactive job joins it instead of decoding the same file a second time.
+    decoding: AtomicBool,
     /// Jobs that joined it.
-    waiting: std::sync::atomic::AtomicUsize,
+    waiting: AtomicUsize,
 }
 
 static RUNNING: Mutex<Vec<(u128, Arc<Running>)>> = Mutex::new(Vec::new());
+
+thread_local! {
+    static ACTIVE: RefCell<Option<Arc<Running>>> = const { RefCell::new(None) };
+}
+
+/// Note that the decode running on this thread has passed the memory gate and is actively decoding:
+/// interactive work arriving for the same file now joins this decode instead of starting a duplicate.
+pub(crate) fn mark_decoding() {
+    ACTIVE.with(|a| {
+        if let Some(r) = a.borrow().as_ref() {
+            r.decoding.store(true, Ordering::Release);
+        }
+    });
+}
 
 /// `decode()`, or the result of the same decode (`key`) another job is running now.
 pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSource, String>) -> Result<DecodedSource, String> {
@@ -40,8 +59,9 @@ pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSo
     let (running, mine) = {
         let mut all = RUNNING.lock().unwrap_or_else(PoisonError::into_inner);
         match all.iter().position(|(k, _)| *k == key) {
-            // (an interactive job never waits for a background decode: see the module's note)
-            Some(at) if background || !all.get(at).is_some_and(|(_, r)| r.background) => match all.get(at) {
+            // (an interactive job never waits for a background decode still queued at the memory
+            // gate, but joins one that has passed the gate and is actively decoding)
+            Some(at) if background || !all.get(at).is_some_and(|(_, r)| r.background && !r.decoding.load(Ordering::Acquire)) => match all.get(at) {
                 Some((_, r)) => (r.clone(), false),
                 None => return decode(),
             },
@@ -58,8 +78,9 @@ pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSo
     };
     if !mine {
         let mut done = running.done.lock().unwrap_or_else(PoisonError::into_inner);
-        running.waiting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        running.waiting.fetch_add(1, Ordering::SeqCst);
         while done.is_none() {
+            let _wait = (!running.decoding.load(Ordering::Acquire)).then(crate::memory::note_waiting);
             done = running.finished.wait(done).unwrap_or_else(PoisonError::into_inner);
         }
         if let Some(Some(source)) = done.as_ref() {
@@ -70,6 +91,14 @@ pub(super) fn decode_shared(key: u128, decode: impl FnOnce() -> Result<DecodedSo
         return decode();
     }
     // (finished on every way out, a panic included: nobody waits for a decode that is gone)
+    let prev = ACTIVE.with(|a| a.replace(Some(running.clone())));
+    struct RestoreActive(Option<Arc<Running>>);
+    impl Drop for RestoreActive {
+        fn drop(&mut self) {
+            ACTIVE.with(|a| *a.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = RestoreActive(prev);
     let mut finish = Finish { key, running, result: None };
     let r = decode();
     finish.result = r.as_ref().ok().cloned();
@@ -227,5 +256,46 @@ mod tests {
         loupe.join().unwrap();
         release.send(()).unwrap();
         assert_eq!(background.join().unwrap().unwrap().image.data[0], [0.2; 3], "the background decode ends on its own");
+    }
+
+    /// Once a background prefetch has already acquired its decoder slot and started decoding
+    /// (`mark_decoding`), an interactive loupe load joins that in-flight decode instead of
+    /// decoding the same file a second time.
+    #[test]
+    fn an_interactive_load_joins_a_background_decode_past_the_gate() {
+        let key = u128::from_le_bytes(*b"shared-decode-04");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let background = {
+            let (calls, started, release) = (calls.clone(), started.clone(), release.clone());
+            std::thread::spawn(move || {
+                crate::memory::in_background(|| {
+                    decode_shared(key, || {
+                        calls.fetch_add(1, Ordering::SeqCst);
+                        super::mark_decoding();
+                        started.wait();
+                        release.wait();
+                        Ok(picture(0.4))
+                    })
+                })
+            })
+        };
+        started.wait();
+        let loupe = {
+            let calls = calls.clone();
+            std::thread::spawn(move || {
+                decode_shared(key, || {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(picture(0.8))
+                })
+            })
+        };
+        until_waiting(key);
+        release.wait();
+        let bg = background.join().unwrap().unwrap();
+        let fg = loupe.join().unwrap().unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "joined the running background decode");
+        assert!(Arc::ptr_eq(&bg.image, &fg.image), "reused the same decoded image");
     }
 }

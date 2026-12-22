@@ -173,6 +173,92 @@ pub fn fit<T: Pixel>(img: &Image<T>, max_w: usize, max_h: usize, filter: Filter)
     resize(img, w, h, filter)
 }
 
+/// Fit an 8-bit RGBA image within `max_w × max_h` preserving aspect (never upscales), performing
+/// the exact separable float accumulation of [`fit`] without allocating float input or output
+/// buffers.
+pub fn fit_rgba8(img: &crate::Rgba8, max_w: usize, max_h: usize, filter: Filter) -> crate::Rgba8 {
+    let (w, h) = fit_size(img.width, img.height, max_w.max(1), max_h.max(1));
+    if img.width == w && img.height == h {
+        return img.clone();
+    }
+    let clamp_u8 = |v: f32| v.round().clamp(0.0, 255.0) as u8;
+    if w.saturating_mul(img.height) > img.width.saturating_mul(h).saturating_mul(4) {
+        let wy = weights(img.height, h, filter);
+        let mut tmp = Image::<[f32; 4]>::new(img.width, h);
+        par_rows(&mut tmp.data, img.width, |y, row| {
+            let (lo, ws) = &wy[y];
+            row.fill([0.0; 4]);
+            for (k, wt) in ws.iter().enumerate() {
+                let src = img.row(lo + k);
+                let wt = *wt;
+                for (o, s) in row.iter_mut().zip(src) {
+                    o[0] += f32::from(s[0]) * wt;
+                    o[1] += f32::from(s[1]) * wt;
+                    o[2] += f32::from(s[2]) * wt;
+                    o[3] += f32::from(s[3]) * wt;
+                }
+            }
+        });
+        let wx = weights(img.width, w, filter);
+        let mut out = crate::Rgba8::new(w, h);
+        par_rows(&mut out.data, w, |y, row| {
+            let src = tmp.row(y);
+            for (x, o) in row.iter_mut().enumerate() {
+                let (lo, ws) = &wx[x];
+                let mut acc = [0.0f32; 4];
+                for (k, wt) in ws.iter().enumerate() {
+                    let s = src[lo + k];
+                    let wt = *wt;
+                    acc[0] += s[0] * wt;
+                    acc[1] += s[1] * wt;
+                    acc[2] += s[2] * wt;
+                    acc[3] += s[3] * wt;
+                }
+                *o = [clamp_u8(acc[0]), clamp_u8(acc[1]), clamp_u8(acc[2]), clamp_u8(acc[3])];
+            }
+        });
+        return out;
+    }
+    let wx = weights(img.width, w, filter);
+    let mut tmp = Image::<[f32; 4]>::new(w, img.height);
+    par_rows(&mut tmp.data, w, |y, row| {
+        let src = img.row(y);
+        for (x, o) in row.iter_mut().enumerate() {
+            let (lo, ws) = &wx[x];
+            let mut acc = [0.0f32; 4];
+            for (k, wt) in ws.iter().enumerate() {
+                let s = src[lo + k];
+                let wt = *wt;
+                acc[0] += f32::from(s[0]) * wt;
+                acc[1] += f32::from(s[1]) * wt;
+                acc[2] += f32::from(s[2]) * wt;
+                acc[3] += f32::from(s[3]) * wt;
+            }
+            *o = acc;
+        }
+    });
+    let wy = weights(img.height, h, filter);
+    let mut out = crate::Rgba8::new(w, h);
+    par_rows(&mut out.data, w, |y, row| {
+        let (lo, ws) = &wy[y];
+        let mut acc = vec![[0.0f32; 4]; w];
+        for (k, wt) in ws.iter().enumerate() {
+            let src = tmp.row(lo + k);
+            let wt = *wt;
+            for (a, s) in acc.iter_mut().zip(src) {
+                a[0] += s[0] * wt;
+                a[1] += s[1] * wt;
+                a[2] += s[2] * wt;
+                a[3] += s[3] * wt;
+            }
+        }
+        for (o, a) in row.iter_mut().zip(acc) {
+            *o = [clamp_u8(a[0]), clamp_u8(a[1]), clamp_u8(a[2]), clamp_u8(a[3])];
+        }
+    });
+    out
+}
+
 /// The size [`fit`] gives a `width × height` image for `max_w × max_h`: aspect kept, never larger.
 pub fn fit_size(width: usize, height: usize, max_w: usize, max_h: usize) -> (usize, usize) {
     let s = (max_w as f64 / width as f64).min(max_h as f64 / height as f64).min(1.0);
@@ -275,5 +361,28 @@ mod tests {
         assert_eq!((r.width, r.height), (400, 300));
         let small = fit(&Image::<f32>::new(10, 5), 400, 400, Filter::Box);
         assert_eq!((small.width, small.height), (10, 5));
+    }
+
+    #[test]
+    fn fit_rgba8_matches_float_fit() {
+        for (src_w, src_h, max_w, max_h) in [(97, 63, 40, 40), (63, 97, 30, 50), (32, 32, 64, 64), (10, 200, 40, 20)] {
+            let src = crate::Rgba8::from_fn(src_w, src_h, |x, y| {
+                [((x * 37 + y * 13) % 256) as u8, ((x * 11 + y * 53) % 256) as u8, ((x * 71 + y * 29) % 256) as u8, 255]
+            });
+            let direct = fit_rgba8(&src, max_w, max_h, Filter::Lanczos3);
+            let float = Image::<[f32; 4]> {
+                width: src.width,
+                height: src.height,
+                data: src.data.iter().map(|p| [f32::from(p[0]), f32::from(p[1]), f32::from(p[2]), f32::from(p[3])]).collect(),
+            };
+            let fitted = fit(&float, max_w, max_h, Filter::Lanczos3);
+            let via_float = crate::Rgba8 {
+                width: fitted.width,
+                height: fitted.height,
+                data: fitted.data.into_iter().map(|p| p.map(|v| v.round().clamp(0.0, 255.0) as u8)).collect(),
+            };
+            assert_eq!((direct.width, direct.height), (via_float.width, via_float.height));
+            assert_eq!(direct.data, via_float.data, "mismatch for {src_w}x{src_h} -> {max_w}x{max_h}");
+        }
     }
 }

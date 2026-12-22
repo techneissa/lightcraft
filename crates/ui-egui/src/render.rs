@@ -2699,6 +2699,48 @@ impl Renderer {
         self.release(slot);
     }
 
+    /// Drop queued grid thumbnails (priority >= 10) left over from the grid view and cancel
+    /// follow-up `ViewAfter` renders for other photos while the loupe is waiting on `active`, so
+    /// grid thumbnails yield worker threads and decoder slots to the photo on screen and its
+    /// neighbour prefetches. Visible filmstrip cells re-request at priority 8 if still needed.
+    pub fn yield_grid_thumbs(&mut self, active: PhotoId) {
+        self.view_wanted.retain(|&id, wanted| {
+            if id != active {
+                wanted.store(false, std::sync::atomic::Ordering::Relaxed);
+                false
+            } else {
+                true
+            }
+        });
+        let drop_slot = |slot: &Slot| {
+            matches!(slot, Slot::Thumb(id) | Slot::ThumbQuick(id) if *id != active) && self.pending.get(slot).is_some_and(|&(_, p)| p >= 10)
+        };
+        let gone: Vec<Slot> = self.pending.keys().copied().filter(|s| drop_slot(s)).collect();
+        if gone.is_empty() {
+            return;
+        }
+        let dropped = self.pool.reprioritize(|s, p| if gone.contains(s) { None } else { Some(p) });
+        for slot in dropped {
+            self.pending.remove(&slot);
+            self.requests.remove(&slot);
+            self.quick_tried.remove(&slot);
+        }
+        let mut offload_dropped = Vec::new();
+        self.queue.retain(|q| {
+            if gone.contains(&q.slot) {
+                offload_dropped.push(q.slot);
+                false
+            } else {
+                true
+            }
+        });
+        for slot in offload_dropped {
+            self.pending.remove(&slot);
+            self.requests.remove(&slot);
+            self.quick_tried.remove(&slot);
+        }
+    }
+
     /// Drop `slot`'s job if it is still queued (a running one finishes). Returns whether one was.
     pub fn drop_queued(&mut self, slot: Slot) -> bool {
         let dropped = self.pool.reprioritize(|s, p| if *s == slot { None } else { Some(p) });

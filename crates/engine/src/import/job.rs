@@ -761,6 +761,7 @@ impl Session {
             embedded_on_disk: false,
             minimum_embedded_edge,
             small: Some(Box::new(small)),
+            small_cache_only: false,
             cache_only: None,
         })
     }

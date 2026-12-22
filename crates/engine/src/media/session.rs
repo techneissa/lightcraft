@@ -694,6 +694,7 @@ impl crate::Session {
             embedded_on_disk: false,
             minimum_embedded_edge: None,
             small: apply_crop.then(|| Box::new(small)),
+            small_cache_only: false,
             cache_only: None,
         })
     }
@@ -716,6 +717,7 @@ impl crate::Session {
             embedded_on_disk: false,
             minimum_embedded_edge: None,
             small: None,
+            small_cache_only: false,
             cache_only: None,
         })
     }
@@ -742,6 +744,7 @@ impl crate::Session {
             embedded_on_disk: true,
             minimum_embedded_edge: None,
             small: Some(Box::new(job.clone())),
+            small_cache_only: false,
             cache_only: job.cache_only.zip(match &job.origin {
                 Source::File { path } => Some(path.clone()),
                 _ => None,

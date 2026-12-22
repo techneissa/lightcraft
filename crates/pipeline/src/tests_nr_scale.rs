@@ -209,3 +209,44 @@ fn crop_does_not_change_the_noise_reduction_scale() {
     assert_eq!((p.w, p.h), (200, 100));
     assert!((p.detail_scale - 1.0).abs() < 1e-6, "{}", p.detail_scale);
 }
+
+#[test]
+fn colour_noise_matches_reference_noise_of_tiles() {
+    let src = noisy_scene(0.15);
+    let info = SourceInfo { raw: true, native_long: Some(W), ..Default::default() };
+    let mut wb = DevelopSettings::default();
+    wb.detail.nr_color = 25.0;
+    wb.wb.mode = lightcraft_develop::WbMode::Custom;
+    wb.wb.temp = 6800.0;
+    wb.wb.tint = 12.0;
+
+    let mut cropped = wb.clone();
+    cropped.crop.geometry.rect = lightcraft_geom::Rect::new(0.1, 0.15, 0.85, 0.9);
+    cropped.crop.geometry.angle = 3.5;
+
+    let mut with_lum = wb.clone();
+    with_lum.detail.nr_luminance = 35.0;
+
+    for (name, s) in [("default", DevelopSettings::default()), ("wb", wb), ("crop+rot", cropped), ("lum", with_lum)] {
+        let mut s = s;
+        s.detail.nr_color = 25.0;
+        // >1 tile (as at loupe/view sizes) so `colour_noise` exercises its tiled sampling path.
+        let req = RenderRequest::fit(2048, 2048);
+        let p = plan(&src, &info, &s, &req);
+        let fast = crate::colour_noise(&src, &info, &p).expect("joint colour NR active");
+        let (full_frame, full_w, full_h) = &p.full;
+        let lum = crate::local::nr_params(&p.settings, p.detail_scale).0;
+        let windows = crate::nrc_joint::tiles(*full_w, *full_h);
+        assert!(windows.len() > 1, "{name}: expected multiple noise tiles");
+        let mut tiles = full_frame.sample_windows(&src, *full_w, *full_h, &windows);
+        for img in &mut tiles {
+            crate::local::white_balance(img, &info, &p.settings);
+            crate::local::apply_nr(img, lum, None);
+        }
+        let reference = crate::nrc_joint::noise_of_tiles(&tiles);
+        assert_eq!(fast.model.alpha, reference.model.alpha, "{name}: alpha");
+        assert_eq!(fast.model.beta, reference.model.beta, "{name}: beta");
+        assert_eq!(fast.ymax, reference.ymax, "{name}: ymax");
+        assert_eq!(fast.tolerance, reference.tolerance, "{name}: tolerance");
+    }
+}

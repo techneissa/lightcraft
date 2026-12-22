@@ -7,13 +7,18 @@ use super::{LightcraftApp, PhotoId};
 /// many behind (a step back is common when culling).
 const AHEAD: usize = 5;
 pub(super) const BEHIND: usize = 1;
-/// The look-ahead's priority: below the loupe's own render (100), above everything else.
+/// The look-ahead's stand-in priority: cache lookups only, so below the loupe's own render (100).
 const AHEAD_PRIORITY: u32 = 96;
+/// The look-ahead's thumbnail priority: matches the filmstrip (8) so neither replaces the other,
+/// well below neighbour prefetch (50) so cold raw thumbnails never steal workers or decoder slots
+/// from the next sharp photo.
+const AHEAD_THUMB_PRIORITY: u32 = 8;
 /// Thumbnails the loupe keeps while stepping (as many as the grid keeps), and how many photos on
 /// either side of the open one stay when it trims them.
 const MAX_LOUPE_THUMBS: usize = 600;
 const KEEP_AROUND: usize = 64;
-/// The thumbnail size the look-ahead asks for (the filmstrip's at 2x).
+/// Default thumbnail size when a caller does not pass the display's filmstrip bucket.
+#[cfg(test)]
 const AHEAD_THUMB_EDGE: usize = 256;
 
 /// What [`look_ahead`] last worked out (see `LightcraftApp::look_ahead`).
@@ -23,10 +28,10 @@ pub struct LookAhead {
     last: Option<PhotoId>,
     /// +1 forward (the default), -1 backward.
     dir: i8,
-    /// (photo, direction, catalog revision, visible list generation, edge, crop, which photos) the
+    /// (photo, direction, catalog revision, visible list generation, edge, thumb_edge, crop, which photos) the
     /// requests were made for: a new source, filter or sort changes the neighbours without an edit,
     /// and a change of the preparation settings what may be made.
-    made_for: Option<(PhotoId, i8, u64, u64, usize, bool, Prepare, u64)>,
+    made_for: Option<(PhotoId, i8, u64, u64, usize, usize, bool, Prepare, u64)>,
     /// How fast and which way the user steps, for the full renders made ahead ([`super::prefetch`]).
     pub(super) pace: super::prefetch::Pace,
     /// Where a photo was last found in the visible list, and in which generation of it: a frame
@@ -109,6 +114,11 @@ impl LookAhead {
     pub fn backward(&self) -> bool {
         self.dir < 0
     }
+
+    /// Whether the user is in a run of arrow-key steps right now.
+    pub(crate) fn stepping(&self, now: f64) -> bool {
+        self.pace.step_secs(now).is_some()
+    }
 }
 
 /// Culling: make the loupe's stand-ins (the camera JPEG of an unedited raw, or a cached render) of
@@ -116,7 +126,14 @@ impl LookAhead {
 /// of after reading and decoding it (see [`Slot::QuickAhead`]).
 /// Only the photos `prepare` allows (Settings ▸ Performance): none at all asks for nothing, and drops the
 /// stand-ins still queued.
+#[cfg(test)]
 pub(crate) fn look_ahead(app: &mut LightcraftApp, id: PhotoId, edge: usize, crop: bool, prepare: Prepare) {
+    look_ahead_with_thumb_edge(app, id, edge, AHEAD_THUMB_EDGE, crop, prepare);
+}
+
+/// [`look_ahead`] using `thumb_edge` for neighbour thumbnails so the look-ahead and the filmstrip
+/// ask for the same bucket instead of replacing each other's in-flight thumbnails.
+pub(crate) fn look_ahead_with_thumb_edge(app: &mut LightcraftApp, id: PhotoId, edge: usize, thumb_edge: usize, crop: bool, prepare: Prepare) {
     let rev = app.session.catalog.revision;
     let (visible_gen, ids) = app.session.visible_shared();
     if app.look_ahead.last != Some(id) {
@@ -129,7 +146,7 @@ pub(crate) fn look_ahead(app: &mut LightcraftApp, id: PhotoId, edge: usize, crop
         app.look_ahead.last = Some(id);
     }
     // (the renderer's epoch: a reset drops the stand-ins made, which are then asked for again)
-    let want = (id, app.look_ahead.dir, rev, visible_gen, edge, crop, prepare, app.renderer.epoch());
+    let want = (id, app.look_ahead.dir, rev, visible_gen, edge, thumb_edge, crop, prepare, app.renderer.epoch());
     if app.look_ahead.made_for == Some(want) {
         return;
     }
@@ -142,14 +159,14 @@ pub(crate) fn look_ahead(app: &mut LightcraftApp, id: PhotoId, edge: usize, crop
         let keep = ids.iter().skip(i.saturating_sub(KEEP_AROUND)).take(2 * KEEP_AROUND + 1).copied().collect();
         app.renderer.evict_thumbs(&keep, MAX_LOUPE_THUMBS);
     }
-    // their thumbnails first (a small embedded JPEG each, a few ms): something to show at once
-    // even when a step outruns the full-size previews, and in full screen, where no filmstrip
-    // asks for them
+    // Neighbour thumbnails at the filmstrip's bucket and below neighbour prefetch priority, so cold
+    // raw thumbnails neither replace the filmstrip's bucket nor starve the next sharp photo.
     for &nid in &targets {
-        crate::panels::grid::request_thumb(app, nid, AHEAD_THUMB_EDGE, AHEAD_PRIORITY + 2);
+        crate::panels::grid::request_thumb(app, nid, thumb_edge, AHEAD_THUMB_PRIORITY);
     }
-    // (no camera JPEG: the loupe keeps the last photo rather than flash the camera's colours, as `request_stand_in`)
-    let jobs = targets.into_iter().filter_map(|nid| app.session.quick_view_job(nid, edge, crop, false)).collect();
+    // (no camera JPEG, and no cold 512 px raw decode: cached views/thumbnails only, leaving workers
+    // and raw decoder slots free for the loupe and full-size neighbour prefetches)
+    let jobs = targets.into_iter().filter_map(|nid| app.session.quick_view_job(nid, edge, crop, false).map(|q| q.cached_small_only())).collect();
     app.renderer.look_ahead(jobs, AHEAD_PRIORITY);
 }
 

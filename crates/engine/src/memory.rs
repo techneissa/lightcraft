@@ -6,8 +6,9 @@
 //! report more. A binary built with a heap profiler installs [`set_heap_stats`] (e.g.
 //! `lightcraft-cli` with `--features dhat-heap`) to add live/peak heap bytes.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, OnceLock};
+use std::cell::{Cell, RefCell};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use serde::Serialize;
 
@@ -100,13 +101,20 @@ pub fn cache_share(budget: usize) -> usize {
     budget / 2
 }
 
+struct GateState {
+    held: u128,
+    limit: usize,
+    urgent_waiters: usize,
+}
+
 /// A weighted semaphore over bytes of working memory: [`WorkGate::acquire`] waits while other
 /// holders already use the limit (one holder may always proceed, whatever its size).
 pub struct WorkGate {
-    /// Bytes held and the limit. Held is a `u128`: callers weigh work with saturating maths, so a
-    /// permit may hold `usize::MAX`, and the exact total of several such permits still fits, so
-    /// releasing one in any order leaves the others counted (issue #2576).
-    state: Mutex<(u128, usize)>,
+    /// Bytes held, the limit, and waiting interactive callers. Held is a `u128`: callers weigh
+    /// work with saturating maths, so a permit may hold `usize::MAX`, and the exact total of
+    /// several such permits still fits, so releasing one in any order leaves the others counted
+    /// (issue #2576).
+    state: Mutex<GateState>,
     cv: Condvar,
 }
 
@@ -118,52 +126,100 @@ pub struct Permit<'a> {
 
 impl WorkGate {
     pub fn new(limit: usize) -> WorkGate {
-        WorkGate { state: Mutex::new((0, limit)), cv: Condvar::new() }
+        WorkGate { state: Mutex::new(GateState { held: 0, limit, urgent_waiters: 0 }), cv: Condvar::new() }
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, (u128, usize)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, GateState> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn set_limit(&self, limit: usize) {
-        self.lock().1 = limit;
+        self.lock().limit = limit;
+        self.cv.notify_all();
+    }
+
+    /// Wake waiting threads (e.g. after a background job was promoted to interactive).
+    pub fn wake_all(&self) {
+        let _g = self.lock();
         self.cv.notify_all();
     }
 
     /// Bytes held now (at most `usize::MAX`) and the limit.
     pub fn usage(&self) -> (usize, usize) {
         let g = self.lock();
-        (usize::try_from(g.0).unwrap_or(usize::MAX), g.1)
+        (usize::try_from(g.held).unwrap_or(usize::MAX), g.limit)
     }
 
     /// Hold `bytes`, waiting until they fit (or nothing else is held). Even `usize::MAX` bytes on
     /// a gate whose limit is `usize::MAX` make the next holder wait.
     pub fn acquire(&self, bytes: usize) -> Permit<'_> {
         let mut g = self.lock();
-        while g.0 > 0 && g.0.saturating_add(bytes as u128) > g.1 as u128 {
+        while (g.held > 0 && g.held.saturating_add(bytes as u128) > g.limit as u128) || (is_background() && g.urgent_waiters > 0) {
+            let _wait = note_waiting();
             g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
         }
-        g.0 = g.0.saturating_add(bytes as u128);
+        g.held = g.held.saturating_add(bytes as u128);
         Permit { gate: self, bytes }
+    }
+
+    /// Hold `bytes` for the current thread: interactive threads (or background jobs promoted to
+    /// interactive via [`promote_background`]) proceed without waiting; background threads wait
+    /// until `bytes` fit and no interactive caller is queued ahead of them.
+    pub fn acquire_for_current(&self, bytes: usize) -> Permit<'_> {
+        let mut g = self.lock();
+        while is_background() && ((g.held > 0 && g.held.saturating_add(bytes as u128) > g.limit as u128) || g.urgent_waiters > 0) {
+            let _wait = note_waiting();
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        g.held = g.held.saturating_add(bytes as u128);
+        Permit { gate: self, bytes }
+    }
+
+    /// Hold `bytes` respecting the gate's memory limit even for interactive callers (e.g. Core
+    /// Image macOS raw decodes), while letting interactive or promoted callers jump ahead of
+    /// queued background work.
+    pub fn acquire_priority(&self, bytes: usize) -> Permit<'_> {
+        let mut g = self.lock();
+        let mut counted_urgent = false;
+        loop {
+            let urgent = !is_background();
+            if urgent && !counted_urgent {
+                g.urgent_waiters += 1;
+                counted_urgent = true;
+            }
+            let fits = g.held == 0 || g.held.saturating_add(bytes as u128) <= g.limit as u128;
+            if fits && (urgent || g.urgent_waiters == 0) {
+                if counted_urgent {
+                    g.urgent_waiters -= 1;
+                    if g.urgent_waiters == 0 {
+                        self.cv.notify_all();
+                    }
+                }
+                g.held = g.held.saturating_add(bytes as u128);
+                return Permit { gate: self, bytes };
+            }
+            let _wait = note_waiting();
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
     }
 
     /// [`Self::acquire`] that gives up (`None`) once `stop` says so: a wait that may outlast the work's point.
     pub fn acquire_unless(&self, bytes: usize, stop: impl Fn() -> bool) -> Option<Permit<'_>> {
         let mut g = self.lock();
-        while g.0 > 0 && g.0.saturating_add(bytes as u128) > g.1 as u128 {
+        while (g.held > 0 && g.held.saturating_add(bytes as u128) > g.limit as u128) || (is_background() && g.urgent_waiters > 0) {
             if stop() {
                 return None;
             }
             g = self.cv.wait_timeout(g, std::time::Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner()).0;
         }
-        g.0 = g.0.saturating_add(bytes as u128);
+        g.held = g.held.saturating_add(bytes as u128);
         Some(Permit { gate: self, bytes })
     }
 
     /// Hold `bytes` without waiting (interactive work): counted, so background work waits for it.
     pub fn acquire_urgent(&self, bytes: usize) -> Permit<'_> {
         let mut g = self.lock();
-        g.0 = g.0.saturating_add(bytes as u128);
+        g.held = g.held.saturating_add(bytes as u128);
         Permit { gate: self, bytes }
     }
 }
@@ -171,7 +227,7 @@ impl WorkGate {
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
         let mut g = self.gate.lock();
-        g.0 = g.0.saturating_sub(self.bytes as u128);
+        g.held = g.held.saturating_sub(self.bytes as u128);
         drop(g);
         self.gate.cv.notify_all();
         // a decode's memory was just let go: the allocator keeps those pages, so they are asked back once quiet (#304)
@@ -180,7 +236,30 @@ impl Drop for Permit<'_> {
 }
 
 thread_local! {
-    static BACKGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static BACKGROUND: Cell<bool> = const { Cell::new(false) };
+    static URGENT_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+    static WAITING_FLAG: RefCell<Option<Arc<AtomicBool>>> = const { RefCell::new(None) };
+}
+
+/// Marks the current background job as parked on a gate/wait condition until dropped.
+pub(crate) struct WaitingGuard(Option<Arc<AtomicBool>>);
+
+impl Drop for WaitingGuard {
+    fn drop(&mut self) {
+        if let Some(flag) = self.0.take() {
+            flag.store(false, Ordering::Release);
+        }
+    }
+}
+
+/// Note that the current thread is parked waiting (at [`work_gate`] or behind a gated decode)
+/// until the returned guard is dropped.
+pub(crate) fn note_waiting() -> WaitingGuard {
+    let flag = WAITING_FLAG.with(|w| w.borrow().clone());
+    if let Some(f) = &flag {
+        f.store(true, Ordering::Release);
+    }
+    WaitingGuard(flag)
 }
 
 /// Run `f` as background work (grid thumbnails, neighbour prefetch): its decodes wait at the
@@ -198,9 +277,34 @@ pub fn in_background<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// Like [`in_background`], tracking whether the job is currently parked at a gate (`waiting`) and
+/// allowing [`promote_background`] on `urgent` to turn the running job interactive.
+pub fn in_background_tracked<R>(urgent: Arc<AtomicBool>, waiting: Arc<AtomicBool>, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool, Option<Arc<AtomicBool>>, Option<Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            BACKGROUND.with(|b| b.set(self.0));
+            URGENT_FLAG.with(|u| *u.borrow_mut() = self.1.take());
+            WAITING_FLAG.with(|w| *w.borrow_mut() = self.2.take());
+        }
+    }
+    let prev_bg = BACKGROUND.with(|b| b.replace(true));
+    let prev_flag = URGENT_FLAG.with(|u| u.replace(Some(urgent)));
+    let prev_wait = WAITING_FLAG.with(|w| w.replace(Some(waiting)));
+    let _restore = Restore(prev_bg, prev_flag, prev_wait);
+    f()
+}
+
+/// Promote a background job running under [`in_background_until`] to interactive and wake
+/// [`work_gate`] so it proceeds ahead of queued background work.
+pub fn promote_background(urgent: &AtomicBool) {
+    urgent.store(true, Ordering::Release);
+    work_gate().wake_all();
+}
+
 /// Is this thread running background work ([`in_background`])?
 pub fn is_background() -> bool {
-    BACKGROUND.with(|b| b.get())
+    BACKGROUND.with(Cell::get) && !URGENT_FLAG.with(|u| u.borrow().as_ref().is_some_and(|f| f.load(Ordering::Acquire)))
 }
 
 /// The process-wide gate for decodes and import probes (limit: a quarter of the budget).
@@ -352,11 +456,88 @@ impl crate::Session {
 
 #[cfg(test)]
 mod background_flag_tests {
+    use super::*;
+
     /// A pool worker survives a panicking background job (#227); its next job must not run as background work.
     #[test]
     fn a_panicking_background_job_leaves_the_thread_interactive() {
-        let r = std::panic::catch_unwind(|| super::in_background(|| panic!("a background job failed")));
+        let r = std::panic::catch_unwind(|| in_background(|| panic!("a background job failed")));
         assert!(r.is_err());
-        assert!(!super::is_background());
+        assert!(!is_background());
+    }
+
+    #[test]
+    fn promoting_a_waiting_background_job_wakes_it_past_the_gate() {
+        let gate = Arc::new(WorkGate::new(100));
+        let held = gate.acquire(100);
+        let urgent = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(AtomicBool::new(false));
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (got_tx, got_rx) = std::sync::mpsc::channel();
+        let g = gate.clone();
+        let u = urgent.clone();
+        let w = waiting.clone();
+        let t = std::thread::spawn(move || {
+            in_background_tracked(u, w, || {
+                let _ = entered_tx.send(());
+                let _p = g.acquire_for_current(100);
+                let _ = got_tx.send(!is_background());
+            });
+        });
+        entered_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !waiting.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert!(waiting.load(Ordering::Acquire), "tracked as waiting while parked on gate");
+        urgent.store(true, Ordering::Release);
+        gate.wake_all();
+        assert!(got_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "promoted waiter bypasses gate");
+        drop(held);
+        t.join().unwrap();
+        assert!(!waiting.load(Ordering::Acquire), "waiting flag cleared after acquiring permit");
+    }
+
+    #[test]
+    fn acquire_priority_lets_interactive_waiter_go_before_background_waiter() {
+        let gate = Arc::new(WorkGate::new(100));
+        let held = gate.acquire(100);
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let (bg_started_tx, bg_started_rx) = std::sync::mpsc::channel();
+        let (fg_started_tx, fg_started_rx) = std::sync::mpsc::channel();
+        let (fg_done_tx, fg_done_rx) = std::sync::mpsc::channel();
+
+        let g1 = gate.clone();
+        let o1 = order.clone();
+        let bg = std::thread::spawn(move || {
+            in_background(|| {
+                let _ = bg_started_tx.send(());
+                let _p = g1.acquire_priority(100);
+                o1.lock().unwrap().push("bg");
+            });
+        });
+        bg_started_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+
+        let g2 = gate.clone();
+        let o2 = order.clone();
+        let fg = std::thread::spawn(move || {
+            let _ = fg_started_tx.send(());
+            let _p = g2.acquire_priority(100);
+            o2.lock().unwrap().push("fg");
+            let _ = fg_done_tx.send(());
+        });
+        fg_started_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        // Wait until the interactive thread is registered as an urgent waiter.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while gate.lock().urgent_waiters == 0 && std::time::Instant::now() < deadline {
+            std::thread::yield_now();
+        }
+        assert_eq!(gate.lock().urgent_waiters, 1);
+
+        drop(held);
+        fg_done_rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        fg.join().unwrap();
+        bg.join().unwrap();
+        assert_eq!(*order.lock().unwrap(), vec!["fg", "bg"]);
     }
 }
