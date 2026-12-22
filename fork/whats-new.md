@@ -2,6 +2,11 @@
 
 ## 2026-12-22
 
+### Range Goes Through the Picked Color First
+- In Keep Color, Recolor and Color Range masks, Range now first takes in every light, dark, pale and strong version of the picked color. From about 70 it goes on to the neighboring colors: from purple to blue and magenta. White, gray, black and far colors stay out. Range in a mask's Recolor does the same.
+- Hue Range still reaches into neighboring colors at any Range, but no longer into every color.
+- Photos you edited before keep their look until you change one of that edit's colors or ranges.
+
 ### A Finished Crop Stays in Place
 - When you finish a crop, the picture stays where it is, cropped and turned the right way at once; it only gets sharper
   when the full picture is ready. Dragging a crop no longer draws the photo again at every step.
@@ -14,6 +19,10 @@
 - A right-click or right-drag never changes the crop, and no drag leaves a crop as thin as a line.
 - The straighten line ends when you let go. Esc, or letting go of ⌘, drops it without turning the photo.
 - Crop Suggestions is gone from the Crop panel.
+
+### Smaller Fixes
+- × on a Recolor entry removes it, open or folded.
+- The Settings window keeps its width while you search.
 
 ## 2026-12-13
 
