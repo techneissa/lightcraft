@@ -9,8 +9,8 @@ use lightcraft_birefnet::{BiRefNet, Matte, combine};
 use lightcraft_develop::SegMask;
 use lightcraft_segment::remote::concept_logits;
 
-use super::{Failure, Flag, Job, Placement, Shared, State, encoded, render};
 use crate::segment::birefnet::SelectionModel;
+use crate::segment::worker::{Failure, Flag, Job, Placement, Shared, State, encoded, render};
 
 impl From<lightcraft_birefnet::Error> for Failure {
     fn from(e: lightcraft_birefnet::Error) -> Self {
@@ -84,7 +84,7 @@ fn matte(state: &mut State, shared: &Shared, job: &mut Job, req: &Request, place
 }
 
 /// What a BiRefNet job asks for.
-pub(super) struct Request<'a> {
+pub(in crate::segment::worker) struct Request<'a> {
     /// Which model makes the selection.
     pub model: SelectionModel,
     pub text: &'a str,
@@ -130,7 +130,13 @@ impl Steps for Models<'_> {
 /// cut-out alone, or SAM 3 deciding what the subject is and BiRefNet drawing its edge; then, with `matting`,
 /// BiRefNet-matting redraws the edge; then the edge is refined on the photo at a finer size (`hair_edges::refine`,
 /// its finer grids left in `job.detail`). `Ok(None)`: nothing found.
-pub(super) fn run(state: &mut State, shared: &Shared, job: &mut Job, placement: Placement, req: &Request) -> Result<Option<SegMask>, Failure> {
+pub(in crate::segment::worker) fn run(
+    state: &mut State,
+    shared: &Shared,
+    job: &mut Job,
+    placement: Placement,
+    req: &Request,
+) -> Result<Option<SegMask>, Failure> {
     let Some(decided) = decide(state, shared, job, placement, req)? else { return Ok(None) };
     Ok(Some(refined(job, req, decided)?))
 }
@@ -205,7 +211,7 @@ fn decide(state: &mut State, shared: &Shared, job: &mut Job, placement: Placemen
         // When BiRefNet fell back to a GPU Core ML graph (~3.4 GB), release it before loading BiRefNet Matting so
         // two multi-gigabyte GPU graphs are never live at the same time (#402).
         if state.birefnet.as_ref().is_some_and(|(_, _, m)| m.coreml_units().is_some_and(|u| u != lightcraft_coreml::ComputeUnits::CpuOnly)) {
-            super::keep::let_go(state, shared, crate::segment::MaskModels { sam3: false, birefnet: true, matting: false });
+            crate::segment::worker::keep::let_go(state, shared, crate::segment::MaskModels { sam3: false, birefnet: true, matting: false });
         }
         // (the matting model loads and is planned in this run, fork issue #353)
         shared.loading.store(true, Ordering::SeqCst);
@@ -290,7 +296,7 @@ mod tests {
             key: 1,
             render: Some(render),
             missing: None,
-            kind: super::super::Kind::Prepare,
+            kind: crate::segment::worker::Kind::Prepare,
             tag: crate::segment::Tag::Wait,
             reply: tx,
             remote: None,
@@ -323,7 +329,7 @@ mod tests {
             key: 1,
             render: None,
             missing: None,
-            kind: super::super::Kind::Prepare,
+            kind: crate::segment::worker::Kind::Prepare,
             tag: crate::segment::Tag::Wait,
             reply: tx,
             remote: None,

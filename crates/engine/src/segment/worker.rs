@@ -38,12 +38,13 @@ use lightcraft_segment::{
     remote::{self, Operation, Request, TEXT_THRESHOLD, concept_logits, text_logits},
 };
 
-mod birefnet;
-mod keep;
-mod warm;
-
 use super::{Input, Prompt, Tag};
 use crate::media::RenderJob;
+
+mod fork;
+pub(crate) use fork::is_detail;
+use fork::{attempt_core_ml, in_region, register_pressure_channel, remote_boxes, remote_clicks, wait, warm_if_idle};
+use fork::{birefnet, keep, warm};
 
 /// Unload the model after this long without a request.
 pub const IDLE_UNLOAD: Duration = crate::idle::MODEL_IDLE;
@@ -150,10 +151,6 @@ pub struct Outcome {
     pub detail: Vec<SegMask>,
 }
 
-/// The notice of the job after which Core ML runs the model although the graphics card is preferred (issue #511).
-pub const CARD_FAILED: &str =
-    "The graphics card couldn't run the AI mask model, so Core ML runs it until LightCraft restarts. Details are in the log.";
-
 /// The notice of the job after which the model runs on the CPU.
 pub const GPU_FAILED: &str =
     "The GPU couldn't run the AI mask model, so it runs on the CPU until LightCraft restarts (slower). Details are in the log.";
@@ -166,19 +163,6 @@ enum Placement {
     /// On the CPU: this build has no GPU path, the environment switches the GPU off, or the model
     /// failed on it.
     Cpu,
-}
-
-impl Placement {
-    fn initial() -> Self {
-        if !lightcraft_segment::GPU_BUILD {
-            return Placement::Cpu;
-        }
-        if let Some(why) = lightcraft_gpu::env_off_reason() {
-            log::info!("SAM 3 runs on the CPU ({why})");
-            return Placement::Cpu;
-        }
-        Placement::Gpu
-    }
 }
 
 /// Why a job failed.
@@ -425,24 +409,6 @@ impl Drop for Flag<'_> {
     }
 }
 
-/// Active worker channel for critical OS memory-pressure release (one slot, overwritten on restart so tests never accumulate).
-fn register_pressure_channel(tx: &mpsc::Sender<Job>, shared: &Arc<Shared>) {
-    static ACTIVE: Mutex<Option<(mpsc::Sender<Job>, std::sync::Weak<Shared>)>> = Mutex::new(None);
-    static REGISTERED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    *ACTIVE.lock().unwrap_or_else(PoisonError::into_inner) = Some((tx.clone(), Arc::downgrade(shared)));
-    REGISTERED.get_or_init(|| {
-        crate::idle::register_pressure("SAM 3 / BiRefNet", || {
-            let guard = ACTIVE.lock().unwrap_or_else(PoisonError::into_inner);
-            let Some((tx, shared)) = guard.as_ref() else { return false };
-            let Some(shared) = shared.upgrade() else { return false };
-            if !shared.loaded.load(Ordering::SeqCst) {
-                return false;
-            }
-            tx.send(keep::release_job(crate::segment::MaskModels { sam3: true, birefnet: true, matting: false })).is_ok()
-        });
-    });
-}
-
 /// The session's handle on the worker thread (started on the first request, restarted if it
 /// ever ends).
 #[derive(Default)]
@@ -476,35 +442,6 @@ impl Worker {
 
     pub fn loaded(&self) -> bool {
         !self.dead() && self.shared.loaded.load(Ordering::SeqCst)
-    }
-
-    /// Whether the job under way waits for a model to load or to be planned on the GPU (fork, issue #353).
-    pub fn loading(&self) -> bool {
-        !self.dead() && self.shared.loading.load(Ordering::SeqCst)
-    }
-
-    /// Which of SAM 3 and BiRefNet are in memory (issue #407).
-    pub fn loaded_models(&self) -> crate::segment::MaskModels {
-        let on = |f: &AtomicBool| !self.dead() && f.load(Ordering::SeqCst);
-        crate::segment::MaskModels { sam3: on(&self.shared.sam3_in), birefnet: on(&self.shared.birefnet_in), matting: false }
-    }
-
-    /// Let `models`' SAM 3 and BiRefNet go now, held or not, once the requests ahead of this have ended (issue #407:
-    /// an AI mask's stop button). Nothing when the worker never started.
-    pub fn release(&mut self, models: crate::segment::MaskModels) {
-        if self.tx.is_some() && !self.dead() {
-            let _ = self.submit(keep::release_job(models));
-        }
-    }
-
-    /// The engine BiRefNet ran on last (`coreml` or `candle`); `None` before its first run.
-    pub fn birefnet_backend(&self) -> Option<&'static str> {
-        *self.shared.birefnet_backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// The engine SAM 3 ran on last (`coreml` or `candle`); `None` before its first run.
-    pub fn sam3_backend(&self) -> Option<&'static str> {
-        *self.shared.sam3_backend.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Where the model runs (ran, once unloaded) and how long the last photo took.
@@ -570,26 +507,6 @@ struct State {
     remote: Option<(String, remote::Client)>,
 }
 
-impl State {
-    /// Whether a model is in memory.
-    fn loaded(&self) -> bool {
-        self.model.is_some() || self.birefnet.is_some() || self.remote.is_some()
-    }
-
-    /// Tell the session what is in memory.
-    fn publish(&self, shared: &Shared) {
-        shared.sam3_in.store(self.model.is_some() || self.remote.is_some(), Ordering::SeqCst);
-        shared.birefnet_in.store(self.birefnet.is_some(), Ordering::SeqCst);
-        shared.loaded.store(self.loaded(), Ordering::SeqCst);
-    }
-}
-
-/// Whether `job` is a zoomed-in pass that refines a selection (counted apart: the app shows no "working" for it). A
-/// Describe limited to a part of the photo (issue #281) runs as one too, but is what the user waits for.
-pub(crate) fn is_detail(job: &Job) -> bool {
-    matches!(job.kind, Kind::Detail { .. }) && !matches!(job.tag, Tag::NewPrompt { .. })
-}
-
 /// Whether `later` makes `job` pointless (it asks for the same selection again).
 fn supersedes(later: &Job, job: &Job) -> bool {
     match (&later.tag, &job.tag) {
@@ -597,67 +514,6 @@ fn supersedes(later: &Job, job: &Job) -> bool {
         (Tag::Clicks { photo: a, mask: am, comp: ac, .. }, Tag::Clicks { photo: b, mask: bm, comp: bc, .. }) => (a, am, ac) == (b, bm, bc),
         (Tag::Detail { photo: a, mask: am, comp: ac, .. }, Tag::Detail { photo: b, mask: bm, comp: bc, .. }) => (a, am, ac) == (b, bm, bc),
         _ => false,
-    }
-}
-
-/// How often an idle worker looks whether Core ML's warm-up can go on (one ran meanwhile, or a user's run held a part).
-const WARM_RETRY: Duration = Duration::from_millis(250);
-
-/// Resume Core ML's warm-up of the loaded model when no request waits ([`warm::Flags::resume`]).
-fn warm_if_idle(state: &mut State, shared: &Shared) {
-    if shared.warm.take_given_up() {
-        state.warm = None;
-    }
-    if let Some((steps, activity)) = &state.warm {
-        let busy = || shared.pending.load(Ordering::SeqCst) + shared.detail.load(Ordering::SeqCst) > 0;
-        shared.warm.resume(steps, activity.as_ref(), busy);
-    }
-}
-
-/// How long the models stay after the last request: `idle`, or `BACKGROUND_IDLE` while the window is in the
-/// background (fork issue #436).
-fn idle_for(idle: Duration) -> Duration {
-    if crate::idle::is_background() { idle.min(crate::idle::BACKGROUND_IDLE) } else { idle }
-}
-
-/// Wait for the next request while none is queued. The models go [`idle_for`] after the last request (`last`),
-/// whatever panel is open (fork issues #452, #436); meanwhile Core ML's warm-up goes on. A request that comes goes
-/// into `queue`; `false` when the session dropped its end of the channel.
-fn wait(
-    rx: &mpsc::Receiver<Job>,
-    state: &mut State,
-    shared: &Shared,
-    idle: Duration,
-    last: &mut web_time::Instant,
-    queue: &mut VecDeque<Job>,
-) -> bool {
-    let wait_idle = idle_for(idle);
-    let due = keep::unload_at(*last, wait_idle, keep::loaded(state));
-    let left = due.map_or(wait_idle, |d| d.saturating_duration_since(web_time::Instant::now()));
-    let warming = state.warm.as_ref().is_some_and(|(s, _)| !s.done());
-    // (with nothing loaded and nothing warming there is no deadline: it sleeps until a request comes;
-    // while loaded, wake at most every 5 s so a transition to background applies `BACKGROUND_IDLE` promptly)
-    let got = if state.loaded() || warming {
-        let cap = if warming { WARM_RETRY } else { Duration::from_secs(5) };
-        rx.recv_timeout(left.min(cap))
-    } else {
-        rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
-    };
-    match got {
-        Ok(j) => {
-            queue.push_back(j);
-            true
-        }
-        Err(RecvTimeoutError::Timeout) => {
-            if keep::unload_at(*last, idle_for(idle), keep::loaded(state)).is_none_or(|d| web_time::Instant::now() < d) {
-                warm_if_idle(state, shared);
-                return true;
-            }
-            *last = web_time::Instant::now();
-            keep::let_go(state, shared, crate::segment::MaskModels { sam3: true, birefnet: true, matting: false });
-            true
-        }
-        Err(RecvTimeoutError::Disconnected) => false,
     }
 }
 
@@ -770,35 +626,6 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration, mut placement:
             warm_if_idle(&mut state, shared);
         }
     }
-}
-
-/// The graphics card is first by choice and couldn't run `job` (`retry`: what running it took): Core ML before the CPU
-/// (issue #511). Its result, and the notice when Core ML is what ran it.
-fn attempt_core_ml(
-    state: &mut State,
-    shared: &Shared,
-    job: &mut Job,
-    placement: Placement,
-    (kind, render): &(Kind, Option<RenderJob>),
-) -> (Result<Option<SegMask>, Failure>, Option<String>) {
-    *state = State::default();
-    (job.kind, job.render) = (kind.clone(), render.clone());
-    job.runtime = lightcraft_coreml::Runtime::Automatic;
-    let result = attempt(state, shared, job, placement);
-    let mut notice = None;
-    match &result {
-        Ok(_) if state.model.as_ref().is_some_and(|(_, _, m)| m.backend() == "coreml") => {
-            shared.card_failed.store(true, Ordering::SeqCst);
-            notice = Some(CARD_FAILED.to_string());
-        }
-        // Core ML fails too: on to the CPU, as chosen
-        Err(Failure::Model(_)) => {
-            *state = State::default();
-            job.runtime = lightcraft_coreml::Runtime::Candle;
-        }
-        _ => {}
-    }
-    (result, notice)
 }
 
 /// Run `job` with candle's models on `placement` (SAM 3: on the CPU too when [`Shared::gpu_failed`] says the GPU
@@ -989,35 +816,6 @@ fn remote_job(state: &mut State, shared: &Shared, job: &mut Job, endpoint: &str)
     }))
 }
 
-fn remote_clicks(clicks: &[lightcraft_segment::Click]) -> Vec<[f32; 3]> {
-    clicks.iter().map(|c| [c.x, c.y, if c.positive { 1.0 } else { 0.0 }]).collect()
-}
-
-fn remote_boxes(boxes: &[lightcraft_segment::BoxPrompt]) -> Vec<[f32; 5]> {
-    boxes.iter().map(|b| [b.x0, b.y0, b.x1, b.y1, if b.positive { 1.0 } else { 0.0 }]).collect()
-}
-
-/// An Object selection's clicks and boxes in `region` (normalized, `[x0, y0, x1, y1]`) of the photo, in the region's
-/// own coordinates for a zoomed-in pass: clicks outside it are left out, boxes cut to it. `None`: nothing in it adds.
-fn in_region(
-    clicks: &[super::Click],
-    boxes: &[lightcraft_develop::ObjectBox],
-    region: [f64; 4],
-) -> Option<(Vec<lightcraft_segment::Click>, Vec<lightcraft_segment::BoxPrompt>)> {
-    let (rw, rh) = (region[2] - region[0], region[3] - region[1]);
-    let local = |p: lightcraft_geom::Point| lightcraft_geom::Point::new((p.x - region[0]) / rw, (p.y - region[1]) / rh);
-    let clicks: Vec<lightcraft_segment::Click> = clicks
-        .iter()
-        .map(|c| (local(c.at), c.include))
-        .filter(|(p, _)| (0.0..=1.0).contains(&p.x) && (0.0..=1.0).contains(&p.y))
-        .map(|(p, positive)| lightcraft_segment::Click { x: p.x as f32, y: p.y as f32, positive })
-        .collect();
-    let boxes: Vec<lightcraft_develop::ObjectBox> =
-        boxes.iter().filter_map(|b| lightcraft_develop::ObjectBox::around(b.corners().map(local), b.exclude)).collect();
-    let boxes = crate::Session::model_boxes(&boxes);
-    (clicks.iter().any(|c| c.positive) || boxes.iter().any(|b| b.positive)).then_some((clicks, boxes))
-}
-
 fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placement) -> Result<Option<SegMask>, Failure> {
     if job.cancel.load(Ordering::Relaxed) {
         return Err(Failure::Cancelled);
@@ -1120,86 +918,7 @@ fn run_job(state: &mut State, shared: &Shared, job: &mut Job, placement: Placeme
 mod tests {
     use super::*;
 
-    /// Wait (with a generous guard against a hang only) until `done`.
-    fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let started = std::time::Instant::now();
-        while !done() {
-            assert!(started.elapsed() < Duration::from_secs(600), "{what} never happened");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
-    /// Core ML's warm-up after a load shows in the top bar's ring (a row marked background, as the app starts it)
-    /// until it ends, and plans every part (issue #268). Needs SAM 3 and its compiled Core ML copy in the shared
-    /// models folder (the app makes it at its first load, so nothing is compiled or written here); skipped without.
-    #[test]
-    fn core_mls_warm_up_shows_in_the_ring_until_it_ends() {
-        use lightcraft_segment::coreml;
-        let dir = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/ArtCraft/models/sam3"));
-        let compiled = |d: &PathBuf| coreml::folder(d).is_some_and(|f| coreml::used_parts(d).iter().all(|p| coreml::paths(&f, *p).1.is_dir()));
-        let Some(dir) = dir.filter(|d| lightcraft_coreml::available() && lightcraft_segment::is_model_dir(d) && compiled(d)) else {
-            lightcraft_testkit::skip!(Model, "SAM 3 and its compiled Core ML copy are not in the shared models folder");
-            return;
-        };
-        let m = Sam3::load_with(&dir, lightcraft_segment::Device::Cpu, lightcraft_coreml::Runtime::CoreMl).unwrap();
-        let steps: Arc<dyn warm::Steps> = Arc::new(m.warm_up().expect("Core ML warms up"));
-        let (flags, activity) = (warm::Flags::default(), crate::activity::Activity::default());
-        assert!(flags.resume(&steps, Some(&activity), || false));
-        let rows = activity.list();
-        let row = rows.iter().find(|t| t.kind == "sam3-warm-up").expect("the warm-up has a row");
-        assert!(row.background, "the app started it: the ring, not a stack row");
-        assert!(!flags.resume(&steps, Some(&activity), || false), "one warm-up at a time");
-        wait_until("the end of the warm-up", || !flags.running());
-        assert!(steps.done(), "every part planned");
-        assert!(activity.list().iter().all(|t| t.kind != "sam3-warm-up"));
-    }
-
-    /// Parts that each take as long as the test says.
-    struct Gated {
-        entered: mpsc::Sender<usize>,
-        release: std::sync::Mutex<mpsc::Receiver<()>>,
-        ran: AtomicUsize,
-    }
-
-    impl warm::Steps for Gated {
-        fn step(&self) -> Result<bool, String> {
-            let n = self.ran.fetch_add(1, Ordering::SeqCst) + 1;
-            let _ = self.entered.send(n);
-            // (a part after the first returns at once: the test has hung up)
-            let _ = self.release.lock().unwrap().recv_timeout(Duration::from_secs(600));
-            Ok(n < 5)
-        }
-
-        fn done(&self) -> bool {
-            self.ran.load(Ordering::SeqCst) >= 5
-        }
-    }
-
-    /// A request submitted while the warm-up plans a part is answered without waiting for it, and the warm-up stops
-    /// after that part instead of going on with the four left (issue #268); it won't start while a request waits.
-    #[test]
-    fn a_request_during_the_warm_up_is_not_held_behind_its_parts() {
-        let (entered_tx, entered) = mpsc::channel();
-        let (release, release_rx) = mpsc::channel();
-        let gated = Arc::new(Gated { entered: entered_tx, release: std::sync::Mutex::new(release_rx), ran: AtomicUsize::new(0) });
-        let steps: Arc<dyn warm::Steps> = gated.clone();
-        let mut worker = Worker::default();
-        let activity = crate::activity::Activity::default();
-        assert!(!worker.shared.warm.resume(&steps, Some(&activity), || true), "a request waits: no warm-up");
-        assert!(worker.shared.warm.resume(&steps, Some(&activity), || false));
-        assert_eq!(entered.recv_timeout(Duration::from_secs(600)).unwrap(), 1, "the first part is being planned");
-        // a request comes (it fails at once: no model files) and is answered while that part still runs
-        let (tx, rx) = mpsc::channel();
-        worker.submit(job(Tag::Wait, &tx)).unwrap();
-        let outcome = rx.recv_timeout(Duration::from_secs(600)).unwrap();
-        assert!(outcome.result.is_err());
-        assert!(worker.shared.warm.running(), "the part was still being planned");
-        release.send(()).unwrap();
-        drop(release);
-        wait_until("the warm-up stopping", || !worker.shared.warm.running());
-        assert_eq!(gated.ran.load(Ordering::SeqCst), 1, "no part after the request");
-        assert!(activity.list().iter().all(|t| t.kind != "sam3-warm-up"), "its row went");
-    }
+    mod fork;
 
     fn job(tag: Tag, reply: &mpsc::Sender<Outcome>) -> Job {
         // an empty folder: loading fails with an error (no model files)

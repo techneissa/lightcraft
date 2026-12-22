@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{DownloadStatus, Segmenter};
+use crate::segment::{DownloadStatus, Segmenter};
 
 /// A model that can make a Subject or Background selection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub struct Settings {
     /// Where the choice is saved.
     pub file: Option<PathBuf>,
     #[cfg(feature = "sam")]
-    pub(super) download: super::download::Downloader,
+    pub(in crate::segment) download: crate::segment::download::Downloader,
 }
 
 /// Where the choice is kept, inside the config folder.
@@ -278,7 +278,10 @@ impl crate::Session {
     /// The worker request for a Subject, Sky or Background selection, and the model that makes it: the dropdown's
     /// choice for Subject and Background (SAM 3 when the chosen model is not installed), SAM 3 for Sky. Errors say
     /// which model is missing.
-    pub(super) fn concept_kind(&self, concept: &crate::cmd::concepts::Concept) -> Result<(super::worker::Kind, SelectionModel), String> {
+    pub(in crate::segment) fn concept_kind(
+        &self,
+        concept: &crate::cmd::concepts::Concept,
+    ) -> Result<(crate::segment::worker::Kind, SelectionModel), String> {
         let model = self.segmenter.concept_model(concept.kind);
         let text = concept.text.trim().to_string();
         let matting = self.subject_matting(concept.kind, model);
@@ -293,10 +296,18 @@ impl crate::Session {
                 self.segmenter.model_dir()?;
             }
             let runtime = self.model_runtimes.get(crate::model_runtime::BIREFNET);
-            super::worker::Kind::BiRefNet { model, text, main: concept.main_only, dir, matting, activity: Some(self.activity.clone()), runtime }
+            crate::segment::worker::Kind::BiRefNet {
+                model,
+                text,
+                main: concept.main_only,
+                dir,
+                matting,
+                activity: Some(self.activity.clone()),
+                runtime,
+            }
         } else {
             self.segmenter.model_dir()?;
-            super::worker::Kind::Concept(text, concept.main_only)
+            crate::segment::worker::Kind::Concept(text, concept.main_only)
         };
         Ok((kind, model))
     }
@@ -320,7 +331,7 @@ impl Segmenter {
     pub fn cancel_subject_jobs(&mut self) -> usize {
         let before = self.in_flight.len();
         self.in_flight.retain(|job| {
-            let subject = matches!(&job.tag, super::Tag::NewConcept { kind, .. } if kind == "subject" || kind == "background");
+            let subject = matches!(&job.tag, crate::segment::Tag::NewConcept { kind, .. } if kind == "subject" || kind == "background");
             if subject {
                 job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -333,13 +344,13 @@ impl Segmenter {
 #[cfg(all(test, feature = "sam"))]
 impl Segmenter {
     /// The tags of the requests in flight (tests answer them by hand).
-    pub(crate) fn in_flight_tags(&self) -> Vec<super::Tag> {
+    pub(crate) fn in_flight_tags(&self) -> Vec<crate::segment::Tag> {
         self.in_flight.iter().map(|j| j.tag.clone()).collect()
     }
 
     /// Answer a request as the worker would (the tag decides what the result is applied to).
-    pub(crate) fn deliver(&self, tag: super::Tag, result: Result<Option<lightcraft_develop::SegMask>, String>) {
-        let _ = self.results.0.send(super::worker::Outcome { id: 0, tag, result, superseded: false, notice: None, detail: Vec::new() });
+    pub(crate) fn deliver(&self, tag: crate::segment::Tag, result: Result<Option<lightcraft_develop::SegMask>, String>) {
+        let _ = self.results.0.send(crate::segment::worker::Outcome { id: 0, tag, result, superseded: false, notice: None, detail: Vec::new() });
     }
 }
 
@@ -402,7 +413,7 @@ mod tests {
         let activity = crate::activity::Activity::default();
         let mut s = Segmenter::default();
         let photo = lightcraft_catalog::PhotoId(1);
-        let concept = |kind: &str| super::super::Tag::NewConcept {
+        let concept = |kind: &str| crate::segment::Tag::NewConcept {
             photo,
             mask: None,
             op: "add".into(),
@@ -413,10 +424,10 @@ mod tests {
             model: SelectionModel::BiRefNet,
         };
         let mut flags = Vec::new();
-        for (i, tag) in [concept("subject"), concept("background"), concept("sky"), super::super::Tag::Prepare].into_iter().enumerate() {
+        for (i, tag) in [concept("subject"), concept("background"), concept("sky"), crate::segment::Tag::Prepare].into_iter().enumerate() {
             let cancel = Arc::new(AtomicBool::new(false));
             flags.push(cancel.clone());
-            s.in_flight.push(super::super::InFlight {
+            s.in_flight.push(crate::segment::InFlight {
                 id: i as u64 + 1,
                 tag,
                 cancel,
