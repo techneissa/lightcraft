@@ -328,12 +328,12 @@ pub(crate) struct Redone {
 }
 
 /// Whether a linear-stage edit (spots / portrait retouching, where `plan.lin_key != last.lin_key`) may redo only its
-/// dirty tiles: nothing on the CPU before the planes (spots drawn on the CPU, the camera's local tone map, a lens
-/// blur), no red eye, and no visible mask that reads the image (a mask-only edit with `plan.lin_key == last.lin_key`
+/// dirty tiles: nothing on the CPU before the planes (spots drawn on the CPU, the camera's local tone map, Convert
+/// Negative, a lens blur), no red eye, and no visible mask that reads the image (a mask-only edit with `plan.lin_key == last.lin_key`
 /// leaves `lin` untouched, so it does not require this).
 pub(crate) fn eligible_linear(info: &SourceInfo, plan: &Plan<'_>) -> bool {
     let s = &*plan.settings;
-    !lightcraft_pipeline::local_tone::enabled(info, s)
+    !lightcraft_pipeline::lin_needs_cpu_stage(info, s)
         // (Apple ProRAW's Highlights and Shadows read a neighbourhood as wide as the photo)
         && !plan.lr_tone
         && !lightcraft_pipeline::lens_blur::renders(s, usize::MAX)

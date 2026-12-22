@@ -1,4 +1,4 @@
-//! Fork feature (`fork/match-look.md`): Photo ▸ Match Look… picks a reference, shows it small, and a click on Match
+//! Fork feature (`fork/match-look.md`): Photo ▸ AI Tools ▸ Match Look… picks a reference, shows it small, and a click on Match
 //! gives the selected photo the reference's look in the background, one undo step.
 
 use std::time::Duration;

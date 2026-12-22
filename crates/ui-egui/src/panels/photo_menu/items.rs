@@ -7,6 +7,8 @@ use lightcraft_engine::cmd::mask_clipboard;
 use serde_json::json;
 
 use crate::LightcraftApp;
+use crate::menubar::MenuNode;
+use crate::panels::compare;
 use crate::panels::grid::{albums_hint, label_color, label_param, local_only, toast_skipped};
 use crate::state::{BeforeAfter, ViewMode};
 use crate::widgets::register;
@@ -64,6 +66,7 @@ pub const BUILTINS: &[Builtin] = &[
     item("pasteSelected", "Paste Selected Settings…"),
     item("copyMasks", "Copy Masks"),
     item("pasteMasks", "Paste Masks"),
+    item("autoFix", "Auto Fix"),
     item("resetEdits", "Reset Edits"),
     several_submenu("photoMerge", "Photo Merge"),
     item("rotateLeft", "Rotate Left"),
@@ -133,7 +136,7 @@ pub fn draw(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id: PhotoId
             draw_meta_items(app, ui, b, id, &text)
         }
         "rename" | "moveToFolder" | "reload" | "virtualCopy" | "createVersion" | "stack" => draw_file_items(app, ui, b, id, &text),
-        "copySettings" | "pasteSettings" | "pasteSelected" | "copyMasks" | "pasteMasks" | "resetEdits" | "photoMerge" | "rotateLeft"
+        "copySettings" | "pasteSettings" | "pasteSelected" | "copyMasks" | "pasteMasks" | "autoFix" | "resetEdits" | "photoMerge" | "rotateLeft"
         | "rotateRight" => draw_edit_items(app, ui, b, &text),
         "locateMissing" | "showInFinder" | "showInFolders" | "showInMap" | "export" | "exportWithPreset" | "exportAnimatedGif" | "delete"
         | "customize" => draw_export_items(app, ui, b, id, &text),
@@ -224,26 +227,35 @@ fn draw_open_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id: 
 
 fn draw_meta_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id: PhotoId, text: &str) {
     match b.id {
+        // (rating, flag and label: in Compare and Survey the photo right-clicked, elsewhere the selection; run as the
+        // Photo menu runs them, so the message and Auto Advance are the same)
         "rating" => {
-            crate::widgets::menu_button(ui, text, |ui| {
+            let menu = crate::widgets::menu_button(ui, text, |ui| {
                 for r in 0..=5 {
-                    if ui.button(if r == 0 { crate::i18n::tr("No Stars").to_string() } else { "★".repeat(r) }).clicked() {
-                        let _ = app.run("photo.rate", json!({"rating": r}));
+                    let row = ui.button(if r == 0 { crate::i18n::tr("No Stars").to_string() } else { "★".repeat(r) });
+                    register(ui, format!("button:contextRate:{r}"), row.rect);
+                    if row.clicked() && compare::activate_for_menu(app, ui.ctx(), id) {
+                        let _ = crate::menubar::run_item(app, "photo.rate", json!({"rating": r}));
                     }
                 }
             });
+            register(ui, "button:contextSetRating", menu.response.rect);
         }
         "flag" => {
-            crate::widgets::menu_button(ui, text, |ui| {
+            let menu = crate::widgets::menu_button(ui, text, |ui| {
                 for (l, f) in [("Pick", "pick"), ("Reject", "reject"), ("Unflagged", "none")] {
-                    if ui.button(crate::i18n::tr(l)).clicked() {
-                        let _ = app.run("photo.flag", json!({"flag": f}));
+                    let row = ui.button(crate::i18n::tr(l));
+                    register(ui, format!("button:contextFlag:{f}"), row.rect);
+                    if row.clicked() && compare::activate_for_menu(app, ui.ctx(), id) {
+                        let _ = crate::menubar::run_item(app, "photo.flag", json!({"flag": f}));
                     }
                 }
             });
+            register(ui, "button:contextSetFlag", menu.response.rect);
         }
         "colorLabel" => {
-            crate::widgets::menu_button(ui, text, |ui| label_menu(app, ui));
+            let menu = crate::widgets::menu_button(ui, text, |ui| label_menu(app, ui, id));
+            register(ui, "button:contextSetLabel", menu.response.rect);
         }
         "addKeywords" => {
             // the keyword shortcut (Set Keyword Shortcut…), given to the selected photos
@@ -342,6 +354,14 @@ fn draw_edit_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, text
                 let _ = app.run("mask.pasteAll", json!({}));
             }
         }
+        "autoFix" => {
+            // (a second one while the first runs is refused: say so, as the Edit panel's button does)
+            if ui.button(text).clicked()
+                && let Err(e) = app.run("develop.autoFix", json!({}))
+            {
+                app.toast(ui.ctx(), e);
+            }
+        }
         "resetEdits" => {
             if ui.button(text).clicked() {
                 let _ = app.run("develop.reset", json!({}));
@@ -384,7 +404,10 @@ fn draw_export_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id
         // the photo's folder in the sidebar's Folders section (the photo right-clicked, which a
         // multi-selection may leave other than the active one)
         "showInFolders" => {
-            if ui.add_enabled(crate::menus::show_in_folders_enabled(app, Some(id)), egui::Button::new(text)).clicked() {
+            // (a photo the filter hides in its folder is refused with a toast, which the command shows itself)
+            let row = ui.add_enabled(crate::menus::show_in_folders_enabled(app, Some(id)), egui::Button::new(text));
+            register(ui, "button:contextShowInFolders", row.rect);
+            if row.clicked() {
                 let _ = app.run("app.showInFolders", json!({"id": id.0}));
             }
         }
@@ -413,8 +436,8 @@ fn draw_export_items(app: &mut LightcraftApp, ui: &mut egui::Ui, b: &Builtin, id
 }
 
 /// The Set Color Label submenu: a coloured dot and the label's name for each colour, then None and Edit Label Names….
-fn label_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
-    let current = app.session.active().and_then(|id| app.session.catalog.photo(id)).and_then(|p| p.label);
+fn label_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
+    let current = compare::menu_photo(app, id).and_then(|id| app.session.catalog.photo(id)).and_then(|p| p.label);
     let mut chosen = None;
     for l in lightcraft_catalog::ColorLabel::ALL {
         let name = crate::i18n::color_label(&app.session.catalog, l);
@@ -438,45 +461,58 @@ fn label_menu(app: &mut LightcraftApp, ui: &mut egui::Ui) {
         let _ = app.run("dialog.labelNames", json!({}));
     }
     if let Some(l) = chosen {
-        let mut params = json!({"label": label_param(l)});
-        crate::panels::compare::target_active(app, &mut params);
-        let _ = app.run("photo.label", params);
+        if compare::activate_for_menu(app, ui.ctx(), id) {
+            let _ = crate::menubar::run_item(app, "photo.label", json!({"label": label_param(l)}));
+        }
         ui.close();
     }
 }
 
 fn add_to_album(app: &mut LightcraftApp, ui: &mut egui::Ui, text: String) {
-    if local_only(app, &app.session.selected()) {
+    if local_only(app, &app.session.selected_with_stacks()) {
         // albums hold library photos (issue #684): nothing here to add until they join My Photos
         let add = ui.add_enabled(false, egui::Button::new(text)).on_disabled_hover_text(albums_hint());
         register(ui, "button:contextAddToAlbum", add.rect);
         return;
     }
-    let add = crate::widgets::menu_button(ui, text, |ui| {
-        let albums: Vec<_> = app.session.catalog.albums().filter(|a| !a.folder && !a.is_smart()).map(|a| (a.id.0, a.name.clone())).collect();
-        let any = !albums.is_empty();
-        for (aid, name) in albums {
-            let b = ui.button(name);
-            register(ui, format!("button:contextAlbum:{aid}"), b.rect);
-            if b.clicked() {
-                match app.run("album.addPhotos", json!({"id": aid})) {
-                    Ok(r) => toast_skipped(app, ui.ctx(), &r),
-                    Err(e) => app.toast(ui.ctx(), e),
+    // the Photo menu's own destinations: albums inside their folders, then New Album…
+    let nodes = crate::menubar::expanded(app, "Add to Album").unwrap_or_default();
+    let mut clicked = None;
+    let add = crate::widgets::menu_button(ui, text, |ui| album_rows(ui, &nodes, &mut clicked));
+    register(ui, "button:contextAddToAlbum", add.response.rect);
+    if let Some((command, params)) = clicked {
+        match app.run(&command, params) {
+            Ok(r) if command == "album.addPhotos" => toast_skipped(app, ui.ctx(), &r),
+            Ok(_) => {}
+            Err(e) => app.toast(ui.ctx(), e),
+        }
+    }
+}
+
+/// The rows of Add to Album: an album folder opens a submenu. Puts the row clicked in `clicked`.
+fn album_rows(ui: &mut egui::Ui, nodes: &[MenuNode], clicked: &mut Option<(String, serde_json::Value)>) {
+    for node in nodes {
+        match node {
+            MenuNode::Separator => {
+                ui.separator();
+            }
+            MenuNode::Submenu { id, label, children } => {
+                let folder = crate::widgets::menu_button(ui, label.as_str(), |ui| album_rows(ui, children, clicked));
+                register(ui, format!("menusub:{}", id.as_deref().unwrap_or(label)), folder.response.rect);
+            }
+            MenuNode::Item { id, params, label, enabled, .. } => {
+                // (an album's name is the user's own text; New Album… is translated)
+                let album = params.get("id").and_then(serde_json::Value::as_u64);
+                let text = if album.is_some() { label.as_str() } else { crate::i18n::tr(label) };
+                let row = ui.add_enabled(*enabled, egui::Button::new(text));
+                let name = album.map_or_else(|| "button:contextNewAlbum".to_string(), |album| format!("button:contextAlbum:{album}"));
+                register(ui, name, row.rect);
+                if row.clicked() {
+                    *clicked = Some((id.clone(), params.clone()));
                 }
             }
         }
-        if any {
-            ui.separator();
-        }
-        // as in the Photo menu: a new album holding the selection, also when there is none yet
-        // to pick (issue #676: the submenu came up empty)
-        let new = ui.button(crate::i18n::tr("New Album…"));
-        register(ui, "button:contextNewAlbum", new.rect);
-        if new.clicked() {
-            let _ = app.run("dialog.newAlbum", json!({}));
-        }
-    });
-    register(ui, "button:contextAddToAlbum", add.response.rect);
+    }
 }
 
 fn move_to_folder(app: &mut LightcraftApp, ui: &egui::Ui) {
@@ -540,8 +576,9 @@ fn export_with_preset(app: &mut LightcraftApp, ui: &mut egui::Ui, text: String) 
                 row = row.on_hover_text(crate::i18n::tr(note));
             }
             if row.clicked() {
+                let o = lightcraft_engine::export::ExportOptions::from_json(&p.params);
                 let r = app.run("app.export", json!({"preset": p.name, "background": true}));
-                crate::panels::grid::preset_export_done(app, ui.ctx(), r);
+                crate::panels::grid::preset_export_done(app, ui.ctx(), r, o.limit_kb.map(|_| o.quality));
             }
         }
     });
@@ -552,7 +589,9 @@ fn delete(app: &mut LightcraftApp, ui: &mut egui::Ui, text: String) {
         if ui.button(crate::i18n::tr("Restore")).clicked() {
             let _ = app.run("photo.restore", json!({}));
         }
-        if ui.button(crate::i18n::tr("Delete Permanently")).clicked() {
+        let forever = ui.button(crate::i18n::tr("Delete Permanently"));
+        register(ui, "button:contextDeletePermanently", forever.rect);
+        if forever.clicked() {
             let _ = crate::menubar::run_item(app, "photo.deletePermanently", json!({}));
         }
     } else {

@@ -1,4 +1,4 @@
-//! Renaming a row of a list in place: albums and folders of albums, keywords, presets, versions, books.
+//! Renaming a row of a list in place: albums and folders of albums, keywords, presets and their groups, versions, books.
 //!
 //! One behaviour for all of them: double-click the row or choose Rename… and the name turns into a
 //! [`TextField`]; Return or a click away saves, Esc cancels. A name that is empty or already
@@ -25,6 +25,8 @@ pub(crate) enum Kind {
     Keyword(String),
     /// A user preset, by id.
     Preset(String),
+    /// A group of user presets, by name.
+    PresetGroup(String),
     /// A version of the active photo, by index.
     Version(usize),
     /// A photo book, by id.
@@ -38,6 +40,7 @@ impl Kind {
             Kind::Album(id) => format!("album:{id}"),
             Kind::Keyword(path) => format!("keyword:{path}"),
             Kind::Preset(id) => format!("preset:{id}"),
+            Kind::PresetGroup(name) => format!("presetGroup:{name}"),
             Kind::Version(i) => format!("version:{i}"),
             Kind::Book(id) => format!("book:{id}"),
         }
@@ -75,6 +78,11 @@ fn current_name(app: &LightcraftApp, kind: &Kind) -> Option<String> {
         Kind::Album(id) => app.session.catalog.album(lightcraft_catalog::AlbumId(*id)).map(|a| a.name.clone()),
         Kind::Keyword(path) => app.session.catalog.has_keyword(path).then(|| leaf(path).to_string()),
         Kind::Preset(id) => app.session.presets.iter().find(|p| p.id == *id && !p.builtin).map(|p| p.name.clone()),
+        Kind::PresetGroup(name) => {
+            let presets = &app.session.presets;
+            let held = presets.created_groups().contains(name) || presets.iter().any(|p| p.group == *name && !p.builtin);
+            held.then(|| name.clone())
+        }
         Kind::Version(i) => {
             app.session.active().and_then(|id| app.session.catalog.photo(id)).and_then(|p| p.versions.get(*i)).map(|v| v.name.clone())
         }
@@ -100,6 +108,10 @@ pub(crate) fn check(app: &LightcraftApp, kind: &Kind, text: &str) -> Result<Stri
         Kind::Preset(id) => {
             let group = app.session.presets.iter().find(|p| p.id == *id).map(|p| p.group.clone()).unwrap_or_default();
             app.session.presets.iter().filter(|p| p.id != *id && p.group == group).map(|p| p.name.clone()).collect()
+        }
+        Kind::PresetGroup(name) => {
+            let presets = &app.session.presets;
+            presets.created_groups().iter().chain(presets.iter().map(|p| &p.group)).filter(|g| *g != name).cloned().collect()
         }
         Kind::Version(i) => app
             .session
@@ -330,6 +342,10 @@ fn finish(app: &mut LightcraftApp, ctx: &egui::Context, kind: &Kind, name: Strin
             app.run("keyword.rename", json!({"from": path, "to": to}))
         }
         Kind::Preset(id) => app.run("preset.rename", json!({"id": id, "name": name})),
+        Kind::PresetGroup(from) => {
+            let library = app.session.library_generation();
+            app.run("preset.renameGroup", json!({"name": from, "to": name, "library": library}))
+        }
         Kind::Version(i) => app.run("version.rename", json!({"index": i, "name": name})),
         Kind::Book(id) => app.run("book.rename", json!({"book": id, "name": name})),
     };

@@ -71,7 +71,7 @@ Mac only, like every fork feature.
   `crates/ui-egui/src/app.rs` (`mask_notes`): the toast.
 - `crates/engine/src/lib.rs`: `pub mod adaptive`, field `Session::adaptive`; `run_command` calls `adaptive_after` at
   depth 0 (the photos the command changed, and the photo it opened), then `adaptive_note` (its `maskNote`); `auto_sync_ops` calls `adapted`.
-- `crates/engine/src/cmd/develop.rs` (`pasted`): `adapted` for Paste, Paste from Previous and Sync.
+- `crates/engine/src/cmd/develop.rs` (`paste_ops`): `forget_unfound` and `adapted` for Paste, Paste from Previous and Sync.
 - `crates/engine/src/segment.rs`: `mod adaptive_jobs`; `segment_poll` calls `adaptive_poll`.
 - `crates/engine/src/activity.rs`: `Activity::start_background_batch`. `crates/engine/src/library.rs`: opening a library
   calls `adaptive.stop()`.

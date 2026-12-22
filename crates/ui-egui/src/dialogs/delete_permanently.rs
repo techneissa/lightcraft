@@ -6,7 +6,8 @@
 //! the Trash, so a set of only Local photos gets a plain Cancel / Move to Trash question. The engine
 //! commands take `files: "keep" | "trash"` (`crates/engine/src/file_trash.rs`). [`run_item`] is
 //! where menus, context menus and keys arrive; a command run by id (the control channel, MCP)
-//! never asks and keeps the files unless it says `trash`.
+//! never asks and keeps the files unless it says `trash`. Empty Recently Deleted also offers the paths of the files no
+//! other photo of the library uses (Copy File Paths, official #5525), for whoever keeps the files and clears them later.
 
 use serde_json::{Value, json};
 
@@ -44,6 +45,20 @@ pub struct Asked {
     params: Value,
     /// The photos counted, sorted.
     ids: Vec<PhotoId>,
+    /// Empty Recently Deleted: the source paths the library stops using, sorted (else empty).
+    paths: std::sync::Arc<[String]>,
+    /// The browser's pending answer to Copy File Paths.
+    copy_result: Option<std::sync::Arc<std::sync::OnceLock<bool>>>,
+}
+
+/// The source paths the library stops using when Recently Deleted is emptied; none for the other command.
+fn unused_paths(app: &LightcraftApp, id: &str) -> Vec<String> {
+    if id == EMPTY { lightcraft_engine::cmd::library::recently_deleted_files(&app.session.catalog).1 } else { Vec::new() }
+}
+
+/// The question waits for the browser's answer to Copy File Paths: it can't be answered or closed until then.
+pub(crate) fn waits_for_path_copy(app: &LightcraftApp, dlg: &Dialog) -> bool {
+    matches!(dlg, Dialog::DeletePermanently { .. }) && app.ui.delete_asked.as_ref().is_some_and(|a| a.copy_result.is_some())
 }
 
 /// The photos the command would remove, in the order [`Asked`] keeps them.
@@ -75,7 +90,8 @@ pub(crate) fn run_item(app: &mut LightcraftApp, id: &str, params: &mut Value) ->
     let local = ids.iter().filter(|id| app.session.catalog.photo(**id).is_some_and(|p| p.local)).count();
     let Some(files) = app.ui.settings.delete_files.param() else {
         let ids = asked_about(app, id, params);
-        app.ui.delete_asked = Some(Asked { library: app.session.library_generation(), params: params.clone(), ids });
+        let paths = unused_paths(app, id).into();
+        app.ui.delete_asked = Some(Asked { library: app.session.library_generation(), params: params.clone(), ids, paths, copy_result: None });
         app.ui.dialog = Some(Dialog::DeletePermanently { count: n, local, empty: id == EMPTY, files: "trash".into() });
         return Some(Ok(Value::Null));
     };
@@ -139,7 +155,7 @@ pub(crate) fn title(dlg: &Dialog) -> String {
 }
 
 /// The text of the dialog: what each choice does.
-pub(crate) fn body(ui: &mut egui::Ui, t: &Tokens, dlg: &Dialog) {
+pub(crate) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: &Dialog) {
     let Dialog::DeletePermanently { count, local, empty, .. } = dlg else { return };
     if local == count {
         let what = match (*empty, *count) {
@@ -190,6 +206,14 @@ pub(crate) fn body(ui: &mut egui::Ui, t: &Tokens, dlg: &Dialog) {
             .color(t.text_dim),
         );
     }
+    // (taken out meanwhile: the buttons need the app)
+    if let Some(mut asked) = app.ui.delete_asked.take() {
+        if !asked.paths.is_empty() {
+            let paths = asked.paths.clone();
+            super::kept_path_buttons(app, ui, &paths, &mut asked.copy_result);
+        }
+        app.ui.delete_asked = Some(asked);
+    }
 }
 
 /// The second button of a set with library photos in it, which have files to keep: Keep Files, between Cancel and the
@@ -215,13 +239,17 @@ pub(crate) fn confirm(app: &mut LightcraftApp, dlg: &Dialog) -> Result<Value, St
     let Dialog::DeletePermanently { empty, files, .. } = dlg else { return Ok(Value::Null) };
     let id = if *empty { EMPTY } else { DELETE };
     let mut params = json!({});
+    if waits_for_path_copy(app, dlg) {
+        return Err(crate::i18n::tr("Waiting for clipboard access…").to_owned());
+    }
     if let Some(asked) = app.ui.delete_asked.take() {
         // another library opened, or photos trashed, restored or selected meanwhile (an agent, a command):
         // the question no longer says what would be removed (#4894, fork issue #551)
         if asked.library != app.session.library_generation() {
             return Err(crate::i18n::tr("Another library was opened since you were asked: nothing was removed").to_string());
         }
-        if asked_about(app, id, &asked.params) != asked.ids {
+        // (another photo can start or stop using a file while the ids stay the same: the paths are compared too)
+        if asked_about(app, id, &asked.params) != asked.ids || unused_paths(app, id).as_slice() != &asked.paths[..] {
             let why = if *empty {
                 crate::i18n::tr(
                     "Recently Deleted changed since you were asked: nothing was removed. Choose Empty Recently Deleted again to see what it holds now.",

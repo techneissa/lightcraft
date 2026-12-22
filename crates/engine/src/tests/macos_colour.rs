@@ -40,12 +40,15 @@ fn a_macos_colour_photo_never_shows_the_camera_jpeg_while_it_renders() {
 }
 
 /// A Lightroom white balance on a photo that edits in Kelvin here (macOS Colour on a Mac whose decoder lists the
-/// camera) is read as Kelvin; on Camera Matching the A7 V's relative scale stays.
+/// camera) is read as Kelvin; on Camera Matching it follows the file's scale: Kelvin on the A7 V, whose presets give
+/// one, relative where the file's last read found none.
 #[test]
 fn lightroom_kelvin_is_read_as_kelvin_on_macos_colour() {
     use crate::crs::Target;
-    assert_eq!(Target::for_photo(&a7v(CameraColour::Auto)), Target::RawRelative);
-    let macos = a7v(CameraColour::Macos);
+    assert_eq!(Target::for_photo(&a7v(CameraColour::Auto)), Target::RawAbsolute);
+    let relative = |colour| Photo { source_relative_wb: Some(true), ..a7v(colour) };
+    assert_eq!(Target::for_photo(&relative(CameraColour::Auto)), Target::RawRelative);
+    let macos = relative(CameraColour::Macos);
     let expected = if crate::files::macos_lists(&macos) { Target::RawAbsolute } else { Target::RawRelative };
     assert_eq!(Target::for_photo(&macos), expected);
 }

@@ -463,7 +463,7 @@ fn take_suggestion(ctx: &egui::Context, field: Id, edit: &mut Edit, sug: &sugges
 pub fn damaged_note(app: &LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     let damaged = conditions::damaged(&app.ui.settings.keymap);
     if let Some((id, text, why)) = damaged.first() {
-        let name = crate::shortcuts::find_bindable(id).map_or(id.as_str(), |b| crate::i18n::tr(b.label));
+        let name = crate::shortcuts::find_bindable(id).map_or(id.as_str(), |b| crate::i18n::command_label(b.id, b.label));
         ui.add_space(4.0);
         ui.label(
             RichText::new(crate::i18n::tr_format!("The condition of {} could not be read and is ignored (“{}”): {}", name, text, why))

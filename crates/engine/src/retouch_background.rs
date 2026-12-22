@@ -407,14 +407,13 @@ impl Session {
     /// same picture chosen again is the same file) and give its hash. Its header is read first: a file that is not
     /// a picture, or one over [`MAX_PIXELS`], is refused.
     pub fn backdrop_import(&mut self, path: &Path) -> Result<String, String> {
-        use sha2::Digest;
         let name = path.file_name().map_or_else(|| "picture".into(), |n| n.to_string_lossy().into_owned());
         let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
         let h = lightcraft_codecs::read_header(&bytes).map_err(|e| format!("{name} is not a picture LightCraft can read: {e}"))?;
         if u64::from(h.width).saturating_mul(u64::from(h.height)) > MAX_PIXELS {
             return Err(format!("{name} is {} × {} pixels; Swap takes pictures of up to {} megapixels", h.width, h.height, MAX_PIXELS >> 20));
         }
-        let hash = format!("{:x}", sha2::Sha256::digest(&bytes));
+        let hash = lightcraft_denoise_core::hash::sha256_hex(&bytes);
         if self.backdrop_file(&hash).is_none() {
             let dir = self.backdrop_dir();
             std::fs::create_dir_all(&dir).map_err(|e| format!("the library's {FOLDER} folder can't be made: {e}"))?;

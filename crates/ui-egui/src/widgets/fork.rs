@@ -4,7 +4,7 @@
 use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 
 use super::combo::ComboBox;
-use super::{announce_disclosure, register, split_key_hint};
+use super::{announce_disclosure, register};
 use crate::icons::{Icon, paint};
 use crate::theme::Tokens;
 
@@ -144,8 +144,9 @@ pub struct SectionHeader {
 }
 
 /// [`super::section_header`] with the Solo Mode button (`solo`: whether the mode is on, `None` for no button) beside the
-/// eye. The button is lit while the mode is on; both show while the pointer is on the header.
-pub fn section_header_solo(ui: &mut Ui, id: &str, title: &str, open: bool, enabled: Option<bool>, solo: Option<bool>) -> SectionHeader {
+/// eye. The button is lit while the mode is on; both show while the pointer is on the header. `edited`: the section holds
+/// changes, the same dot after the title and the same word for screen readers as [`super::section_header`]'s.
+pub fn section_header_solo(ui: &mut Ui, id: &str, title: &str, open: bool, enabled: Option<bool>, solo: Option<bool>, edited: bool) -> SectionHeader {
     let title = crate::i18n::tr(title);
     let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
@@ -162,7 +163,15 @@ pub fn section_header_solo(ui: &mut Ui, id: &str, title: &str, open: bool, enabl
     }
     let chev = Rect::from_center_size(pos2(r.left() + 30.0, r.center().y), vec2(16.0, 16.0));
     paint(p, chev, if open { Icon::ChevronDown } else { Icon::ChevronRight }, t.text_label);
-    p.text(pos2(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, title, t.semibold(14.0), t.text);
+    let title_rect =
+        p.text(pos2(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, title, Tokens::role(ui, craft::theme::TypeRole::Title), t.text);
+    if edited {
+        let inline = craft::ui::runtime::env::Env::of(ui).tokens.space.gap.inline;
+        let radius = super::EDITED_DOT_RADIUS;
+        let dot = Rect::from_center_size(pos2(title_rect.right() + inline + radius, r.center().y), vec2(2.0 * radius, 2.0 * radius));
+        p.circle_filled(dot.center(), radius, t.focus);
+        register(ui, format!("sectionEdited:{id}"), dot);
+    }
     let mut toggled = None;
     // shown while the pointer is anywhere on the header: `resp.hovered()` turns false as soon as the
     // pointer is over the eye itself (the eye is on top), which hid the eye before it could be
@@ -207,26 +216,18 @@ pub fn section_header_solo(ui: &mut Ui, id: &str, title: &str, open: bool, enabl
         [r.right() - 34.0, r.right() - 58.0].iter().any(|x| Rect::from_center_size(pos2(*x, r.center().y), vec2(22.0, 22.0)).contains(at))
     });
     let resp = if on_buttons { resp } else { resp.on_hover_text(crate::panels::left::disclosure_name(open, title)) };
+    if edited {
+        // colour alone says nothing to a screen reader (after the hover text, which sets a description too)
+        let changed = crate::i18n::tr("Changed").to_string();
+        resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(changed));
+    }
     SectionHeader { resp, eye: toggled, solo_clicked }
 }
 
-/// The accessible name for an icon-only control whose tooltip is `tip`, and the one place the key
-/// hint leaves it. The name is the bare label, because a screen reader reads it every time it
-/// lands on the control; the hint goes into the description (macOS `AXHelp`, read after a pause).
-/// Sighted users keep the whole tooltip. Call it before `on_hover_text`, which would otherwise make
-/// the description the whole tooltip.
-fn accessible_label<'a>(resp: &egui::Response, tip: &'a str) -> &'a str {
-    let (label, hint) = split_key_hint(tip);
-    if let Some(hint) = hint {
-        resp.ctx.accesskit_node_builder(resp.id, |node| node.set_description(hint.to_string()));
-    }
-    label
-}
-
-/// [`super::icon_button`] that can also be dragged (`draggable`, also when it is not enabled), and drawn `dimmed` (as a
-/// disabled one is) while it still takes clicks.
+/// [`super::icon_button`] drawn `dimmed` (as a disabled one is) while it still takes clicks, without the Assign Shortcut
+/// menu: for an icon with a menu of its own.
 #[allow(clippy::too_many_arguments)]
-pub fn icon_button_sense(
+pub fn icon_button_dimmed(
     ui: &mut Ui,
     id: &str,
     icon: Icon,
@@ -235,41 +236,6 @@ pub fn icon_button_sense(
     enabled: bool,
     dimmed: bool,
     tooltip: &str,
-    draggable: bool,
-) -> Response {
-    let tooltip = crate::i18n::tr(tooltip);
-    let t = Tokens::get(ui.ctx());
-    let sense = match (enabled, draggable) {
-        (true, true) => Sense::click_and_drag(),
-        (true, false) => Sense::click(),
-        (false, true) => Sense::drag(),
-        (false, false) => Sense::hover(),
-    };
-    let (r, resp) = ui.allocate_exact_size(size, sense);
-    let name = accessible_label(&resp, tooltip);
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, active, name));
-    super::register_response(format!("icon:{id}"), r, &resp);
-    if !draggable {
-        // (a draggable icon's own menu has this row too, see `tool_strip_order::menu`)
-        crate::keybinds::context::attach(&resp, &format!("icon:{id}"));
-    }
-    let p = ui.painter();
-    let sq = Rect::from_center_size(r.center(), vec2(32.0f32.min(size.x), 32.0f32.min(size.y)));
-    if active {
-        p.rect_filled(sq, 4.0, t.tool_active);
-    } else if resp.hovered() && enabled {
-        p.rect_filled(sq, 4.0, t.hover.gamma_multiply(0.7));
-    }
-    let c = if !enabled || dimmed {
-        t.text_disabled
-    } else if active {
-        t.pick
-    } else if resp.hovered() {
-        t.text
-    } else {
-        t.icon
-    };
-    let glyph = (size.x.min(size.y) * 0.62).min(22.0);
-    paint(p, Rect::from_center_size(r.center(), vec2(glyph, glyph)), icon, c);
-    if !tooltip.is_empty() { resp.on_hover_text(tooltip) } else { resp }
+) -> super::IconButtonOutput {
+    super::icon_button::show_dimmed(ui, id, icon, size, active, enabled, dimmed, tooltip)
 }

@@ -154,7 +154,7 @@ pub fn apply(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, slot: usize
                 .into_iter()
                 .flatten()
                 .filter_map(|v| v.as_str())
-                .map(|id| find_bindable(id).map_or(id, |b| crate::i18n::tr(b.label)).to_string())
+                .map(|id| find_bindable(id).map_or(id, |b| crate::i18n::command_label(b.id, b.label)).to_string())
                 .collect();
             if !lost.is_empty() {
                 app.toast_for(ctx, crate::i18n::tr_format!("Removed from {}", lost.join(", ")), 3.0);
@@ -211,7 +211,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.label(RichText::new(crate::i18n::tr("Assign Shortcut")).font(t.semibold(15.0)).color(t.text));
             ui.horizontal(|ui| {
-                ui.label(RichText::new(crate::i18n::tr(command.label)).font(t.semibold(13.0)).color(t.text));
+                ui.label(RichText::new(crate::i18n::command_label(command.id, command.label)).font(t.semibold(13.0)).color(t.text));
                 ui.label(RichText::new(command.id).size(11.0).color(t.text_dim));
             });
             ui.horizontal(|ui| {
@@ -245,7 +245,7 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context) {
                 ui.label(RichText::new(e).size(12.0).color(t.caution));
             }
             for (other, slot) in &conflicts {
-                let name = find_bindable(other).map_or(*other, |b| crate::i18n::tr(b.label));
+                let name = find_bindable(other).map_or(*other, |b| crate::i18n::command_label(b.id, b.label));
                 ui.label(
                     RichText::new(crate::i18n::tr_format!("Also used by {} (Shortcut {}); saving takes it away from there.", name, slot + 1))
                         .size(12.0)

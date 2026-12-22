@@ -83,7 +83,7 @@ pub fn entries(app: &LightcraftApp, mac: bool) -> Vec<Entry> {
         for node in nodes {
             match node {
                 MenuNode::Separator => {}
-                MenuNode::Submenu { label, children } => {
+                MenuNode::Submenu { label, children, .. } => {
                     path.push(crate::i18n::tr(label).to_string());
                     walk(children, path, mac, out);
                     path.pop();

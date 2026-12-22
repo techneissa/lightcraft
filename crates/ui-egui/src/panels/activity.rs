@@ -67,7 +67,7 @@ fn megabytes(bytes: u64) -> String {
 pub fn poll(app: &mut LightcraftApp, ctx: &egui::Context) {
     announce_finished(app, ctx);
     if !app.session.activity.list().is_empty() {
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        ctx.request_repaint_after(crate::progress::BACKGROUND_REFRESH);
     }
 }
 

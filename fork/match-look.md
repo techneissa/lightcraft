@@ -1,10 +1,10 @@
 # Match Look
 
-List: Photo ▸ Match Look… gives the selected photos the colour and tone of a reference picture (a library photo, an image file, a pasted image or a web address) as ordinary slider values, one undo step. Branch `feat/84-match-look`.
+List: Photo ▸ AI Tools ▸ Match Look… gives the selected photos the colour and tone of a reference picture (a library photo, an image file, a pasted image or a web address) as ordinary slider values, one undo step. Branch `feat/84-match-look`.
 
 ## What it does
 
-Photo ▸ Match Look… opens a small window. Pick the reference: a photo of the view (the strip of thumbnails), **Choose File…**, an image pasted with ⌘V, or an `https://` address. The reference shows small in the window. **Amount** (default 100 %) sets how far the photos move. **Match** fits the selected photos in the background (a "Match Look" row in the activity stack, ✕ stops it); the result lands as one undo step, and the window stays open to try another reference or Amount after Undo.
+Photo ▸ AI Tools ▸ Match Look… opens a small window. Pick the reference: a photo of the view (the strip of thumbnails), **Choose File…**, an image pasted with ⌘V, or an `https://` address. The reference shows small in the window. **Amount** (default 100 %) sets how far the photos move. **Match** fits the selected photos in the background (a "Match Look" row in the activity stack, ✕ stops it); the result lands as one undo step, and the window stays open to try another reference or Amount after Undo.
 
 The result is ordinary slider values, so it stays editable: Temp, Tint, Exposure, Contrast, Highlights, Shadows, Whites, Blacks, Vibrance, Saturation, the Color Mixer bands both photos have, the shadow / midtone / highlight Color Grading wheels, and a master tone curve (only when the photo has none). A reference from outside the library is never imported: a file is read (at most 64 MB), a pasted picture is held in memory, a download (https only, at most 64 MB, 10 s to connect, 20 s without data) is kept only in `~/Library/Caches/LightCraft/match-look` (the 16 newest).
 
@@ -35,4 +35,4 @@ Commands in `fork/tests.d/match-look.txt`. Procedural photos only (`lightcraft-s
 ## What's New entry
 
 ### Match Look
-- Photo ▸ Match Look… gives the selected photos the colour and tone of a reference: a photo of the view, an image file, a pasted image or a web address. The result is ordinary slider values (white balance, Light, Vibrance and Saturation, Color Mixer, Color Grading, a tone curve), one undo step, with an Amount. A reference from outside the library is never imported.
+- Photo ▸ AI Tools ▸ Match Look… gives the selected photos the colour and tone of a reference: a photo of the view, an image file, a pasted image or a web address. The result is ordinary slider values (white balance, Light, Vibrance and Saturation, Color Mixer, Color Grading, a tone curve), one undo step, with an Amount. A reference from outside the library is never imported.

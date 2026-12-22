@@ -3979,5 +3979,6 @@
   "Eyes Closed": "Eyes Closed",
   "Eyes Out of Focus": "Eyes Out of Focus",
   "Reject Suggested Photos": "Reject Suggested Photos",
-  "Swap With": "Ersätt med"
+  "Swap With": "Ersätt med",
+  "Subject used basic detection. Install the SAM 3 model for better results.": "Motivet valdes med enkel identifiering. Installera SAM 3-modellen för bättre resultat."
 }

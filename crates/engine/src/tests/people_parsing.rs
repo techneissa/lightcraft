@@ -216,7 +216,7 @@ fn a_mask_drawn_small_and_large_has_the_same_outline() {
     let data: Vec<f32> = (0..160 * 4).map(|i| if i % 160 < 87 { 0.0 } else { 1.0 }).collect();
     person.parts.insert(Part::Hair, vec![Plane { rect: NormRect::new(0.0, 0.0, 1.0, 1.0), width: 160, height: 4, data, split: false }]);
     let parsing = Parsing { people: vec![person], width: 2048, height: 1365, ..Parsing::default() };
-    let (rgb, w, h) = crate::cmd::face_detect::render_rgb(&mut s, id, crate::people_parsing::PARSE_EDGE).unwrap();
+    let (rgb, w, h) = crate::cmd::parsing::render_rgb(&mut s, id, crate::people_parsing::PARSE_EDGE).unwrap();
     let parsed = RgbImage::new(w, h, rgb).unwrap();
     let sel = lightcraft_parsing::render::Select::Everyone(Part::Hair);
     let (big, bw, bh) = crate::cmd::parsing::mask_values(&mut s, id, &parsing, sel, &parsed, 2048).unwrap();

@@ -109,7 +109,7 @@ pub fn analysis(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<Ana
     // (the image before the step: retouching off, so the step does not run in it)
     before.retouch = Default::default();
     let px_per_long = full.px_per_long(aw);
-    let eyes = crate::redeye::resolve(src, &before.red_eye, before.orientation, full, aw, ah, px_per_long);
+    let eyes = crate::redeye::resolve(src, &before, full, aw, ah, px_per_long);
     let (wb_t, wb_tint) = crate::local::effective_wb(info, &before);
     let key = crate::hash_of((
         crate::optics::fingerprint(src),
@@ -121,8 +121,8 @@ pub fn analysis(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<Ana
         format!("{eyes:?}"),
         format!("{:?}", before.optics),
         crate::spots_keep::pre_spot_sections(&before),
-        crate::local_tone::enabled(info, &before),
-        p.src_long,
+        (crate::local_tone::enabled(info, &before), p.src_long),
+        (crate::local::checked_wb(&before), crate::local::smooth_wb_tint(&before)),
         // (and the order of the Classic spots and the white balance, issue #184)
         (p.native_long, p.spots_after_wb && !before.spots.is_empty()),
     ));
@@ -143,7 +143,11 @@ pub fn analysis(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Option<Arc<Ana
         pre_nr_key: 0,
         noise_key: 0,
         eyes,
+        // (plain light, clamped at the white balance: what the retouching reads)
+        signed_nr: false,
+        black: None,
         fixed_air: None,
+        hs_range: None,
         keep: None,
         mattes: p.mattes.clone(),
         draft: true,

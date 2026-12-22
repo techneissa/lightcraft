@@ -122,6 +122,14 @@ fn title_row(app: &mut LightcraftApp, ui: &mut egui::Ui) {
             if icon_button(ui, "maskOverlayAll", Icon::Stack, vec2(24.0, 24.0), all, true, &all_tip).clicked() {
                 app.ui.mask_overlay_all = !all;
             }
+            // the photo without any mask's adjustments, to judge the global edits (official #4509)
+            let hidden = app.mask_effects_hidden();
+            let can = app.mask_preview_photo().is_some();
+            if icon_button(ui, "maskEffects", Icon::Sliders, vec2(24.0, 24.0), !hidden, can, "Show mask adjustments").clicked()
+                && let Err(e) = app.run("view.maskEffects", json!({}))
+            {
+                app.toast(ui.ctx(), e);
+            }
             // (fork, issue #489)
             super::mask_float::detach_button(app, ui);
         });

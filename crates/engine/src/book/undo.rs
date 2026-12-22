@@ -61,6 +61,9 @@ fn entry(label: &str, step: BookStep) -> UndoEntry {
         book: Some(Box::new(step)),
         stem_shares: Default::default(),
         album_selection: None,
+        trash: None,
+        sort: None,
+        preserve_faces: None,
     }
 }
 

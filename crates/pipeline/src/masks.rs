@@ -316,6 +316,68 @@ pub fn evaluate_one(m: &Mask, frame: &Frame, w: usize, h: usize, img: &Rgb32f, l
     evaluate_one_with_depth(m, frame, w, h, img, log_l, ev, mattes, None)
 }
 
+/// [`evaluate_one`] without the image, or `None` when the mask reads it ([`mask_needs_image`]): a renderer that holds
+/// the image elsewhere (the GPU) need not read it back for a gradient or a plain brush.
+pub fn evaluate_one_without_guide(m: &Mask, frame: &Frame, w: usize, h: usize, ev: f32, mattes: Option<&Mattes>) -> Option<Plane> {
+    evaluate_one_with(m, frame, w, h, None, ev, mattes)
+}
+
+/// [`evaluate_one`] with an optional image and its log luminance (`guide`); `None` when the mask needs them.
+pub(crate) fn evaluate_one_with(
+    m: &Mask,
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    guide: Option<(&Rgb32f, &Plane)>,
+    ev: f32,
+    mattes: Option<&Mattes>,
+) -> Option<Plane> {
+    if let Some((img, log_l)) = guide {
+        return Some(evaluate_one(m, frame, w, h, img, log_l, ev, mattes));
+    }
+    // (a mask that reads no image gets a black one: its pages are never touched)
+    (!mask_needs_image(m, frame, w, mattes)).then(|| evaluate_one(m, frame, w, h, &Rgb32f::new(w, h), &Plane::new(w, h), ev, mattes))
+}
+
+/// Whether `m` reads the image in a `w` pixels wide render of `frame`: Refine Edges, or a part that does
+/// ([`shape_needs_image`]).
+pub(crate) fn mask_needs_image(m: &Mask, frame: &Frame, w: usize, mattes: Option<&Mattes>) -> bool {
+    let frame = &*frame.for_mask(m.on_photo);
+    m.refine > 0.0 || m.components.iter().any(|c| shape_needs_image(&c.shape, frame, w, mattes))
+}
+
+/// Whether [`shape_alpha`] reads the image for `shape`: what it checks, without evaluating anything.
+pub(crate) fn shape_needs_image(shape: &MaskShape, frame: &Frame, w: usize, mattes: Option<&Mattes>) -> bool {
+    if mattes.is_some_and(|m| !m.for_shape(shape).is_empty()) {
+        return false;
+    }
+    match shape {
+        MaskShape::Linear { .. } | MaskShape::Radial { .. } | MaskShape::DepthRange { .. } | MaskShape::Landscape { .. } => false,
+        MaskShape::Brush { strokes } => strokes.iter().any(|s| s.auto_mask),
+        MaskShape::LuminanceRange { .. } | MaskShape::ColorRange { .. } => true,
+        MaskShape::Object { seg, detail, .. }
+        | MaskShape::Prompt { seg, detail, .. }
+        | MaskShape::Subject { seg, detail, .. }
+        | MaskShape::Sky { seg, detail, .. }
+        | MaskShape::Background { seg, detail, .. }
+        | MaskShape::People { seg, detail, .. }
+            if seg.is_some() || !detail.is_empty() =>
+        {
+            // `sample_seg` follows the photo's edges where a grid cell is at least a pixel
+            let coarse = seg.as_ref().and_then(SegGrid::new);
+            let patches = detail.iter().take(lightcraft_develop::segmask::MAX_DETAIL).filter_map(SegGrid::new);
+            let cell = coarse.iter().map(|g| g.cell_px(frame, w)).chain(patches.map(|g| g.cell_px(frame, w))).fold(0.0, f64::max);
+            people::is_people(seg.as_ref(), detail) || (cell >= 1.0 && !edge_drawn(seg.as_ref(), detail, false))
+        }
+        MaskShape::Object { hint, boxes, .. } if hint.is_empty() && boxes.is_empty() => false,
+        MaskShape::Prompt { .. } => false,
+        // the classical heuristics
+        MaskShape::Subject { .. } | MaskShape::Sky { .. } | MaskShape::Background { .. } | MaskShape::Object { .. } | MaskShape::People { .. } => {
+            true
+        }
+    }
+}
+
 /// [`evaluate_one`] with the photo's depth field (`depth`), for Depth Range masks.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_one_with_depth(
@@ -447,6 +509,27 @@ fn for_each_pos(frame: &Frame, w: usize, h: usize, out: &mut Plane, ramp: &grid:
 #[allow(clippy::too_many_arguments)]
 pub fn shape_alpha(shape: &MaskShape, frame: &Frame, w: usize, h: usize, img: &Rgb32f, log_l: &Plane, ev: f32, mattes: Option<&Mattes>) -> Plane {
     shape_alpha_in(shape, frame, w, h, (img, log_l, None), ev, mattes, None, None)
+}
+
+/// [`shape_alpha`] without the image, or `None` when the shape reads it ([`shape_needs_image`]).
+pub fn shape_alpha_without_guide(shape: &MaskShape, frame: &Frame, w: usize, h: usize, ev: f32, mattes: Option<&Mattes>) -> Option<Plane> {
+    shape_alpha_with(shape, frame, w, h, None, ev, mattes)
+}
+
+/// [`shape_alpha`] with an optional image and its log luminance (`guide`); `None` when the shape needs them.
+pub(crate) fn shape_alpha_with(
+    shape: &MaskShape,
+    frame: &Frame,
+    w: usize,
+    h: usize,
+    guide: Option<(&Rgb32f, &Plane)>,
+    ev: f32,
+    mattes: Option<&Mattes>,
+) -> Option<Plane> {
+    if let Some((img, log_l)) = guide {
+        return Some(shape_alpha(shape, frame, w, h, img, log_l, ev, mattes));
+    }
+    (!shape_needs_image(shape, frame, w, mattes)).then(|| shape_alpha(shape, frame, w, h, &Rgb32f::new(w, h), &Plane::new(w, h), ev, mattes))
 }
 
 /// [`shape_alpha`] with the photo's depth field (`depth`), for Depth Range shapes.

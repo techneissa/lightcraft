@@ -52,7 +52,7 @@ pub struct Imported {
 }
 
 fn name(id: &str) -> String {
-    find_bindable(id).map_or(id.to_string(), |b| format!("{} ({id})", crate::i18n::tr(b.label)))
+    find_bindable(id).map_or(id.to_string(), |b| format!("{} ({id})", crate::i18n::command_label(b.id, b.label)))
 }
 
 /// Read a shortcuts file over `current` (the keymap now): every customisation of a command this

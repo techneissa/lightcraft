@@ -41,11 +41,19 @@ pub(crate) struct Job {
     /// The photo's capture time was edited by a command ([`crate::Session::captured_edited`]), as `gps_owned` is for the
     /// position.
     pub captured_owned: bool,
+    /// What the write knows of the photo's profile, as [`crate::sidecar::ProfileAtSave`]: whether the library knows it, the
+    /// profile it had when another app's sidecar was read, and the imported profiles that one is compared with (empty
+    /// without such a read: nothing asks for them).
+    pub profile_known: bool,
+    pub read_profile: Option<String>,
+    pub luts: Vec<crate::cmd::lut_profiles::LutProfile>,
 }
 
 /// What became of a [`Job`]: the sidecar written and its bytes, or why not.
 pub(crate) struct Written {
     pub id: PhotoId,
+    /// [`Job::read_profile`]: once written, our settings stand beside the reference and the record is over.
+    pub read_profile: Option<String>,
     pub result: Result<(PathBuf, Vec<u8>), String>,
 }
 
@@ -209,12 +217,12 @@ fn work(shared: &Shared) {
                 s = shared.1.wait(s).unwrap_or_else(PoisonError::into_inner);
             }
         };
-        let id = job.id;
+        let (id, read_profile) = (job.id, job.read_profile.clone());
         // a panic in one write is that photo's failure, not the end of the queue
         let result = crate::guard::catch("XMP sidecar write", || write(&job)).unwrap_or_else(Err);
         {
             let mut s = lock(shared);
-            s.done.push(Written { id, result });
+            s.done.push(Written { id, read_profile, result });
             s.busy = false;
             s.finished += 1;
         }
@@ -234,7 +242,9 @@ pub(crate) fn write(job: &Job) -> Result<(PathBuf, Vec<u8>), String> {
     let listed = existing.iter().find(|p| crate::rename::RealFs.listed(p)).copied();
     let path = listed.or_else(|| existing.first().copied()).unwrap_or(&job.preferred).clone();
     let err = |e: std::io::Error| format!("{}: {e}", path.display());
-    let (data, _, _) = crate::sidecar::sidecar_contents(&path, job.packet.clone(), &job.stamp, job.gps_owned, job.captured_owned).map_err(err)?;
+    let profile = crate::sidecar::ProfileAtSave { known: job.profile_known, at_read: job.read_profile.as_deref(), luts: &job.luts };
+    let (data, _, _) =
+        crate::sidecar::sidecar_contents(&path, job.packet.clone(), &job.stamp, job.gps_owned, job.captured_owned, &profile).map_err(err)?;
     crate::sidecar::write_atomic(&path, data.as_bytes()).map_err(err)?;
     Ok((path, data.into_bytes()))
 }
@@ -281,6 +291,13 @@ impl crate::Session {
                 Ok((path, bytes)) => {
                     self.unsaved_sidecars.remove(&w.id);
                     self.note_sidecar_write(&path, &bytes);
+                    // (as `save_sidecar_with`: our develop settings now say which profile the reference stood beside)
+                    if w.read_profile.is_some()
+                        && self.catalog.photo(w.id).is_some_and(|p| p.sidecar_read_profile == w.read_profile)
+                        && let Err(e) = self.apply_system(lightcraft_catalog::Op::SetSidecarReadProfile { id: w.id, profile: None })
+                    {
+                        log::warn!("{}: the profile read with its sidecar stays recorded: {e}", path.display());
+                    }
                     written += 1;
                 }
                 Err(e) => {
@@ -323,10 +340,13 @@ impl crate::Session {
             original,
             preferred,
             candidates,
-            packet: crate::sidecar::sidecar_packet(p, &self.catalog),
+            packet: self.sidecar_packet_of(p),
             stamp: (self.clock)(),
             gps_owned: self.gps_edited.contains(&id),
             captured_owned: self.captured_edited.contains(&id),
+            profile_known: self.profile_reference_known(&p.develop),
+            read_profile: p.sidecar_read_profile.clone(),
+            luts: if p.sidecar_read_profile.is_some() { self.lut_profiles.clone() } else { Vec::new() },
         };
         let Some(q) = self.sidecar_queue.as_mut() else { return Ok(false) };
         Ok(q.push(job, &self.activity))

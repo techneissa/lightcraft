@@ -135,18 +135,47 @@ pub fn resize<T: Pixel>(img: &Image<T>, w: usize, h: usize, filter: Filter) -> I
 fn horizontal<T: Pixel>(img: &Image<T>, w: usize, filter: Filter) -> Image<T> {
     let wx = weights(img.width, w, filter);
     let mut tmp = Image::<T>::new(w, img.height);
-    par_rows(&mut tmp.data, w, |y, row| {
-        let src = img.row(y);
-        for (x, o) in row.iter_mut().enumerate() {
-            let (lo, ws) = &wx[x];
-            let mut acc = T::zero();
-            for (k, wt) in ws.iter().enumerate() {
-                acc = acc.madd(src[lo + k], *wt);
-            }
-            *o = acc;
+    par_rows(&mut tmp.data, w, |y, row| horizontal_row(img.row(y), row, &wx));
+    tmp
+}
+
+fn horizontal_row<T: Pixel>(src: &[T], row: &mut [T], wx: &[(usize, Vec<f32>)]) {
+    for (o, (lo, ws)) in row.iter_mut().zip(wx) {
+        let mut acc = T::zero();
+        for (k, wt) in ws.iter().enumerate() {
+            acc = acc.madd(src[lo + k], *wt);
+        }
+        *o = acc;
+    }
+}
+
+/// Like the horizontal-first path of [`resize`], but ask for each source
+/// row as it is needed. A decoder can linearize a row at a time instead of
+/// allocating the full floating-point image just to make a small preview.
+pub fn downsample_rows<T: Pixel>(
+    source: (usize, usize),
+    target: (usize, usize),
+    filter: Filter,
+    fill: impl Fn(usize, &mut [T]) + Sync + Send,
+) -> Image<T> {
+    let (width, height) = source;
+    if width == 0 || height == 0 {
+        return Image::new(0, 0);
+    }
+    let w = target.0.clamp(1, width);
+    let h = target.1.clamp(1, height);
+    let wx = weights(width, w, filter);
+    let mut tmp = Image::<T>::new(w, height);
+    // Amortize the scratch allocation across a few rows per worker.
+    const ROWS: usize = 16;
+    par_rows(&mut tmp.data, w.saturating_mul(ROWS), |batch, rows| {
+        let mut src = vec![T::zero(); width];
+        for (i, row) in rows.chunks_mut(w).enumerate() {
+            fill(batch * ROWS + i, &mut src);
+            horizontal_row(&src, row, &wx);
         }
     });
-    tmp
+    vertical(&tmp, h, filter)
 }
 
 /// Each column resampled to `h` tall.

@@ -65,8 +65,9 @@ pub fn line(t: &TaskInfo) -> String {
 
 /// The ring at `x` in the top bar; `tasks` are what [`tasks`] returned this frame (not empty).
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, full: Rect, x: f32, tasks: &[TaskInfo]) {
-    // a sweep and moving counts: look again soon
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+    // a sweep turns smoothly; counts are read again at the pace of every background task
+    let again = if fraction(tasks).is_none() { std::time::Duration::from_millis(50) } else { crate::progress::BACKGROUND_REFRESH };
+    ui.ctx().request_repaint_after(again);
     let r = Rect::from_center_size(pos2(x, full.center().y), vec2(28.0, 28.0));
     let resp = ui.interact(r, egui::Id::unique(("top", "activity-ring")), Sense::click());
     let name = tr("Running tasks");

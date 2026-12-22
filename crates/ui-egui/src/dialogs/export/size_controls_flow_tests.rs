@@ -160,7 +160,7 @@ impl Review {
         if text.is_empty() {
             self.key(Key::Backspace);
         } else {
-            self.frame(vec![Event::Text(text.into())]);
+            self.frame(vec![Event::Text(crate::tests::region_number(text))]);
         }
         self.key(Key::Enter);
         assert!(matches!(self.app.ui.dialog, Some(Dialog::Export { .. })), "numeric/text Enter is not Export confirmation");

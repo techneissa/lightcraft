@@ -95,7 +95,7 @@ fn wheel_specs(key: &str) -> (&'static ControlSpec, &'static ControlSpec, &'stat
 pub fn block(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
     let a = &m.adjust;
     let open = !app.ui.section_folded("maskGrading");
-    let (resp, toggled) = section_header(ui, "maskGrading", "Color Grading", open, Some(!a.grading_off));
+    let (resp, toggled) = section_header(ui, "maskGrading", "Color Grading", open, Some(!a.grading_off), false);
     if let Some(on) = toggled {
         let _ = app.run("mask.adjust", json!({"values": {"grading_off": !on}}));
     } else if resp.clicked() {

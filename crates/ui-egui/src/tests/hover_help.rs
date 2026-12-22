@@ -169,18 +169,30 @@ fn scan(h: &mut Headless, what: &str, seen: &mut std::collections::HashSet<Strin
 fn has_tooltip(h: &mut Headless, label: &str) -> bool {
     let center = |h: &Headless| h.view.a11y.iter().find(|n| n.label == label && n.clickable).and_then(|n| n.bounds).map(|r| r.center());
     let Some(mut at) = center(h) else { return false };
-    if !(0.0..980.0).contains(&at.y) {
-        // above or below the window: scroll its list to it
-        req(h, "ui.move", json!({"x": at.x, "y": 500.0}));
-        req(h, "ui.scroll", json!({"dx": 0.0, "dy": 500.0 - at.y}));
+    let scroll = |h: &mut Headless, x: f32, dy: f32| {
+        req(h, "ui.move", json!({"x": x, "y": 500.0}));
+        req(h, "ui.scroll", json!({"dx": 0.0, "dy": dy}));
         for _ in 0..30 {
             h.step();
         }
+    };
+    // above or below the window: scroll its list to it (the reported place of a control far below stops at the window's
+    // edge, so one turn may not be enough), and back afterwards for the controls still to come
+    let mut turned = 0.0;
+    for _ in 0..4 {
+        if (0.0..980.0).contains(&at.y) {
+            break;
+        }
+        turned += 500.0 - at.y;
+        scroll(h, at.x, 500.0 - at.y);
         let Some(now) = center(h) else { return false };
         at = now;
     }
     req(h, "ui.move", json!({"x": at.x, "y": at.y}));
     let shown = h.step_up_to(Duration::from_secs(3), |h| h.view.a11y.iter().any(|n| n.role == "Tooltip"));
+    if turned != 0.0 {
+        scroll(h, at.x, -turned);
+    }
     h.events.push(egui::Event::PointerGone);
     settle(h);
     shown

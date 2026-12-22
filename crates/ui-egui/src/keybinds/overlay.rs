@@ -60,7 +60,7 @@ fn hint(app: &mut LightcraftApp, ctx: &egui::Context) {
             keycap(ui, &t, &lead, t.semibold(16.0));
             for (step, id) in next.iter().take(10) {
                 let key = chord::spell(&[*step]).map(|s| chord::text(&s, mac)).unwrap_or_default();
-                let label = crate::shortcuts::find_bindable(id).map_or(*id, |b| crate::i18n::tr(b.label));
+                let label = crate::shortcuts::find_bindable(id).map_or(*id, |b| crate::i18n::command_label(b.id, b.label));
                 ui.horizontal(|ui| {
                     keycap(ui, &t, &key, t.semibold(13.0));
                     ui.label(RichText::new(label).color(t.text_label));

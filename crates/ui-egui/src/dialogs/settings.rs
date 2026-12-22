@@ -27,6 +27,7 @@ mod appearance;
 mod controls;
 mod display;
 mod general;
+pub(crate) use general::{program_field_focused, program_field_targeted};
 mod import;
 mod libraries;
 mod map;
@@ -43,8 +44,10 @@ pub(super) use display::view_options;
 use display::{display_tab, interface_tab};
 use general::general_tab;
 use import::import_tab;
-pub(crate) use libraries::{can_switch_library, free_name};
-pub use libraries::{forget_library, library_name, new_library, open_library, open_library_name, recent_libraries, remember_library};
+pub(crate) use libraries::{can_switch_library, check_new_library, free_name};
+pub use libraries::{
+    forget_library, library_name, new_library, open_library, open_library_name, recent_libraries, recent_library_labels, remember_library,
+};
 use map::map_tab;
 use performance::performance_tab;
 use slideshow::slideshow_tab;
@@ -195,8 +198,9 @@ pub fn window(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String, max_
     let open_first = typed.ending == Some(crate::text_field::Ending::Return);
     // (with something typed the page is what was found, of any tab: no tab is the open one)
     let filtering = !filter.text.trim().is_empty();
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = egui::vec2(gap.inline, gap.row);
         for (id, label) in TABS {
             if crate::widgets::text_button(ui, &format!("settingsTab-{id}"), label, shown == *id && !filtering).clicked() {
                 *tab = id.to_string();
@@ -228,7 +232,7 @@ pub fn window(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String, max_
         if height - (slide_h + PREVIEW_CHROME_DRAWN) >= PINNED_PAGE_MIN_HEIGHT {
             let before = ui.cursor().top();
             crate::panels::slide_layout::preview(app, ui, &Tokens::get(ui.ctx()), slide_h);
-            ui.add_space(2.0);
+            ui.add_space(gap.tight);
             ui.separator();
             height = (height - (ui.cursor().top() - before)).max(PINNED_PAGE_MIN_HEIGHT);
             pinned = true;
@@ -266,10 +270,12 @@ pub fn window(app: &mut LightcraftApp, ui: &mut egui::Ui, tab: &mut String, max_
             .min_scrolled_height(height)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add_space(2.0);
+                ui.add_space(gap.tight);
                 // (the floating scroll handle needs its strip: wrapped text must not run under it)
                 ui.set_max_width((ui.available_width() - SCROLL_HANDLE_STRIP).max(0.0));
                 page(ui);
+                // a control Tab reaches below the page's edge scrolls into view
+                crate::panels::scroll_focus::reveal_focus(ui, egui::Id::unique(("settings-page-focus", salt)));
             });
         register(ui, "settings:pageRoom", area.inner_rect);
     }
@@ -432,7 +438,8 @@ fn sections(app: &mut LightcraftApp, now: f64) -> Vec<Section> {
 fn results(ui: &mut egui::Ui, found: &[Section], words: &str, open_first: bool, focus_first: bool) -> Option<(&'static str, String)> {
     let t = Tokens::get(ui.ctx());
     if found.is_empty() {
-        ui.add_space(8.0);
+        let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
+        ui.add_space(gap.item);
         ui.label(RichText::new(crate::i18n::tr("No setting matches what is typed.")).color(t.text_label));
         hint(ui, &t, "Try one word, or part of one: the names of tabs and sections, labels and explanations are all looked through.");
         return None;

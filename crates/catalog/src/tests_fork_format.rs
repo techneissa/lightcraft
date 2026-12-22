@@ -30,7 +30,10 @@ fn photo(c: &mut Catalog, settings: DevelopSettings, exif: Option<ExifOverrides>
     let settings = Arc::new(settings);
     p.develop = settings.clone();
     // (two steps over the same settings: a snapshot shares their grids)
-    p.history = vec![HistoryStep { label: "Profile".into(), settings: settings.clone() }, HistoryStep { label: "Exposure".into(), settings }];
+    p.history = vec![
+        HistoryStep { label: "Profile".into(), settings: settings.clone(), start: false },
+        HistoryStep { label: "Exposure".into(), settings, start: false },
+    ];
     c.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();
     id
 }
@@ -125,7 +128,7 @@ fn an_official_v12_library_with_shared_grids_opens_exactly() {
     let MaskShape::Object { seg: Some(s), .. } = &loaded.photo(id).unwrap().history[1].settings.masks[0].components[0].shape else {
         panic!("an Object mask")
     };
-    assert_eq!((s.data.as_str(), s.grid), (seg().data.as_str(), None));
+    assert_eq!((&*s.data, s.grid), (&*seg().data, None));
 }
 
 /// The fork's 12 before 2026-11-08 (local camera profiles and macOS Colour, `"format":"lightcraft-catalog"`).
@@ -325,7 +328,7 @@ fn a_select_people_mask_is_fork_format_5() {
     j.snapshot(&loaded).unwrap();
     drop(j);
     let body = String::from_utf8(m.get(SNAPSHOT).unwrap()).unwrap();
-    assert_eq!(body.match_indices(seg.data.as_str()).count(), 1, "the grid once, in the shared table");
+    assert_eq!(body.match_indices(&*seg.data).count(), 1, "the grid once, in the shared table");
     let (_, again, r) = Journal::open(Box::new(m.clone())).unwrap();
     assert_eq!(r.upgraded_from, None);
     let p = again.photo(id).unwrap();
@@ -888,7 +891,9 @@ fn a_fork_18_log_patch_of_a_hazy_light_is_applied_and_nothing_is_set_aside() {
 
 /// Photos edited on the fork before the official update of 2026-12-01 saved its brush processes as 9 and 10: a fork
 /// library older than format 27 opens with them as 15 and 16 (their look kept), in the develop settings and the
-/// history alike; an official library's 10 (the official checked white balance) stays 10.
+/// history alike; an official library's 10 (the official checked white balance) stays 10. A fork 29 library (the last
+/// before the official formats 18 to 27) opens exactly, every edit, mask, album and fork block with it, its process 18
+/// untouched; so do the official processes 19 to 28 in an official library.
 #[test]
 fn a_fork_library_before_27_renumbers_the_fork_processes() {
     use lightcraft_develop::ProcessVersion;
@@ -917,4 +922,26 @@ fn a_fork_library_before_27_renumbers_the_fork_processes() {
     m.set(SNAPSHOT, snapshot(OFFICIAL_FORMAT, OFFICIAL_VERSION, 1, &c.to_snapshot()));
     let (_, loaded, _) = Journal::open(Box::new(m)).unwrap();
     assert_eq!(processes(&loaded, other).0, 10);
+
+    // a fork 29 library: process 18 (taken from the official update of 2026-12-12) with a mask, a fork block and an
+    // album reads exactly, and nothing is renumbered
+    let mut fork29 = DevelopSettings { process: ProcessVersion(18), ..masked(seg()) };
+    fork29.look.cast[1] = [0.01, -0.02];
+    let edited = photo(&mut c, fork29, Some(edited_camera()));
+    let album = c.alloc_album_id();
+    c.apply(Op::AddAlbum { album: Album { photos: vec![edited], ..Album::new(album, "Kept") } }).unwrap();
+    let m = MemStore::new();
+    m.set(SNAPSHOT, snapshot(FORK_FORMAT, 29, 1, &body_with_shared_grids(&c)));
+    assert_upgrades_exactly(&m, &c, 29);
+    let (_, loaded, _) = Journal::open(Box::new(m)).unwrap();
+    assert_eq!(processes(&loaded, edited), (18, vec![18, 18]));
+    // official processes 19 to 28 are read as they are
+    let mut c = Catalog::new();
+    let ids: Vec<_> = (19..=28).map(|n| (n, photo(&mut c, with(n), None))).collect();
+    let m = MemStore::new();
+    m.set(SNAPSHOT, snapshot(OFFICIAL_FORMAT, OFFICIAL_VERSION, 1, &c.to_snapshot()));
+    let (_, loaded, _) = Journal::open(Box::new(m)).unwrap();
+    for (n, id) in ids {
+        assert_eq!(processes(&loaded, id), (n, vec![n, n]));
+    }
 }

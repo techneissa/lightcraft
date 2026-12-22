@@ -3,6 +3,7 @@
 //! committed), optional live thumbnails (then each group is a grid of cards, issue #344), amount slider, create/favourite, import/export of preset
 //! files.
 
+use craft::theme::TypeRole;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -101,7 +102,13 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     egui::Frame::NONE.fill(t.chrome).stroke(egui::Stroke::new(1.0, t.divider)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-        ui.painter().text(pos2(hr.left() + 24.0, hr.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr("Presets"), t.semibold(15.0), t.text);
+        ui.painter().text(
+            pos2(hr.left() + 24.0, hr.center().y + 2.0),
+            Align2::LEFT_CENTER,
+            crate::i18n::tr("Presets"),
+            Tokens::role(ui, TypeRole::Heading),
+            t.text,
+        );
         let mut hdr = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(Rect::from_min_max(pos2(hr.right() - 80.0, hr.top()), hr.right_bottom()))
@@ -163,13 +170,15 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                         }
                     }
                     Divider::horizontal().show(ui);
-                    let import = MenuItem::new(crate::i18n::tr("Import Presets…")).id_salt("preset-options-import").show(ui);
+                    let import = MenuItem::new(crate::i18n::tr_ctx(crate::i18n::DEVELOP_PRESETS_CONTEXT, "Import Presets…"))
+                        .id_salt("preset-options-import")
+                        .show(ui);
                     if !measuring {
                         if crate::widgets::on_live_layer(&import.response) {
                             crate::widgets::register_response("presetMenu:import", import.response.rect, &import.response);
                         }
                         if import.ran {
-                            let _ = app.run("file.importPresets", json!({}));
+                            let _ = app.run("file.importPresets", json!({"from": "panel"}));
                         }
                     }
                     let any_user = app.session.presets.iter().any(|p| !p.builtin);
@@ -180,6 +189,16 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                         }
                         if export.ran {
                             let _ = app.run("file.exportPresets", json!({}));
+                        }
+                    }
+                    Divider::horizontal().show(ui);
+                    let new_group = MenuItem::new(crate::i18n::tr("New Group…")).id_salt("preset-options-new-group").show(ui);
+                    if !measuring {
+                        if crate::widgets::on_live_layer(&new_group.response) {
+                            crate::widgets::register_response("presetMenu:newGroup", new_group.response.rect, &new_group.response);
+                        }
+                        if new_group.ran {
+                            crate::panels::dialogs::prompt(app, "New Preset Group", "Group name", "", "preset.createGroup", json!({}), "name");
                         }
                     }
                 });
@@ -247,13 +266,20 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 let open_id = egui::Id::unique(("preset-group", favorites, &g));
                 let open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(true);
                 let (_, r) = ui.allocate_space(vec2(ui.available_width(), 32.0));
-                let shown = sdk::group_row(ui, r, favorites, &g, crate::i18n::builtin_label(&g, builtin), open);
+                let shown = sdk::group_row(ui, r, favorites, &g, crate::i18n::builtin_label(&g, builtin), open, grp.pinned);
                 let resp = shown.response;
+                // renamed in place, as a preset is
+                let kind = crate::inline_rename::Kind::PresetGroup(g.clone());
+                let renaming = !favorites && app.ui.rename_row.as_ref().is_some_and(|rr| rr.kind == kind);
+                if renaming {
+                    let label = Rect::from_min_max(pos2(r.left() + 26.0, r.top()), pos2(r.right() - 30.0, r.bottom()));
+                    crate::inline_rename::field_label(app, ui, &kind, label, Tokens::role(ui, TypeRole::BodyStrong));
+                }
                 // outside the `presetGroup:` ids, which a user group of any name can take
                 if !measuring {
                     crate::widgets::register_response(if favorites { "presetFavorites".to_string() } else { format!("presetGroup:{g}") }, r, &resp);
                 }
-                if !measuring {
+                if !measuring && !renaming {
                     if let Some(change) = shown.open {
                         ui.data_mut(|d| d.insert_temp(open_id, change.open));
                     } else if craft::ui::contract::clicked(&resp) {
@@ -261,13 +287,18 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     }
                 }
                 if !favorites && !measuring {
-                    sdk::context_menu(ui, &resp, &g, |ui| {
-                        if MenuItem::new(crate::i18n::tr("Export Group…")).show(ui).ran {
-                            let _ = app.run("file.exportPresets", json!({"group": g}));
-                        }
-                    });
+                    sdk::context_menu(ui, &resp, &g, |ui| group_menu(app, ui, grp, measuring));
                 }
                 if !open {
+                    continue;
+                }
+                if grp.items.is_empty() {
+                    let (r, note) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                    let text = crate::i18n::tr("No presets in this group");
+                    if !measuring {
+                        note.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+                    }
+                    ui.painter().text(pos2(r.left() + 40.0, r.center().y), Align2::LEFT_CENTER, text, Tokens::role(ui, TypeRole::Body), t.text_dim);
                     continue;
                 }
                 let shared = Shared { favorites, active, amt_id, groups: &groups };
@@ -293,7 +324,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     let resp = sdk::PresetRow { favorites, preset: &pid, label: &name, tag, selected: is_last, favorite: fav }.show_at(ui, r);
                     if renaming {
                         let label = Rect::from_min_max(pos2(r.left() + 40.0, r.top()), pos2(r.right() - 30.0, r.bottom()));
-                        crate::inline_rename::field_label(app, ui, &kind, label, t.font(13.0));
+                        crate::inline_rename::field_label(app, ui, &kind, label, Tokens::role(ui, TypeRole::Body));
                     }
                     // Keep the actual SDK hit owner and egui's exact clipped interaction rect.
                     if !measuring {
@@ -315,7 +346,7 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                     ui.allocate_space(vec2(ui.available_width(), (grp.items.len() - end) as f32 * row_h));
                 }
             }
-            ui.add_space(30.0);
+            ui.add_space(craft::theme::Space::S32.px());
         });
         let last_hover_id = egui::Id::unique("last-preset-hover");
         let pointer_in_scroll = ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|pos| scroll.inner_rect.contains(pos));
@@ -325,6 +356,8 @@ pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui) {
                 && let Some((saved_id, saved_preset, saved_label)) =
                     ui.data(|d| d.get_temp::<(lightcraft_catalog::PhotoId, Preset, String)>(last_hover_id))
                 && saved_id == id
+                // a preset deleted meanwhile (with its group, say) isn't previewed any more
+                && app.session.presets.iter().any(|p| p.id == saved_preset.id)
                 && let Some(s) = app.session.preset_applied(id, &saved_preset, 1.0)
             {
                 app.hover_preview = Some(HoverPreview { label: saved_label, settings: s });
@@ -381,7 +414,8 @@ fn cards(
             register(ui, "presetApplied", card.rect);
         }
         // the preview is what a click commits: the same composition as `preset.apply` (`Session::preset_applied`)
-        let look = app.session.preset_applied(photo, &pr, 1.0);
+        // (a measuring pass only needs the layout)
+        let look = if crate::widgets::measuring(ui) { None } else { app.session.preset_applied(photo, &pr, 1.0) };
         if let Some(s) = look.as_ref()
             && let Some(job) = app.session.variant_job(photo, s, THUMB_EDGE)
             && let Some(tex) = app.renderer.variant(job)
@@ -477,16 +511,57 @@ fn preset_actions(
     });
 }
 
+/// A group header's menu.
+fn group_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, group: &Group, measuring: bool) {
+    // the rows the control channel and tests click, once laid out on the live menu
+    let item = |ui: &mut egui::Ui, id: &str, label: &'static str, enabled: bool| {
+        let row = MenuItem::new(label).id_salt(("preset-group-menu", id)).enabled(enabled).show(ui);
+        if !measuring && crate::widgets::on_live_layer(&row.response) {
+            crate::widgets::register_response(format!("presetGroupMenu:{id}"), row.response.rect, &row.response);
+        }
+        !measuring && row.ran
+    };
+    let empty = group.items.is_empty();
+    if item(ui, "export", crate::i18n::tr("Export Group…"), !empty) {
+        let _ = app.run("file.exportPresets", json!({"group": group.name}));
+    }
+    if item(ui, "favorite", crate::i18n::tr(if group.pinned { "Remove from Favorites" } else { "Add to Favorites" }), true) {
+        let _ = app.run("preset.favoriteGroup", json!({"name": group.name, "favorite": !group.pinned}));
+    }
+    if group.builtin {
+        return;
+    }
+    Divider::horizontal().show(ui);
+    if item(ui, "rename", crate::i18n::tr("Rename…"), true) {
+        crate::inline_rename::begin(app, crate::inline_rename::Kind::PresetGroup(group.name.clone()));
+    }
+    if item(ui, "delete", crate::i18n::tr("Delete Group…"), true) {
+        if empty {
+            if let Err(e) = app.run("preset.deleteGroup", json!({"name": group.name})) {
+                app.toast(ui.ctx(), e);
+            }
+        } else {
+            app.ui.dialog = Some(crate::state::Dialog::DeletePresetGroup {
+                name: group.name.clone(),
+                ids: group.items.iter().filter_map(|&i| app.session.presets.get(i).map(|p| p.id.clone())).collect(),
+                library: app.session.library_generation(),
+            });
+        }
+    }
+}
+
 /// A preset group as the panel lists it: indices into the session's presets.
 struct Group {
     name: String,
     /// Holds a stock preset: a stock group (shown in the UI language), even when user presets
     /// share its name; a group of user presets keeps its name.
     builtin: bool,
-    /// Holds a user preset (a Move to Group target).
+    /// Holds a user preset or was made by name (a Move to Group target).
     user: bool,
     /// The Favorites section on top (issue #1999): the starred presets, each also in its own group.
     favorites: bool,
+    /// Starred as a group: listed right after that section, before the other groups.
+    pinned: bool,
     items: Vec<usize>,
 }
 
@@ -506,16 +581,31 @@ fn grouped(ctx: &egui::Context, presets: &PresetList) -> Arc<Vec<Group>> {
             builtin: false,
             user: false,
             favorites: false,
+            pinned: presets.favorite_groups().contains(&p.group),
             items: Vec::new(),
         });
         g.builtin |= p.builtin;
         g.user |= !p.builtin;
         g.items.push(i);
     }
+    // the groups made by name are listed even with no preset naming them
+    for name in presets.created_groups() {
+        let g = by_name.entry(name).or_insert_with(|| Group {
+            name: name.clone(),
+            builtin: false,
+            user: true,
+            favorites: false,
+            pinned: presets.favorite_groups().contains(name),
+            items: Vec::new(),
+        });
+        g.user = true;
+    }
     // starred presets first, in their own section, as Profiles does
     let starred: Vec<usize> = presets.iter().enumerate().filter(|(_, p)| p.favorite).map(|(i, _)| i).collect();
-    let favorites = (!starred.is_empty()).then(|| Group { name: "Favorites".into(), builtin: true, user: false, favorites: true, items: starred });
-    let groups = Arc::new(favorites.into_iter().chain(by_name.into_values()).collect::<Vec<_>>());
+    let favorites =
+        (!starred.is_empty()).then(|| Group { name: "Favorites".into(), builtin: true, user: false, favorites: true, pinned: false, items: starred });
+    let (pinned, others): (Vec<Group>, Vec<Group>) = by_name.into_values().partition(|g| g.pinned);
+    let groups = Arc::new(favorites.into_iter().chain(pinned).chain(others).collect::<Vec<_>>());
     ctx.data_mut(|d| d.insert_temp(id, (presets.generation(), groups.clone())));
     groups
 }
@@ -650,7 +740,7 @@ mod tests {
         let before = h.state().session.develop_of(photo).unwrap();
         let row = first_row(&h);
         let preset = h.state().session.presets.iter().find(|p| row == format!("preset:{}", p.id)).unwrap().clone();
-        let expected = h.state().session.preset_applied(photo, &preset, 1.0).unwrap();
+        let expected = h.state_mut().session.preset_applied(photo, &preset, 1.0).unwrap();
         let commits = h.state().session.commits();
         pointer(&mut h, &row, egui::PointerButton::Primary);
         assert_eq!(h.state().session.commits(), commits + 1);

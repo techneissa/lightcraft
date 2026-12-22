@@ -99,8 +99,8 @@ impl RenameJob {
                     wait();
                 }
                 // (after the wait: a sidecar the queue just wrote is there to see)
-                let shares = stem_shares_in(library, *naming, fs, &moves);
-                let result = move_all_with_progress(fs, &moves, &shares, &|done| progress(done, total)).map_err(Failure::Photos);
+                let (shares, displaces) = stem_shares_in(library, *naming, fs, &moves);
+                let result = move_all_with_progress(fs, &moves, &shares, &displaces, &|done| progress(done, total)).map_err(Failure::Photos);
                 Moved { plans, shares, result }
             }
             What::Folder { from, to } => {
@@ -158,7 +158,7 @@ impl Session {
     }
 
     /// Step 3: the result the command gives (`photo.rename` → `{renamed}`, `folder.rename` →
-    /// `{path, relinked}`), or why nothing changed.
+    /// `{path, relinked, inLibrary}`), or why nothing changed.
     pub fn finish_rename(&mut self, job: &RenameJob, moved: Moved) -> Result<Value> {
         self.finish_rename_with(&RealFs, job, moved)
     }
@@ -170,7 +170,7 @@ impl Session {
                 let Moved { plans, shares, result } = moved;
                 let result = result.map_err(|f| match f {
                     Failure::Photos(e) => e,
-                    Failure::Folder(message) => BatchMoveError { message, stuck: Vec::new(), pending_sidecars: Vec::new() },
+                    Failure::Folder(message) => BatchMoveError { message, stuck: Vec::new(), pending_sidecars: Vec::new(), files_back: false },
                 });
                 let moved_ok = result.is_ok();
                 let prep = match s.prepare_file_plans(fs, &plans) {
@@ -200,7 +200,7 @@ impl Session {
                     ));
                 }
                 let n = commit_folder_move(s, from, to).map_err(|e| bad("folder.rename", e))?;
-                Ok(json!({"path": to, "relinked": n}))
+                Ok(json!({"path": to, "relinked": n.relinked, "inLibrary": n.in_library}))
             }
         });
         self.release_sidecars_after_rename();

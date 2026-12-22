@@ -84,7 +84,7 @@ pub fn start(app: &mut LightcraftApp, params: &Value, jpeg: bool) -> Result<Valu
     let row =
         app.session.activity.start("export", if jpeg { "Exporting book to JPEG" } else { "Exporting book to PDF" }, Cancel::Flag(cancel.clone()));
     row.progress(0, total as u64);
-    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row, show_in_finder: false, warning: None });
+    app.export = Some(ExportTask { total, progress, cancel, rx, guard: row, show_in_finder: false, warning: None, limit_from: None });
     Ok(json!({"background": true, "total": total}))
 }
 
@@ -110,6 +110,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Result<Va
         let paths = match crate::pick::ask(app, id, p, key, request, |_| None) {
             Picked::Now(paths) => paths,
             Picked::Later => return Some(Ok(Value::Null)),
+            Picked::Failed(e) => return Some(Err(format!("the file dialog couldn't open: {e}"))),
             Picked::Unavailable => return Some(Err(format!("no file dialog on this platform; supply {key}"))),
         };
         let Some(path) = paths.first() else { return Some(Ok(Value::Null)) };

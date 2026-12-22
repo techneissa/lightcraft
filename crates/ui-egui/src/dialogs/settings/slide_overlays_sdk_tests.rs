@@ -158,7 +158,7 @@ impl Fixture {
         }
     }
     fn enter_number(&mut self, name: &str, value: &str) {
-        self.replace(name, value);
+        self.replace(name, &crate::tests::region_number(value));
         self.key(Key::Enter);
     }
     fn tab_to(&mut self, name: &str) {

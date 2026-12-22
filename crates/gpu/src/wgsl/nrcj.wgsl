@@ -129,7 +129,8 @@ fn jwb(c: vec3<f32>) -> vec3<f32> {
         );
         v = mul3(m, c);
     }
-    return max(v, vec3<f32>(0.0));
+    // (P[14]: a plan that keeps signed samples measures them signed, `local::white_balance_for_nr`)
+    return select(max(v, vec3<f32>(0.0)), v, pu(14u) != 0u);
 }
 
 fn jyuv_wb(i: u32) -> vec3<f32> {
@@ -142,7 +143,7 @@ fn jyuv_wb(i: u32) -> vec3<f32> {
 // mirroring `lightcraft_pipeline::colour_noise` on the GPU.
 // `b` holds 4 u32s (stored as f32 bits) per tile: [tx, ty, tw, th].
 // P[0] = total slots (n_tiles * per_tile), P[1] = per_tile, P[2] = stride, P[3] = img_w,
-// P[4] = has_wb, P[5..14] = 3×3 row-major WB matrix.
+// P[4] = has_wb, P[5..14] = 3×3 row-major WB matrix, P[14] = keep signed samples.
 @compute @workgroup_size(256)
 fn nrcj_tile_samples(@builtin(global_invocation_id) g: vec3<u32>, @builtin(num_workgroups) nw: vec3<u32>) {
     let slot = lin_index(g, nw);

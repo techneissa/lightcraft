@@ -117,6 +117,7 @@ pub(crate) fn gap_control(
 
 /// Production culling controls; the parent dialog still owns Cancel/OK and modality.
 pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, dlg: &mut Dialog) {
+    let space = craft::ui::runtime::env::Env::of(ui).tokens.space;
     let Dialog::Cull { reject_below, pick_best, stack_groups, burst_gap, similarity, reset_bursts } = dlg else { return };
     let n = app.session.selection.ids.len();
     let scope = if n > 1 {
@@ -132,7 +133,7 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, dlg:
             scope = scope
         ))
         .show(ui);
-        ui.add_space(6.0);
+        ui.add_space(space.gap.stack);
         number(ui, "field:cullReject", "Reject below focus", reject_below, false);
         Text::new(crate::i18n::tr(if *reject_below > 0.0 {
             "Blurry photos below the score are flagged as rejects."
@@ -149,7 +150,7 @@ pub(super) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, _t: &Tokens, dlg:
             .label(crate::i18n::tr("Stack each burst, best photo on top"))
             .show(ui);
         register(ui, "check:cullStack", &shown.response);
-        ui.add_space(6.0);
+        ui.add_space(space.gap.stack);
         gap(ui, burst_gap);
         number(ui, "field:cullSimilar", "Burst: how alike (loose … strict)", similarity, true);
         clamp_cull_burst(burst_gap, similarity);
@@ -342,7 +343,7 @@ mod cull_dialog_tests {
         for key in ["a", "Backspace"] {
             assert_eq!(h.request("ui.key", json!({"key": key, "cmd": key == "a"}), T)["ok"], true);
         }
-        assert_eq!(h.request("ui.text", json!({"text": text}), T)["ok"], true);
+        assert_eq!(h.request("ui.text", json!({"text": crate::tests::region_number(text)}), T)["ok"], true);
         assert_eq!(h.request("ui.key", json!({"key": "Enter"}), T)["ok"], true);
         h.step();
         h.step();

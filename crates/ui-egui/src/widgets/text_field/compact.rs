@@ -16,6 +16,25 @@ pub(super) struct Style {
     margin: Option<egui::Margin>,
 }
 
+impl Style {
+    /// `edit` in this look; what is not set stays egui's.
+    fn apply(self, mut edit: egui::TextEdit<'_>) -> egui::TextEdit<'_> {
+        if let Some(font) = self.font {
+            edit = edit.font(font);
+        }
+        if let Some(color) = self.color {
+            edit = edit.text_color(color);
+        }
+        if let Some(align) = self.align {
+            edit = edit.align(egui::Align2([align, egui::Align::Min]));
+        }
+        if let Some(margin) = self.margin {
+            edit = edit.margin(margin);
+        }
+        edit
+    }
+}
+
 impl TextField<'_> {
     /// The compact field in the interface's own font (for a field inside an egui popup, which the framework's field
     /// can't take the keyboard in).
@@ -108,23 +127,13 @@ impl TextField<'_> {
         if let Some(w) = self.width {
             edit = edit.desired_width(w);
         }
-        if let Some(font) = style.font {
-            edit = edit.font(font);
-        }
-        if let Some(color) = style.color {
-            edit = edit.text_color(color);
-        }
-        if let Some(align) = style.align {
-            edit = edit.align(egui::Align2([align, egui::Align::Min]));
-        }
-        if let Some(margin) = style.margin {
-            edit = edit.margin(margin);
-        }
+        edit = style.apply(edit);
         if let Some(rows) = self.rows {
             edit = edit.desired_rows(rows);
         }
         let escape = crate::widgets::escape_pressed(ui.ctx());
         let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let tab = ui.input(|i| i.key_pressed(egui::Key::Tab));
         // (the framework kept the Escape that ends an egui field's focus)
         if escape && !memo.menu_open && ui.memory(|m| m.has_focus(id)) {
             ui.memory_mut(|m| m.surrender_focus(id));
@@ -234,7 +243,20 @@ impl TextField<'_> {
             // what `was_editing` reads, for either kind of field
             d.insert_temp(id.with("memo"), super::Memo { editing, pass });
         });
-        TextFieldResponse { response, ending, editing }
+        let real = !ui.is_sizing_pass() && !craft::ui::runtime::measure::active(ui.ctx());
+        let left_by_tab = real && ending == Some(Ending::Away) && tab;
+        // a declared save, as the framework's field hands it over (or keeps it for a field that went away)
+        let save = if real
+            && ui.is_enabled()
+            && let Some(declare) = self.saves
+        {
+            let kept = matches!(ending, Some(Ending::Return | Ending::Away));
+            let declared = (editing || kept).then(|| declare(self.text)).flatten();
+            super::record_save(ui.ctx(), id, editing, kept, declared)
+        } else {
+            None
+        };
+        TextFieldResponse { response, ending, editing, left_by_tab, save }
     }
 }
 

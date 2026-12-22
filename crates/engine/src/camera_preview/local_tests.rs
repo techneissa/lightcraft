@@ -1,5 +1,6 @@
 //! LT5 / LT6: the local profile choice's colour (`super::local`).
 use super::local::{LocalOutcome, fit_local_look_with, local_colour_with};
+use super::look_fit::StartColour;
 use super::*;
 use crate::camera_profiles::{self, CameraProfile, LocalUnavailable};
 use lightcraft_pipeline::ColourNote;
@@ -173,17 +174,20 @@ fn the_local_fit_never_retries_with_the_photos_own_colour() {
     }
     let clipped = vec![false; sensor.data.len()];
     // the right colour: its look, with the profile's matrix untouched
-    let good = fit_local_look_with(&sensor, &reference, &clipped, &(matrix, None), false).expect("a look");
+    let good = fit_local_look_with(&sensor, &reference, &clipped, &(matrix, None), false, None).expect("a look");
     assert_eq!(good.matrix, matrix);
     // a wrong colour: Camera Matching falls back to the photo's own fit, the local choice finds nothing
-    assert!(fit_look_with(&sensor, &reference, &clipped, Some((wrong, None)), &|| None, false).is_some_and(|l| l.matrix != wrong));
-    assert!(fit_local_look_with(&sensor, &reference, &clipped, &(wrong, None), false).is_none());
+    assert!(
+        fit_look_with(&sensor, &reference, &clipped, StartColour { profile: Some((wrong, None)), prior: &|| None, measured: None }, false, None)
+            .is_some_and(|l| l.matrix != wrong)
+    );
+    assert!(fit_local_look_with(&sensor, &reference, &clipped, &(wrong, None), false, None).is_none());
     // a clipped sky: still the profile's colour
     let mut clipped = clipped;
     for c in clipped.iter_mut().take(300) {
         *c = true;
     }
-    let with_clipped = fit_local_look_with(&sensor, &reference, &clipped, &(matrix, None), false).expect("a look");
+    let with_clipped = fit_local_look_with(&sensor, &reference, &clipped, &(matrix, None), false, None).expect("a look");
     assert_eq!(with_clipped.matrix, matrix);
 }
 

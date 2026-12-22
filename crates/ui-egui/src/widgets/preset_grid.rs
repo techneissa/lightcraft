@@ -130,13 +130,15 @@ pub struct Grid {
     pictures: bool,
     /// Width kept clear at the right of a card's text when the card has no picture (an overlay button sits there).
     corner: f32,
+    /// Items built even when out of view ([`Grid::keep`]).
+    keep: Vec<usize>,
 }
 
 impl Grid {
     /// A grid whose cards have a picture. `salt` is unique to the list on screen (two lists listing the same items
     /// differ).
     pub fn new(salt: impl Hash + std::fmt::Debug) -> Self {
-        Self { salt: egui::Id::unique(("preset-grid", salt)), inset: (0.0, 0.0), pictures: true, corner: 0.0 }
+        Self { salt: egui::Id::unique(("preset-grid", salt)), inset: (0.0, 0.0), pictures: true, corner: 0.0, keep: Vec::new() }
     }
 
     /// Space left and right of the grid.
@@ -148,6 +150,13 @@ impl Grid {
     /// The cards have no picture: name and label only. `corner` is the width an overlay at their top-right takes.
     pub fn without_pictures(mut self, corner: f32) -> Self {
         (self.pictures, self.corner) = (false, corner);
+        self
+    }
+
+    /// Items whose row (and the rows either side, where Tab goes next) is built even out of view: the ones with the
+    /// keyboard focus, which a control that isn't built loses.
+    pub fn keep(mut self, items: &[usize]) -> Self {
+        self.keep = items.to_vec();
         self
     }
 
@@ -170,7 +179,11 @@ impl Grid {
         let view = ui.clip_rect().expand(40.0);
         let first = rows.tops.partition_point(|&r| top + r < view.top()).saturating_sub(1).min(n_rows);
         let end = rows.tops.partition_point(|&r| top + r <= view.bottom()).min(n_rows);
-        for row in first..end {
+        let mut built: std::collections::BTreeSet<usize> = (first..end).collect();
+        for row in self.keep.iter().map(|i| i / cols.max(1)).filter(|row| *row < n_rows) {
+            built.extend(row.saturating_sub(1)..(row + 2).min(n_rows));
+        }
+        for row in built {
             let (y0, y1) = (rows.tops.get(row).copied().unwrap_or(0.0), rows.tops.get(row + 1).copied().unwrap_or(total));
             let h = (y1 - y0 - GAP).max(1.0);
             for col in 0..cols {

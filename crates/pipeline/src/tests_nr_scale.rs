@@ -240,8 +240,8 @@ fn colour_noise_matches_reference_noise_of_tiles() {
         assert!(windows.len() > 1, "{name}: expected multiple noise tiles");
         let mut tiles = full_frame.sample_windows(&src, *full_w, *full_h, &windows);
         for img in &mut tiles {
-            crate::local::white_balance(img, &info, &p.settings);
-            crate::local::apply_nr(img, lum, None);
+            crate::local::white_balance_for_nr(img, &info, &p.settings, p.signed_nr);
+            crate::local::apply_luminance_nr(img, lum);
         }
         let reference = crate::nrc_joint::noise_of_tiles(&tiles);
         assert_eq!(fast.model.alpha, reference.model.alpha, "{name}: alpha");
@@ -249,4 +249,33 @@ fn colour_noise_matches_reference_noise_of_tiles() {
         assert_eq!(fast.ymax, reference.ymax, "{name}: ymax");
         assert_eq!(fast.tolerance, reference.tolerance, "{name}: tolerance");
     }
+}
+
+#[test]
+fn raw_joint_colour_nr_averages_signed_shadow_samples_before_clamping() {
+    use lightcraft_develop::Process;
+    let src = Rgb32f::from_fn(128, 128, |x, y| {
+        let n = if (x + y) % 2 == 0 { 1.0 } else { -1.0 };
+        [0.008 + 0.022 * n, 0.008 - 0.007 * n, 0.008 + 0.012 * n]
+    });
+    let info = SourceInfo { raw: true, ..Default::default() };
+    let linear = |process: Process, amount| {
+        let mut s = DevelopSettings { process: process.version(), ..Default::default() };
+        s.detail.nr_color = amount;
+        let req = RenderRequest::fit(128, 128);
+        let plan = crate::plan(&src, &info, &s, &req);
+        let mut img = src.clone();
+        crate::lin_cpu(&mut img, &info, &plan);
+        crate::local::denoise(&mut img, &s, plan.detail_scale, None);
+        if plan.signed_nr {
+            crate::local::clamp_after_nr(&mut img);
+        }
+        std::array::from_fn::<_, 3, _>(|c| img.data.iter().map(|p| f64::from(p[c])).sum::<f64>() / img.data.len() as f64)
+    };
+    let early = linear(Process::V17, 100.0);
+    assert_eq!(linear(Process::V18, 100.0), early);
+    assert!(early[0] > 0.014 && early[2] > 0.009, "{early:?}");
+    assert_eq!(linear(Process::V18, 0.0), linear(Process::V19, 0.0));
+    let late = linear(Process::V19, 100.0);
+    assert!(late.iter().all(|c| (*c - 0.008).abs() < 0.0001), "{late:?}");
 }

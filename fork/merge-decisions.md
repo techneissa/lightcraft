@@ -26,6 +26,15 @@ When both sides built the same feature (techneissa, 2026-12-01):
   Auto Mask strokes under 16.
 - Noise Reduction Contrast: the fork's (`nr_keep`); official's copy of the same slider is removed.
 - Sharpening: the fork's. Official's overshoot limit (#757) is not taken.
+- Color Mixer, Color Grading and Highlights: the fork's on every process. Official's stages (`mixer_stage`,
+  `grading_stage`, `hs_range`) stay in the tree, switched off in `crates/pipeline/src/official_stages.rs`; the CPU, the
+  GPU and the targeted drag all ask it, so taking one is a change in that file alone.
+- A process the fork already has never changes what it renders. When official widens one (it did with 18), the new part
+  starts at the next number the fork does not have yet: the default base curve starts at 19.
+- Processes 19 to 28: official's numbers and stages, with the fork's slider maths. Paint vignette (24): official's paint
+  level with the fork's strength. Signed RAW noise (19) is off while a portrait is retouched.
+- A spot sees what earlier spots drew (the fork's); official's spots read the untouched photo.
+- Sony white balance under Camera Matching: official's, in Kelvin, from the camera's own values in the file.
 
 **Masking**
 - Mask overlay: one on/off switch for all masks (O or the eye), on for a new or picked mask, off while a mask slider
@@ -41,6 +50,14 @@ When both sides built the same feature (techneissa, 2026-12-01):
 - SAM 3: Core ML first, official's graphics-card path as the fallback; "AI Masks Run On" lets techneissa pick (PR #516).
 - BiRefNet / Matting: Automatic prefers the CPU for low memory unless it measures over 2.5× slower (PR #522).
 - Person parts: no Forehead (PR #512); hovering a part tints it on the photo (PR #535).
+- Masking panel: the fork's, whole. Official's regrouped panel (`mask_layout.rs`, New Mask toggle, overlay options
+  popover) is not taken; its Show Mask Adjustments is a button in the fork's mask list.
+- AI masks on paste and sync: the fork's (each photo finds its own, `fork/adaptive-masks.md`). Official's paste queue
+  (`segment/paste.rs`) is not taken.
+- Subject, Sky and Background: new masks are the fork's shapes; official's stored ones open and get proper names.
+- Pen pressure and brush masks on the GPU: the fork's kernel.
+- LUT profiles: official's, each render carries its own tables (`SourceInfo::profiles`); the fork's shared list
+  (`lut::register`) is gone, and the residual look tells its tables apart by their content.
 
 **Panels and controls**
 - Remove panel: the fork's tool tiles; official's mode dropdown with "None" is not taken.
@@ -56,9 +73,24 @@ When both sides built the same feature (techneissa, 2026-12-01):
 - A question or window the fork opens over Settings (a model download, LightCraft Updates) is a framework dialog
   (`dialogs::question`): an egui window lies behind the framework's dialogs and takes no clicks.
 - No help line under a control whose label says what it does (Keep Color and Recolor lost theirs, 2026-12-02).
+- Crop panel: official's layout, with the fork's ratio menu (type to search) in it.
+- Export queue: official's; a waiting export shows in the fork's ring.
+- Preset groups are renamed in place, as presets are.
+- Photo menu: at most 40 rows, so Match Look is in Photo ▸ AI Tools.
+- Tool strip: the fork's (order, dragging, Portrait), on official's buttons; its menu has official's rows first, then the
+  fork's. A click on the open tool's icon hides the panel; in a locked workspace the tool stays open.
+- Bottom bar over a photo: when it is narrow the quick-filter button goes first, then the copy buttons, then the view row
+  folds into its menu.
+- Delete Permanently and Empty Recently Deleted: the fork's question, with official's Copy File Paths and Save Path List.
+- Settings Sync: official's View, open-panel and size settings and its old-AMD check stay on one Mac; the rest syncs.
+- Person page ▸ Show photos: official's, it opens the grid last on show (Photo or Square).
+- Enter Full Screen on the Mac: official's ⌃⌘F.
 
 **Library and culling**
 - Library upgrade backups: official's (one backup per upgrade, snapshot and log) (PR #518).
+- A library whose upgrade can't be written yet: the fork's rule. Nothing goes into its log until the upgrade is saved.
+- Previews: official's single build at the standard size, plus the fork's look-ahead for the open photo.
+- Failed thumbnails: official's limits on memory and retries.
 - Culling: both, as layers of one feature (fork eye checks and background run, official bursts and arranging).
 - Smart previews: official uses one only while the original is offline; the fork's "edit from smart previews" source
   also stands in for photos without a camera profile.

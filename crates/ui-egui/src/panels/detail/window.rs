@@ -16,23 +16,32 @@ pub(crate) fn overlay_supports_window(overlay: lightcraft_pipeline::Overlay) -> 
     }
 }
 
+/// The view a refused window belongs to. A pan, zoom, pane resize or crop mode change can
+/// bring a different part of the photo into the window at the same render frame edge.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct WindowScope {
+    pub(crate) id: PhotoId,
+    /// Hash of the photo's develop settings.
+    pub(crate) look: u64,
+    pub(crate) pan: (f32, f32),
+    pub(crate) crop_tool: bool,
+    pub(crate) pane_size: egui::Vec2,
+    pub(crate) drawn_long: f32,
+}
+
 /// What a window render of the loupe needs to know about the view it belongs to.
 pub(super) struct WindowCtx {
-    pub(super) id: PhotoId,
+    pub(super) scope: WindowScope,
     pub(super) overlay: lightcraft_pipeline::Overlay,
     /// The tint drawn over the After window ([`crate::mask_tint`]).
     pub(super) tint: Option<crate::mask_tint::TintSel>,
     /// Long edge of the frame the windows are cut from (`None`: no windows).
     pub(super) frame_edge: Option<usize>,
-    pub(super) drawn_long: f32,
     pub(super) aspect: f32,
     pub(super) ppp: f32,
     pub(super) texture_side: usize,
-    pub(super) crop_tool: bool,
     pub(super) interacting: bool,
-    /// Hash of the photo's develop settings.
-    pub(super) look: u64,
-    /// A pinch or two-finger scroll is running: keep the windows there are.
+    /// A navigation gesture is running or settling: keep the windows there are.
     pub(super) holding: bool,
 }
 
@@ -50,20 +59,28 @@ pub(super) struct WindowView {
     pub(super) visible: Rect,
 }
 
+pub(super) enum WindowRequest {
+    Admitted(crate::region::RegionView),
+    Deferred(Option<crate::region::RegionView>),
+    Refused,
+    Unavailable,
+}
+
 /// Ask for the window of `v` that holds what is on screen; remember it so its texture can be
-/// drawn where it belongs. `None`: no window is wanted (or possible) for this view.
-pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowView) -> Option<crate::region::RegionView> {
-    let frame_edge = c.frame_edge?;
-    // while a pinch or scroll runs the windows there are keep being drawn, magnified: no new one
-    // per frame (zooming out would ask for ever wider ones)
+/// drawn where it belongs. A deferred request can still draw its previous window.
+pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowView) -> WindowRequest {
+    let Some(frame_edge) = c.frame_edge else { return WindowRequest::Unavailable };
+    let WindowScope { id, crop_tool, drawn_long, .. } = c.scope;
+    let previous = if v.before { app.region_before_view } else { app.region_view }.filter(|w| w.photo == id);
+    // Draw the previous windows at their positions on the photo while navigation settles.
     if c.holding {
-        return if v.before { app.region_before_view } else { app.region_view }.filter(|w| w.photo == c.id);
+        return WindowRequest::Deferred(previous);
     }
     let (fw, fh) =
         if c.aspect >= 1.0 { (frame_edge as f32, frame_edge as f32 / c.aspect) } else { (frame_edge as f32 * c.aspect, frame_edge as f32) };
     let (fw, fh) = (fw.round().max(1.0) as usize, fh.round().max(1.0) as usize);
     // what is on screen, in pixels of the window's frame (the drawn frame, scaled)
-    let to_px = c.ppp * frame_edge as f32 / c.drawn_long.max(1.0);
+    let to_px = c.ppp * frame_edge as f32 / drawn_long.max(1.0);
     let visible = (
         to_px * (v.visible.left() - v.target.left()),
         to_px * (v.visible.top() - v.target.top()),
@@ -71,37 +88,35 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
         to_px * (v.visible.bottom() - v.target.top()),
     );
     // a window already rendered of this frame that holds the view is drawn again (#174); else the one for the view
-    let win = match held_window(app, c.id, v, (fw, fh), visible) {
+    let win = match held_window(app, id, v, (fw, fh), visible) {
         Some(win) => win,
-        None => crate::region::window_for(fw, fh, visible, crate::region::max_span(c.texture_side))?,
+        None => {
+            let Some(win) = crate::region::window_for(fw, fh, visible, crate::region::max_span(c.texture_side)) else {
+                return WindowRequest::Unavailable;
+            };
+            win
+        }
     };
     // a window waits for the original another window job, or the read-ahead past the memory gate
     // (`full_decode::window_waits`), is decoding (see `defer_window`)
-    let original_held = app.session.media.has_source(c.id, lightcraft_engine::SourceLevel::for_size(fw.max(fh)));
+    let original_held = app.session.media.has_source(id, lightcraft_engine::SourceLevel::for_size(fw.max(fh)));
     let window_pending = app.renderer.is_pending(Slot::Region)
         || app.renderer.is_pending(Slot::RegionBefore)
-        || (!original_held && crate::full_decode::window_waits(app, c.id));
+        || (!original_held && crate::full_decode::window_waits(app, id));
     if crate::region::defer_window(window_pending, original_held) {
-        return if v.before { app.region_before_view } else { app.region_view }.filter(|w| w.photo == c.id);
+        return WindowRequest::Deferred(previous);
     }
-    let job = if v.before {
-        app.session.region_job_before(c.id, fw, fh, win, !c.crop_tool)
-    } else {
-        app.session.region_job(c.id, fw, fh, win, !c.crop_tool)
-    };
+    let job = if v.before { app.session.region_job_before(id, fw, fh, win, !crop_tool) } else { app.session.region_job(id, fw, fh, win, !crop_tool) };
     // refused: what the window reads (a spot's source, an Auto Mask stroke) is too far for one
     // render, so the whole frame is rendered at the drawn size instead (see `region::plan`)
-    let Some(job) = job else {
-        app.window_refused = Some((c.id, c.look, frame_edge));
-        return None;
-    };
+    let Some(job) = job else { return WindowRequest::Refused };
     // a drag renders drafts of the window, as it does of the whole frame. The Before tile stays
     // plain; the After tile carries the same mask overlay as the whole-frame render.
     let job = if c.interacting { job.draft() } else { job };
     let overlay = if v.before { lightcraft_pipeline::Overlay::None } else { c.overlay };
     let mut job = job;
-    super::give_area_faces(app, c.id, overlay, &mut job);
-    let job = if v.before { job } else { job.with_hidden_grading(app.ui.grading_hidden_for(c.id)) };
+    super::give_area_faces(app, id, overlay, &mut job);
+    let job = if v.before { job } else { super::view_edits(app, job) };
     // the After window is proofed like the whole-frame render under it; the Before side is
     // never proofed (its whole-frame render isn't either)
     let proof = app.ui.soft_proof.then_some(app.ui.proof);
@@ -119,12 +134,15 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
     } else {
         after_look(app, c)
     };
-    let view = crate::region::RegionView { photo: c.id, before: v.before, key: job.key, full: (fw, fh), window: win, settings: look, view: shown_as };
+    let view =
+        crate::region::RegionView { photo: c.scope.id, before: v.before, key: job.key, full: (fw, fh), window: win, settings: look, view: shown_as };
     // windows of other photos, looks and zooms of this side can't be drawn any more; the one on screen stays while the
     // window of a new edit renders
     let on_screen = app.renderer.textures.get(&v.slot).map(|t| t.key);
     app.region_tiles.retain(|(before, key), t| {
-        *before != v.before || t.is_current(c.id, (fw, fh), look, c.interacting) || (Some(*key) == on_screen && t.stands_in(c.id, (fw, fh), shown_as))
+        *before != v.before
+            || t.is_current(c.scope.id, (fw, fh), look, c.interacting)
+            || (Some(*key) == on_screen && t.stands_in(c.scope.id, (fw, fh), shown_as))
     });
     app.region_tiles.insert((v.before, job.key), view);
     let planes_for = (!v.before).then(|| job.clone());
@@ -134,15 +152,18 @@ pub(super) fn request_window(app: &mut LightcraftApp, c: &WindowCtx, v: &WindowV
     if let Some(job) = planes_for {
         super::request_planes(app, (Slot::RegionAlpha, Slot::Region), &job, c.tint);
     }
-    Some(view)
+    WindowRequest::Admitted(view)
 }
 
 /// The look of the After window ([`crate::region::RegionView::settings`]) and the part of it that is how the photo
 /// is viewed (`view`): the photo's remembered settings hash with the wheels hidden for viewing (hashing the settings
 /// every frame writes every stroke of every mask to JSON), the mask overlay and the soft proof.
 pub(super) fn after_look(app: &LightcraftApp, c: &WindowCtx) -> (u64, u64) {
-    let hidden = app.ui.grading_hidden_for(c.id);
-    let settings = c.look ^ hidden.iter().enumerate().fold(0u64, |b, (i, h)| b | ((*h as u64) << i)).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    let hidden = app.ui.grading_hidden_for(c.scope.id);
+    let settings = c.scope.look ^ hidden.iter().enumerate().fold(0u64, |b, (i, h)| b | ((*h as u64) << i)).wrapping_mul(0xd6e8_feb8_6659_fd93);
+    // (the mask effects hidden for viewing render without masks: `view_edits`)
+    let masks_off = Some(c.scope.id) == app.session.active() && app.mask_effects_hidden();
+    let settings = settings ^ u64::from(masks_off).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let proof_key = app.ui.soft_proof.then_some(app.ui.proof).map_or(0, |p| p.key());
     let shown_as = c.overlay.key().rotate_left(17) ^ proof_key.rotate_left(41);
     (settings ^ shown_as, shown_as)
@@ -191,10 +212,11 @@ pub(super) fn draw_window(
     v: &WindowView,
     wanted: &crate::region::RegionView,
 ) -> Option<DrawnWindow> {
-    let tex = app.renderer.textures.get(&v.slot).filter(|t| t.photo == c.id)?;
+    let id = c.scope.id;
+    let tex = app.renderer.textures.get(&v.slot).filter(|t| t.photo == id)?;
     let pending = app.renderer.is_pending(v.slot);
     let fits = |t: &&crate::region::RegionView| {
-        t.is_current(c.id, wanted.full, wanted.settings, c.interacting) || (pending && t.stands_in(c.id, wanted.full, wanted.view))
+        t.is_current(id, wanted.full, wanted.settings, c.interacting) || (pending && t.stands_in(id, wanted.full, wanted.view))
     };
     let tile = app.region_tiles.get(&(v.before, tex.key)).filter(fits)?;
     let (fw, fh) = (tile.full.0 as f32, tile.full.1 as f32);
@@ -202,13 +224,13 @@ pub(super) fn draw_window(
     let dst = Rect::from_min_size(at, vec2(tile.window.w as f32 / fw * v.img.width(), tile.window.h as f32 / fh * v.img.height()));
     p.image(tex.id(), dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     // the mask overlay over the window, from the masks this window's render came with
-    if app.renderer.tints.drawn(v.slot, c.id, tex.key) {
-        app.renderer.tints.paint(p, v.slot, c.id, tex.key, dst);
+    if app.renderer.tints.drawn(v.slot, c.scope.id, tex.key) {
+        app.renderer.tints.paint(p, v.slot, c.scope.id, tex.key, dst);
     } else if !v.before
-        && let Some(main) = app.renderer.textures.get(&Slot::Main).filter(|t| t.photo == c.id)
+        && let Some(main) = app.renderer.textures.get(&Slot::Main).filter(|t| t.photo == c.scope.id)
     {
         // (until the window's own planes come: the whole frame's, magnified, over the part of it the window covers)
-        app.renderer.tints.paint(&p.with_clip_rect(dst.intersect(p.clip_rect())), Slot::Main, c.id, main.key, v.img);
+        app.renderer.tints.paint(&p.with_clip_rect(dst.intersect(p.clip_rect())), Slot::Main, c.scope.id, main.key, v.img);
     }
     Some(DrawnWindow { rect: dst, shown: dst.intersect(p.clip_rect()), origin: [tile.window.x, tile.window.y], long: tile.full.0.max(tile.full.1) })
 }
@@ -216,9 +238,9 @@ pub(super) fn draw_window(
 /// Draw the existing `Slot::Region` texture during a click-zoom-out animation while `img_rect` is
 /// still larger than `Slot::Main`, without requesting any new window render.
 pub(super) fn draw_zoom_out_window(p: &egui::Painter, app: &LightcraftApp, c: &WindowCtx, img_rect: Rect) -> bool {
-    let Some(tex) = app.renderer.textures.get(&Slot::Region).filter(|t| t.photo == c.id) else { return false };
+    let Some(tex) = app.renderer.textures.get(&Slot::Region).filter(|t| t.photo == c.scope.id) else { return false };
     let (look, _) = after_look(app, c);
-    let Some(tile) = app.region_tiles.get(&(false, tex.key)).filter(|t| t.photo == c.id && t.settings == look) else { return false };
+    let Some(tile) = app.region_tiles.get(&(false, tex.key)).filter(|t| t.photo == c.scope.id && t.settings == look) else { return false };
     let (fw, fh) = (tile.full.0.max(1) as f32, tile.full.1.max(1) as f32);
     let at = img_rect.min + vec2(tile.window.x as f32 / fw * img_rect.width(), tile.window.y as f32 / fh * img_rect.height());
     let dst = Rect::from_min_size(at, vec2(tile.window.w as f32 / fw * img_rect.width(), tile.window.h as f32 / fh * img_rect.height()));

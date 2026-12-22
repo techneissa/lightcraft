@@ -102,7 +102,7 @@ fn written_keys(source: &str, struct_name: &str) -> Vec<String> {
 fn full_state() -> UiState {
     let mut ui = UiState {
         window: Some(crate::window_place::WindowPlace { size: [1200.0, 800.0], zoomed: false }),
-        docking: Some(crate::docking::default_workspace().into()),
+        docking: Some(crate::docking::default_workspace()),
         show_clipping: Some(true),
         crop_default_aspect: Some(json!("free")),
         renaming_component: Some((1, 2, "x".into())),

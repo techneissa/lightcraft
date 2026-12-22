@@ -2563,5 +2563,6 @@
   "Eyes Closed": "Eyes Closed",
   "Eyes Out of Focus": "Eyes Out of Focus",
   "Reject Suggested Photos": "Reject Suggested Photos",
-  "Swap With": "Ganti dengan"
+  "Swap With": "Ganti dengan",
+  "Subject used basic detection. Install the SAM 3 model for better results.": "Subjek dipilih dengan deteksi dasar. Pasang model SAM 3 untuk hasil yang lebih baik."
 }

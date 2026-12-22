@@ -125,3 +125,41 @@ fn create_new_mask_tiles_follow_the_side_bars_width() {
     }
     assert_eq!(columns, [4, 4, 7]);
 }
+
+/// A narrow panel in German, with a mask of three parts: nothing is painted past its edges.
+#[test]
+fn masking_text_stays_inside_a_narrow_german_panel() {
+    let width = 250.0;
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services::default());
+    app.run("mask.add", json!({"kind": "linear", "name": LONG_NAME})).unwrap();
+    app.run("mask.addComponent", json!({"op": "subtract", "kind": "radial"})).unwrap();
+    app.run("mask.addComponent", json!({"op": "intersect", "kind": "linear"})).unwrap();
+    app.run("mask.adjust", json!({"values": {"exposure": 0.5, "clarity": 10.0}})).unwrap();
+    let photo = app.session.active().unwrap();
+    let ctx = egui::Context::default();
+    crate::i18n::set_language(Locale::De);
+    crate::theme::install_fonts(&ctx);
+    crate::theme::apply(&ctx);
+    let mut texts = Vec::new();
+    for frame in 0..3 {
+        let raw = HeadlessView::raw_input(vec2(width, 3200.0), 1.0, frame as f64 / 60.0, vec![]);
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| {
+                crate::panels::mask_list::pinned(&mut app, ui, photo);
+                crate::panels::masking::show(&mut app, ui, photo);
+            });
+        });
+        out.textures_delta.clear();
+        texts.clear();
+        for shape in &out.shapes {
+            text_shapes(&shape.shape, &mut texts);
+        }
+        crate::widgets::take_registry(&ctx);
+    }
+    crate::i18n::set_language(Locale::En);
+    assert!(texts.len() > 20, "the panel painted its text: {}", texts.len());
+    for text in &texts {
+        let bounds = text.visual_bounding_rect();
+        assert!(bounds.left() >= -0.5 && bounds.right() <= width + 0.5, "{:?} is painted outside the panel: {bounds:?}", text.galley.job.text);
+    }
+}

@@ -41,6 +41,9 @@ struct StepOut<'a> {
     settings: Option<&'a DevelopSettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     patch: Option<Patch>,
+    /// [`HistoryStep::start`], written only when set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    start: bool,
 }
 
 /// A step as read: its settings as JSON, so a patch of the next step applies to exactly what was
@@ -53,6 +56,8 @@ struct StepIn {
     settings: Option<Value>,
     #[serde(default)]
     patch: Option<Patch>,
+    #[serde(default)]
+    start: bool,
 }
 
 pub fn serialize<S: Serializer>(history: &[HistoryStep], s: S) -> Result<S::Ok, S::Error> {
@@ -62,17 +67,17 @@ pub fn serialize<S: Serializer>(history: &[HistoryStep], s: S) -> Result<S::Ok, 
         let out = match prev.take() {
             Some((p, v)) if Arc::ptr_eq(p, &step.settings) => {
                 prev = Some((p, v));
-                StepOut { label: &step.label, settings: None, patch: Some(Patch::Same) }
+                StepOut { label: &step.label, settings: None, patch: Some(Patch::Same), start: step.start }
             }
             Some((_, v)) => {
                 let now = serde_json::to_value(&*step.settings).map_err(S::Error::custom)?;
                 let patch = delta::diff(&v, &now);
                 prev = Some((&step.settings, now));
-                StepOut { label: &step.label, settings: None, patch: Some(patch) }
+                StepOut { label: &step.label, settings: None, patch: Some(patch), start: step.start }
             }
             None => {
                 prev = Some((&step.settings, serde_json::to_value(&*step.settings).map_err(S::Error::custom)?));
-                StepOut { label: &step.label, settings: Some(&step.settings), patch: None }
+                StepOut { label: &step.label, settings: Some(&step.settings), patch: None, start: step.start }
             }
         };
         seq.serialize_element(&out)?;
@@ -98,7 +103,7 @@ pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<HistoryStep>, 
             cut();
             break;
         };
-        out.push(HistoryStep { label: s.label, settings });
+        out.push(HistoryStep { label: s.label, settings, start: s.start });
     }
     Ok(out)
 }
@@ -124,7 +129,7 @@ mod tests {
     fn step(label: &str, exposure: f64) -> HistoryStep {
         let mut d = DevelopSettings::default();
         d.light.exposure = exposure;
-        HistoryStep { label: label.into(), settings: Arc::new(d) }
+        HistoryStep { label: label.into(), settings: Arc::new(d), start: false }
     }
 
     fn photo(history: Vec<HistoryStep>) -> Photo {
@@ -135,8 +140,8 @@ mod tests {
 
     #[test]
     fn history_round_trips_and_later_steps_are_patches() {
-        let a = step("Import", 0.0);
-        let same = HistoryStep { label: "Again".into(), settings: a.settings.clone() };
+        let a = HistoryStep { start: true, ..step("Import", 0.0) };
+        let same = HistoryStep { label: "Again".into(), settings: a.settings.clone(), start: false };
         let p = photo(vec![a, same, step("Exposure", 1.0), step("Exposure", 1.5)]);
         let text = serde_json::to_string(&p).unwrap();
         assert_eq!(text.matches("\"settings\"").count(), 1, "{text}");
@@ -162,7 +167,7 @@ mod tests {
             });
             let part = MaskComponent { name: None, op: Default::default(), invert: false, shape: MaskShape::Brush { strokes: strokes.clone() } };
             let d = DevelopSettings { masks: vec![Mask { id: 1, components: vec![part], ..Default::default() }], ..Default::default() };
-            steps.push(HistoryStep { label: "Brush".into(), settings: Arc::new(d) });
+            steps.push(HistoryStep { label: "Brush".into(), settings: Arc::new(d), start: false });
         }
         let p = photo(steps);
         let back: Photo = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();

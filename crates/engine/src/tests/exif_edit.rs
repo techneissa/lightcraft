@@ -168,22 +168,30 @@ fn what_renders_keeps_reading_the_files_camera() {
     let mut ph = (**s.catalog.photo(id).unwrap()).clone();
     ph.kind = MediaKind::Raw;
     ph.format = "ARW".into();
-    ph.meta.camera = "SONY ILCE-1".into();
+    ph.meta.camera = "SONY DSC-R1".into();
     ph.as_shot_wb = Some((5200.0, 4.0));
     s.apply_system(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(ph.meta.clone()) }).unwrap();
     s.execute("photo.setMeta", &json!({"ids": [id.0], "camera": "SONY ILCE-7M3"})).unwrap();
     let edited = s.catalog.photo(id).unwrap();
     assert_eq!(edited.meta.effective_camera(), "SONY ILCE-7M3");
-    assert_eq!(edited.meta.camera, "SONY ILCE-1", "the file's camera is what the renderer reads");
+    assert_eq!(edited.meta.camera, "SONY DSC-R1", "the file's camera is what the renderer reads");
     let mut raw = edited.as_ref().clone();
     raw.kind = MediaKind::Raw;
     raw.format = "ARW".into();
     raw.preview_only = None;
-    // ILCE-1 edits white balance relative to the as-shot look (no measured matrices); ILCE-7M3 would use Kelvin
+    // DSC-R1 edits white balance relative to the as-shot look (no measured matrices or presets); ILCE-7M3 would use Kelvin
     assert!(raw.relative_wb(), "relative white balance follows the file's camera, not the edit");
     // (the same photo with ILCE-7M3 as its file camera does edit in Kelvin, so the check above tells them apart)
     raw.meta.camera = "SONY ILCE-7M3".into();
     assert!(!raw.relative_wb());
+}
+
+/// Photo `id` as one read from a file: Reload reads files only.
+fn from_file(s: &mut Session, id: PhotoId) {
+    let path = "/photos/a.arw".to_string();
+    let op =
+        lightcraft_catalog::Op::Relink { id, file_name: "a.arw".into(), source: lightcraft_catalog::Source::File { path }, format: None, kind: None };
+    s.apply_system(op).unwrap();
 }
 
 #[test]
@@ -195,12 +203,13 @@ fn reload_keeps_the_edits_and_still_fills_the_files_missing_fields() {
     ph.meta.lens = String::new();
     ph.meta.iso = None;
     s.apply_system(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(ph.meta.clone()) }).unwrap();
+    from_file(&mut s, id);
     let mut info = crate::media::ProbeInfo::default();
     info.meta.lens = "Probed lens".into();
     info.meta.iso = Some(400);
     info.meta.camera = "SONY ILCE-7M3".into();
     let (mut ops, mut changed) = (Vec::new(), Vec::new());
-    crate::cmd::convert::reload_ops(&s.catalog, id, &info, &mut ops, &mut changed);
+    crate::cmd::convert::reload_ops(&s.catalog, id, &info, &mut ops, &mut changed, [id], |target| target == id);
     for op in ops {
         s.apply_system(op).unwrap();
     }
@@ -218,13 +227,14 @@ fn reload_replaces_placeholders_but_not_edits() {
     m.focal_mm = Some(0.0);
     m.aperture = Some(0.0);
     s.apply_system(lightcraft_catalog::Op::SetMeta { id, meta: Box::new(m) }).unwrap();
+    from_file(&mut s, id);
     s.execute("photo.setMeta", &json!({"ids": [id.0], "lens": "Laowa 90mm"})).unwrap();
     let mut info = crate::media::ProbeInfo::default();
     info.meta.lens = "Real lens".into();
     info.meta.focal_mm = Some(90.0);
     info.meta.aperture = Some(2.8);
     let (mut ops, mut changed) = (Vec::new(), Vec::new());
-    crate::cmd::convert::reload_ops(&s.catalog, id, &info, &mut ops, &mut changed);
+    crate::cmd::convert::reload_ops(&s.catalog, id, &info, &mut ops, &mut changed, [id], |target| target == id);
     for op in ops {
         s.apply_system(op).unwrap();
     }

@@ -107,6 +107,7 @@ pub struct Activity {
 
 #[derive(Default)]
 struct Inner {
+    wake: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     /// Oldest first.
     tasks: Mutex<Vec<Arc<Entry>>>,
     /// The tasks waiting in line, in the order they were asked for.
@@ -187,7 +188,7 @@ pub struct TaskInfo {
     pub id: u64,
     /// A stable id: `import`, `export`, `scan`, `previews`, `smartPreviews`, `lightroom`, `merge`, `download`,
     /// `faces`, `facesGpu`, `denoise`, `findMissing`, `applePhotos`, `cache`, `focus`, `geocode`, `move`, `sync`, `recheck`,
-    /// `reload`, `revealFiles`, `macosCheck`, `segment`, `models`.
+    /// `reload`, `revealFiles`, `convertNegatives`, `measureRoll`, `saveMetadata`, `readMetadata`, `macosCheck`, `segment`, `models`.
     pub kind: &'static str,
     /// English; the frontend translates it.
     pub label: String,
@@ -222,10 +223,20 @@ pub struct TaskInfo {
     pub lane: Option<Lane>,
 }
 
+/// What sets one row of the activity list apart from another of its kind.
+#[derive(Default)]
+struct Row {
+    lane: Option<Lane>,
+    parent: Option<u64>,
+    batch: bool,
+    background: bool,
+}
+
 struct Entry {
+    lane: Option<Lane>,
     id: u64,
     kind: &'static str,
-    label: String,
+    label: Mutex<String>,
     started: web_time::Instant,
     done: AtomicU64,
     total: AtomicU64,
@@ -238,7 +249,8 @@ struct Entry {
     /// step that turns it off and then reads the cancel flag either sees a cancel that was
     /// accepted, or makes the cancel fail. Without it a cancel could pass the check, the step
     /// start, and the flag be set after the step's last look at it: accepted but ignored.
-    gate: Mutex<()>,
+    /// The value records whether Activity accepted a cancel for this row.
+    gate: Mutex<bool>,
     parent: Option<u64>,
     batch: bool,
     background: bool,
@@ -266,9 +278,10 @@ impl Entry {
 
     /// Set the cancel flag if the task can be cancelled now (see [`Entry::gate`]).
     fn try_cancel(&self) -> bool {
-        let _gate = lock(&self.gate);
+        let mut accepted = lock(&self.gate);
         match &self.cancel {
             Some(flag) if self.is_cancellable() => {
+                *accepted = true;
                 flag.store(true, Ordering::Relaxed);
                 true
             }
@@ -340,7 +353,7 @@ impl Entry {
             id: self.id,
             seq,
             kind: self.kind,
-            label: self.label.clone(),
+            label: lock(&self.label).clone(),
             done: self.done.load(Ordering::Relaxed),
             failed: self.failed.load(Ordering::Relaxed),
             total: self.total.load(Ordering::Relaxed),
@@ -361,7 +374,7 @@ impl Entry {
         TaskInfo {
             id: self.id,
             kind: self.kind,
-            label: self.label.clone(),
+            label: lock(&self.label).clone(),
             done,
             total,
             unit,
@@ -376,16 +389,30 @@ impl Entry {
             eta_ms: if self.batch && unit == Unit::Count { self.eta_ms(done, total) } else { None },
             waiting: false,
             place: 0,
-            lane: Lane::of(self.kind),
+            lane: self.lane,
         }
     }
 }
 
 impl Activity {
+    /// Wake the frontend on task transitions, even from a worker thread. Counts and details
+    /// can change for every file and are sampled by the frontend on its own schedule.
+    pub fn set_wake(&self, wake: impl Fn() + Send + Sync + 'static) {
+        *lock(&self.inner.wake) = Some(Arc::new(wake));
+    }
+
+    pub(crate) fn wake(&self) {
+        // Never call into the frontend while holding any of the activity locks.
+        let wake = lock(&self.inner.wake).clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+
     /// Register a task; it is listed until the returned guard is dropped. `label` is English (the frontend
     /// translates it).
     pub fn start(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, None, false, false)
+        self.register(kind, label, cancel, Row { lane: Lane::of(kind), ..Row::default() })
     }
 
     /// Register short work that needs no row of its own: the app's preparation of photos (previews, faces, the
@@ -394,31 +421,44 @@ impl Activity {
     /// bar and not as a row in the activity stack. A job a person starts over many files and waits for uses
     /// [`Activity::start`].
     pub fn start_background(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, None, false, true)
+        self.register(kind, label, cancel, Row { lane: Lane::of(kind), background: true, ..Row::default() })
     }
 
     /// Register a batch: one row for a job over many photos, counting them ([`TaskGuard::item_done`],
     /// [`TaskGuard::item_failed`]) with the time left, and leaving a [`BatchSummary`] when it ends.
     pub fn start_batch(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, None, true, false)
+        self.register(kind, label, cancel, Row { lane: Lane::of(kind), batch: true, ..Row::default() })
     }
 
     /// [`Activity::start_batch`] for work the app starts by itself over many photos ([`Activity::start_background`]):
     /// shown in the ring, its photos counted (fork: AI masks found again on pasted photos, `fork/adaptive-masks.md`).
     pub fn start_background_batch(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, None, true, true)
+        self.register(kind, label, cancel, Row { lane: Lane::of(kind), batch: true, background: true, ..Row::default() })
     }
 
     /// Register a row under row `parent` (one photo of a batch), background when its parent is. A `parent` that has
     /// ended meanwhile makes it a row of its own.
     pub fn start_child(&self, parent: u64, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
         let found = lock(&self.inner.tasks).iter().find(|e| e.id == parent).map(|e| e.background);
-        self.register(kind, label, cancel, found.map(|_| parent), false, found.unwrap_or(false))
+        self.register(
+            kind,
+            label,
+            cancel,
+            Row { lane: Lane::of(kind), parent: found.map(|_| parent), background: found.unwrap_or(false), ..Row::default() },
+        )
     }
 
-    fn register(&self, kind: &'static str, label: &str, cancel: Cancel, parent: Option<u64>, batch: bool, background: bool) -> TaskGuard {
+    /// The opening scan shares the file writer but does not occupy a user build slot. The app starts it by itself, so it
+    /// shows in the ring ([`Activity::start_background`]).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn smart_refresh(&self) -> TaskGuard {
+        self.register("smartPreviews", "Building smart previews", Cancel::No, Row { background: true, ..Row::default() })
+    }
+
+    fn register(&self, kind: &'static str, label: &str, cancel: Cancel, row: Row) -> TaskGuard {
+        let Row { lane, parent, batch, background } = row;
         // a task that waited in line keeps the id it had there
-        let reserved = lock(&self.inner.reserved).take_if(|(k, _)| *k == kind).map(|(_, id)| id);
+        let reserved = lock(&self.inner.reserved).take_if(|(k, _)| lane.is_some() && *k == kind).map(|(_, id)| id);
         let id = reserved.unwrap_or_else(|| self.inner.next.fetch_add(1, Ordering::Relaxed).saturating_add(1));
         let cancel = match cancel {
             Cancel::No => None,
@@ -426,9 +466,10 @@ impl Activity {
             Cancel::Flag(flag) => Some(flag),
         };
         let entry = Arc::new(Entry {
+            lane,
             id,
             kind,
-            label: capped(label),
+            label: Mutex::new(capped(label)),
             started: web_time::Instant::now(),
             done: AtomicU64::new(0),
             total: AtomicU64::new(0),
@@ -436,7 +477,7 @@ impl Activity {
             detail: Mutex::new(String::new()),
             cancellable: AtomicBool::new(cancel.is_some()),
             cancel,
-            gate: Mutex::new(()),
+            gate: Mutex::new(false),
             parent,
             batch,
             background,
@@ -446,6 +487,7 @@ impl Activity {
             reported: AtomicBool::new(false),
         });
         lock(&self.inner.tasks).push(entry.clone());
+        self.wake();
         TaskGuard { activity: self.clone(), entry }
     }
 
@@ -485,20 +527,30 @@ impl Activity {
             let mut waiting = lock(&self.inner.waiting);
             if let Some(at) = waiting.iter().position(|w| w.id == id) {
                 waiting.remove(at);
+                drop(waiting);
+                self.wake();
                 return Ok(());
             }
         }
         let tasks = lock(&self.inner.tasks);
         let entry = tasks.iter().find(|e| e.id == id).ok_or_else(|| format!("no task {id}"))?;
-        if entry.try_cancel() { Ok(()) } else { Err(format!("{} can't be cancelled", entry.label)) }
+        if !entry.try_cancel() {
+            return Err(format!("{} can't be cancelled", lock(&entry.label)));
+        }
+        drop(tasks);
+        self.wake();
+        Ok(())
     }
 
     /// Ask every cancellable task to stop, and empty the line (what waits would start as soon as they stopped);
     /// returns how many were asked or taken out.
     pub fn cancel_all(&self) -> usize {
         let dropped = std::mem::take(&mut *lock(&self.inner.waiting)).len();
-        let tasks = lock(&self.inner.tasks);
-        dropped + tasks.iter().filter(|e| e.try_cancel()).count()
+        let count = dropped + lock(&self.inner.tasks).iter().filter(|e| e.try_cancel()).count();
+        if count > 0 {
+            self.wake();
+        }
+        count
     }
 
     /// Whether a task of one of `kinds` is in flight. Its guard's lifetime is the answer: a task that
@@ -528,12 +580,14 @@ impl Activity {
         let id = self.inner.next.fetch_add(1, Ordering::Relaxed).saturating_add(1);
         waiting.push(Waiting { id, kind, label: capped(label), lane, request, queued: web_time::Instant::now() });
         let place = waiting.iter().filter(|w| w.lane == lane).count();
+        drop(waiting);
+        self.wake();
         Ok((id, place))
     }
 
     /// Whether a task of `lane` runs now.
     pub fn lane_busy(&self, lane: Lane) -> bool {
-        lock(&self.inner.tasks).iter().any(|e| Lane::of(e.kind) == Some(lane))
+        lock(&self.inner.tasks).iter().any(|e| e.lane == Some(lane))
     }
 
     /// Whether a task waits in `lane`'s line.
@@ -552,7 +606,7 @@ impl Activity {
     /// can't run holds its lane, as it would if it had started.
     pub fn take_ready_if(&self, runs: impl Fn(&Request) -> bool) -> Option<Waiting> {
         let mut waiting = lock(&self.inner.waiting);
-        let mut held: Vec<Lane> = lock(&self.inner.tasks).iter().filter_map(|e| Lane::of(e.kind)).collect();
+        let mut held: Vec<Lane> = lock(&self.inner.tasks).iter().filter_map(|e| e.lane).collect();
         let mut at = None;
         for (i, w) in waiting.iter().enumerate() {
             if held.contains(&w.lane) {
@@ -595,6 +649,11 @@ pub struct TaskGuard {
 impl TaskGuard {
     pub fn id(&self) -> u64 {
         self.entry.id
+    }
+
+    /// Change the English label without replacing the row or its cancellation flag.
+    pub fn label(&self, text: &str) {
+        *lock(&self.entry.label) = capped(text);
     }
 
     /// `done` of `total` (`total` 0 = not known yet). `done` is kept at most `total`.
@@ -655,7 +714,12 @@ impl TaskGuard {
             Some(flag) => Cancel::Flag(flag.clone()),
             None => Cancel::No,
         };
-        self.activity.register(kind, label, cancel, Some(self.entry.id), false, self.entry.background)
+        self.activity.register(
+            kind,
+            label,
+            cancel,
+            Row { lane: Lane::of(kind), parent: Some(self.entry.id), background: self.entry.background, ..Row::default() },
+        )
     }
 
     /// For progress from another thread; it does not keep the row.
@@ -677,6 +741,7 @@ impl Drop for TaskGuard {
                 finished.pop_front();
             }
         }
+        self.activity.wake();
     }
 }
 
@@ -720,6 +785,11 @@ impl TaskHandle {
         self.entry.id
     }
 
+    /// Activity accepted a cancel for this row, even if its worker was already stopping.
+    pub(crate) fn cancel_accepted(&self) -> bool {
+        *lock(&self.entry.gate)
+    }
+
     /// [`TaskGuard::set_cancellable`] from the worker, at the moment its step starts (an export
     /// handing its files to Apple Photos, which can't be stopped once asked). Read the cancel flag
     /// after turning it off: a cancel accepted before is seen then, any later one is refused.
@@ -741,6 +811,20 @@ mod tests {
         assert_eq!(a.list().len(), 1);
         drop(g);
         assert!(a.list().is_empty());
+    }
+
+    #[test]
+    fn a_label_change_keeps_the_row_and_accepted_cancellation() {
+        let a = Activity::default();
+        let g = a.start("segment", "Queued AI mask paste", Cancel::Yes);
+        let id = g.id();
+        a.cancel(id).unwrap();
+        g.label("Recomputing AI masks");
+        assert_eq!(a.list()[0].id, id);
+        assert_eq!(a.list()[0].label, "Recomputing AI masks");
+        assert!(g.is_cancelled());
+        g.label(&"ą".repeat(MAX_TEXT + 10));
+        assert_eq!(a.list()[0].label.chars().count(), MAX_TEXT);
     }
 
     #[test]

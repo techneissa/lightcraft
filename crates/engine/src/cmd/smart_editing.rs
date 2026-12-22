@@ -29,7 +29,7 @@ pub(crate) fn build_missing(s: &mut Session, ids: &[lightcraft_catalog::PhotoId]
         // (as Build Smart Previews: a smart preview keeps the camera matching, except for a local profile or macOS Colour)
         let (options, local) = smart_local(&ph);
         let source = s.media.source_ref_for(&ph, crate::media::SourceLevel::Preview, options.unwrap_or_default());
-        jobs.push((*id, crate::smart::sharded_file_path(&dir, &ph), Some(source), super::previews::Ages::of(&ph), local));
+        jobs.push(SmartJob::new(s, &dir, &ph, Some(source), local));
     }
     if jobs.is_empty() {
         return Ok(0);
@@ -41,11 +41,11 @@ pub(crate) fn build_missing(s: &mut Session, ids: &[lightcraft_catalog::PhotoId]
     std::thread::Builder::new()
         .name("lc-smart-editing".into())
         .spawn(move || {
-            if let Err(e) = smart_run(&dir, custom, false, jobs, Some((&state, &task))) {
+            if let Err(e) = smart_run(&dir, custom, None, jobs, Some((&state, &task))) {
                 log::warn!("smart previews for editing: {e}");
                 *state.error.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e);
             }
-            state.finished.store(true, Ordering::Relaxed);
+            state.finished.store(true, Ordering::Release);
         })
         .map_err(|e| format!("could not start: {e}"))?;
     Ok(n)

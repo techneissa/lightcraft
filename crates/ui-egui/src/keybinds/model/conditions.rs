@@ -38,6 +38,9 @@ pub const DECLARED: &[(&str, &str)] = &[
     // `,` and `.` step the masks in the Masking tool only
     ("mask.previous", "tool == masking"),
     ("mask.next", "tool == masking"),
+    // the same keys step the sliders in the Edit tool
+    ("develop.focusPreviousControl", "tool == edit"),
+    ("develop.focusNextControl", "tool == edit"),
 ];
 
 /// The keymap entry of the condition of `id`.

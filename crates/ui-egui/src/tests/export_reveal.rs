@@ -62,11 +62,18 @@ fn an_agent_export_never_reveals_even_with_the_option_on() {
 fn export_with_previous_reveals_for_the_user_but_not_for_an_agent() {
     // the previous export carries the option (as the dialog saved it)
     let (mut app, revealed) = setup(Some(Ok(())));
-    export(&mut app, true);
+    // (a folder that is there: Export with Previous asks for another one otherwise; the writer keeps the files in memory)
+    let dir = std::env::temp_dir();
+    crate::control::export_active(&mut app, &json!({"dir": dir.to_str().unwrap(), "longEdge": 32, "showInFinder": true})).unwrap();
     assert_eq!(revealed.borrow().len(), 1);
+    // (the previous folder is checked on a worker first, then the export runs)
+    let ctx = egui::Context::default();
+    let finish = |app: &mut LightcraftApp| assert!(crate::tasks::wait(app, &ctx, std::time::Duration::from_secs(60)), "the check ends");
     control(&mut app, "app.exportPrevious", json!({}));
+    finish(&mut app);
     assert_eq!(revealed.borrow().len(), 1, "an agent's Export with Previous revealed the file");
     app.run("app.exportPrevious", json!({})).unwrap();
+    finish(&mut app);
     assert_eq!(revealed.borrow().len(), 2, "the menu's Export with Previous still reveals");
 }
 

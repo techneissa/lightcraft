@@ -112,7 +112,7 @@ pub fn verify_model(model: &str, dir: &Path) -> Result<(), String> {
             }
             hash.update(&buf[..n]);
         }
-        if format!("{:x}", hash.finalize()) != f.sha256 {
+        if crate::hex(&hash.finalize()) != f.sha256 {
             return Err(format!("{} is not the published file (checksum differs)", f.name));
         }
     }

@@ -1,6 +1,6 @@
 //! Library view state: what the grid shows and what is selected.
 
-use lightcraft_catalog::{AlbumId, Catalog, Filter, PhotoId};
+use lightcraft_catalog::{AlbumId, Catalog, Filter, PhotoId, SortKey};
 use serde::{Deserialize, Serialize};
 
 /// The "My Photos" source in the left panel.
@@ -36,6 +36,16 @@ pub struct Browse {
 pub const RECENT_DAYS: i64 = 30;
 
 impl LibrarySource {
+    /// The date the grid's headings (and `library.groups`) go by in this source when the view is sorted by `sort`; `None` = no headings.
+    pub fn group_key(&self, sort: SortKey) -> Option<SortKey> {
+        match self {
+            LibrarySource::RecentlyDeleted => None,
+            // always listed by import, whatever the sort
+            LibrarySource::RecentlyAdded => Some(SortKey::ImportDate),
+            _ => Some(sort),
+        }
+    }
+
     pub fn to_filter(&self, f: &Filter, cat: &Catalog) -> Filter {
         let mut f = f.clone();
         match self {
@@ -148,6 +158,19 @@ pub struct FilterChip {
     pub clear: serde_json::Value,
 }
 
+/// What the Flag chip of `f` says of the flags it shows, `shown` ([`Filter::flags_shown`]).
+fn flag_names(f: &Filter, shown: &[lightcraft_catalog::Flag]) -> String {
+    let name = |fl: &lightcraft_catalog::Flag| format!("{fl:?}").to_lowercase();
+    let or = |fls: &[lightcraft_catalog::Flag]| fls.iter().map(name).collect::<Vec<_>>().join(" or ");
+    if !shown.is_empty() {
+        return or(shown);
+    }
+    // empty: `flag` and `flags` exclude each other, so name both constraints
+    // (parenthesised when plural, so "pick and reject or none" cannot read as "(pick and reject) or none")
+    let plural = if f.flags.len() > 1 { format!("({})", or(&f.flags)) } else { or(&f.flags) };
+    format!("{} and {plural}", f.flag.as_ref().map(name).unwrap_or_default())
+}
+
 /// The chips for every constraint in the filter bar / search / sidebar (not the source itself).
 pub fn filter_chips(f: &Filter, cat: &Catalog) -> Vec<FilterChip> {
     use lightcraft_catalog::{MediaKind, RatingOp};
@@ -168,17 +191,7 @@ pub fn filter_chips(f: &Filter, cat: &Catalog) -> Vec<FilterChip> {
         add(label, json!({"rating": 0, "ratingOp": "atLeast"}));
     }
     if let Some(shown) = f.flags_shown() {
-        let name = |fl: &lightcraft_catalog::Flag| format!("{fl:?}").to_lowercase();
-        let or = |fls: &[lightcraft_catalog::Flag]| fls.iter().map(name).collect::<Vec<_>>().join(" or ");
-        // empty: `flag` and `flags` exclude each other, so name both constraints
-        let names = if shown.is_empty() {
-            // parenthesised when plural, so "pick and reject or none" cannot read as "(pick and reject) or none"
-            let plural = if f.flags.len() > 1 { format!("({})", or(&f.flags)) } else { or(&f.flags) };
-            format!("{} and {plural}", f.flag.as_ref().map(name).unwrap_or_default())
-        } else {
-            or(&shown)
-        };
-        add(format!("Flag: {names}"), json!({"flag": Null, "flags": []}));
+        add(format!("Flag: {}", flag_names(f, &shown)), json!({"flag": Null, "flags": []}));
     }
     if let Some(on) = f.ratings_shown().filter(|_| !f.ratings.is_empty()) {
         let names: Vec<String> =
@@ -224,9 +237,20 @@ pub fn filter_chips(f: &Filter, cat: &Catalog) -> Vec<FilterChip> {
     if let Some(c) = f.virtual_copy {
         add(if c { "Virtual copies".into() } else { "Originals".into() }, json!({"virtualCopy": Null}));
     }
-    for (name, key, val) in
-        [("Camera", "camera", &f.camera), ("Lens", "lens", &f.lens), ("Keyword", "keyword", &f.keyword), ("Person", "person", &f.person)]
+    if let Some(field) = &f.missing
+        && let Some(label) = lightcraft_catalog::rules::choice_label("missing", field)
     {
+        add(format!("Missing {label}"), json!({"missing": Null}));
+    }
+    for (name, key, val) in [
+        ("Camera", "camera", &f.camera),
+        ("Lens", "lens", &f.lens),
+        ("Film stock", "filmStock", &f.film_stock),
+        ("Film camera", "filmCamera", &f.film_camera),
+        ("Film lens", "filmLens", &f.film_lens),
+        ("Keyword", "keyword", &f.keyword),
+        ("Person", "person", &f.person),
+    ] {
         if let Some(x) = val {
             add(format!("{name}: {x}"), json!({key: Null}));
         }

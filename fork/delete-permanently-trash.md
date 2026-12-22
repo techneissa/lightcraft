@@ -6,6 +6,8 @@ Delete Permanently asks about the files: a dialog (Move to Trash / Remove from L
 
 An open question remembers the library and the photos it counted (`Asked`, issue #551). When another library is open or the photos differ at the confirm, nothing is removed and a message says so.
 
+The Empty Recently Deleted question also has official's Copy File Paths and Save Path List, for the files the library stops using.
+
 ## Branch
 
 `fix/delete-permanently-trash`

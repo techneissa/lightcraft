@@ -375,6 +375,8 @@ fn carry_over(old: &mut UiState, next: &mut UiState) {
     }
     keep!(
         toast,
+        kept_wb_toast,
+        metadata_failed_toast,
         status,
         unsaved_seen,
         frame_rate,
@@ -386,7 +388,7 @@ fn carry_over(old: &mut UiState, next: &mut UiState) {
         auto_watch,
         auto_import_error,
         sidecar_retry_at,
-        sidecars_waiting,
+        sidecars_waiting_in,
         rechecked_library,
         compare,
         reference,
@@ -400,6 +402,22 @@ fn carry_over(old: &mut UiState, next: &mut UiState) {
         dismissed_faces,
         print,
         book,
+        external_failed,
+        masks_hidden,
+        scope_region,
+        crop_aspect_picked,
+        crop_aspect_picked_last,
+        second_follow,
+        second_compare,
+        second_hover,
+        legacy_sky_noticed,
+        legacy_subject_noticed,
+        lens_download_checked,
+        lens_refreshed,
+        lens_lookup_ids,
+        lens_lookup_committed_local,
+        lens_replacement_ids,
+        lens_lookup_library,
     );
 }
 

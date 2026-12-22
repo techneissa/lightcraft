@@ -77,6 +77,11 @@ impl Runner {
     }
 }
 
+/// A checksum as lowercase hex.
+pub(crate) fn hex(digest: &[u8]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 pub const MAX_EDGE: usize = 1024;
 pub const WEIGHTS: &str = "model.safetensors";
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -118,7 +123,7 @@ pub fn verified_weights(dir: &Path) -> Result<(Manifest, Vec<u8>), String> {
     }
     let mut bytes = Vec::with_capacity(n as usize);
     f.take(n + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() as u64 != n || format!("{:x}", Sha256::digest(&bytes)) != m.sha256.to_ascii_lowercase() {
+    if bytes.len() as u64 != n || hex(&Sha256::digest(&bytes)) != m.sha256.to_ascii_lowercase() {
         return Err("reflection model checksum mismatch".into());
     }
     Ok((m, bytes))

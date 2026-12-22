@@ -22,6 +22,8 @@ pub const FULL_FROM: f32 = 900.0;
 pub const COMPACT_FROM: f32 = 700.0;
 const STARS_W: f32 = 104.0;
 const BUTTON: f32 = 26.0;
+/// The one button of [`Mode::Compact`].
+pub const COMPACT_W: f32 = 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {

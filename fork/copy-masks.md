@@ -20,7 +20,7 @@ List: Copy Masks keeps all of a photo's masks and Paste Masks puts them on the s
 
 ## Hooks in official files
 
-- `crates/engine/src/cmd.rs`: `pub mod mask_clipboard;`, its `specs()`. `crates/engine/src/cmd/develop.rs`: `pasted` is `pub(super)`. `crates/engine/src/lib.rs`: `Session::mask_clipboard`. `crates/engine/src/tests.rs`: `mod` line.
+- `crates/engine/src/cmd.rs`: `pub mod mask_clipboard;`, its `specs()`. `crates/engine/src/cmd/develop.rs`: `pasted_ops` (`pub(super)`) commits a masks or portrait paste. `crates/engine/src/lib.rs`: `Session::mask_clipboard`. `crates/engine/src/tests.rs`: `mod` line.
 - `crates/ui-egui/src/menus/menubar.rs`: the two ids in the Edit layout. `panels/photo_menu.rs`, `photo_menu/items.rs`: items `copyMasks`, `pasteMasks` (an arranged photo menu shows them once added in Settings ▸ Photo Menu). `photo_menu/tests.rs`: both in the added rows. `panels/mask_menus.rs`: both in a mask's menu.
 
 ## Known limits

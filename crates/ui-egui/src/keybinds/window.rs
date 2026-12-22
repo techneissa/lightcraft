@@ -23,6 +23,8 @@ use super::{capture, chord, model};
 
 mod clashes;
 mod fixed;
+#[cfg(test)]
+pub(crate) use fixed::fixed_rows;
 mod record;
 mod rows;
 pub mod search;
@@ -274,7 +276,7 @@ fn rows(app: &LightcraftApp, keymap: &Keymap, needle: &str, show_all: bool, mac:
         .filter(|r| {
             let saved: Vec<&str> = r.slots.iter().flatten().map(String::as_str).collect();
             let hit = |text: &str| {
-                crate::i18n::tr(r.b.label).to_lowercase().contains(text)
+                crate::i18n::command_label(r.b.id, r.b.label).to_lowercase().contains(text)
                     || r.b.id.to_lowercase().contains(text)
                     || r.path.to_lowercase().contains(text)
                     || saved.iter().any(|sc| sc.to_lowercase().contains(text) || chord::text(sc, mac).to_lowercase().contains(text))
@@ -283,7 +285,7 @@ fn rows(app: &LightcraftApp, keymap: &Keymap, needle: &str, show_all: bool, mac:
         })
         .collect();
     let order = |g: &str| crate::menubar::MENUS.iter().position(|m| *m == g).unwrap_or(usize::MAX);
-    rows.sort_by_cached_key(|r| (order(&r.group), r.group.clone(), crate::i18n::tr(r.b.label).to_lowercase()));
+    rows.sort_by_cached_key(|r| (order(&r.group), r.group.clone(), crate::i18n::command_label(r.b.id, r.b.label).to_lowercase()));
     rows
 }
 
@@ -296,7 +298,7 @@ fn reset(app: &mut LightcraftApp, ctx: &egui::Context, id: &str) {
                 .into_iter()
                 .flatten()
                 .filter_map(|v| v.as_str())
-                .map(|id| shortcuts::find_bindable(id).map_or(id, |b| crate::i18n::tr(b.label)).to_string())
+                .map(|id| shortcuts::find_bindable(id).map_or(id, |b| crate::i18n::command_label(b.id, b.label)).to_string())
                 .collect();
             if !lost.is_empty() {
                 app.toast_for(ctx, crate::i18n::tr_format!("Removed from {}", lost.join(", ")), 3.0);

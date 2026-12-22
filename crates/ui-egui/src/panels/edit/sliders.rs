@@ -3,7 +3,8 @@ use super::{
     pos2, register, vec2,
 };
 use crate::state::InteractionOwner;
-use crate::widgets::slider_salted;
+use crate::widgets::{PANEL_LEFT, panel_row, slider_on};
+use craft::theme::TypeRole;
 
 /// Commit a slider interaction: begin → live updates → end, so a drag is one undo step, and a typed value, a key
 /// step or a reset (which begin and stop at once) is one too. An abandoned drag cancels the interaction it began,
@@ -37,12 +38,25 @@ pub fn apply_slider_out(
         let _ = set(app, v);
     }
     if out.drag_stopped {
-        // As with a cancel: only the drag's own interaction is ended. One another client began in its place is
-        // that client's to finish.
-        if owns_live(app) {
-            let _ = app.run("develop.endInteraction", json!({}));
-        }
-        release(app);
+        end_drag(app);
+    }
+}
+
+/// The drag is released: as with a cancel, only its own interaction is ended. One another client began in its
+/// place is that client's to finish.
+fn end_drag(app: &mut LightcraftApp) {
+    if owns_live(app) {
+        let _ = app.run("develop.endInteraction", json!({}));
+    }
+    release(app);
+}
+
+/// A slider that is no longer drawn never sees its release, so the drag it began would stay open: end it, as a
+/// release would, when the control's slider goes away mid-drag (the applied profile was set to Color or deleted
+/// while its Amount was being dragged).
+pub(crate) fn end_hidden_drag(app: &mut LightcraftApp, id: &str) {
+    if app.ui.dragging_control.as_deref() == Some(id) {
+        end_drag(app);
     }
 }
 
@@ -78,7 +92,7 @@ pub(crate) fn control_override(
     // a typed draft or a gesture belongs to the photo it began on
     let out = match label_override {
         Some(short) => crate::widgets::slider_short(ui, spec, v, enabled, short, egui::Id::unique(app.session.active())),
-        None => slider_salted(ui, spec, v, enabled, None, egui::Id::unique(app.session.active())),
+        None => slider_on(ui, spec, v, enabled, None, egui::Id::unique(app.session.active()), app.ui.settings.temp_scale),
     };
     apply_slider_out(app, spec, out, |app, v| app.run("develop.set", json!({"control": id, "value": v})));
 }
@@ -136,6 +150,10 @@ pub(super) fn profile_menu(
             profile_menu_rows(app, ui, d, below);
         }
     });
+    // a row's own menu opened a dialog (Rename…, Delete Profile): the list makes room for it
+    if app.ui.dialog.is_some() {
+        ui.close();
+    }
 }
 
 fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings, below: f32) {
@@ -145,7 +163,13 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
     let cur = d.profile.id.as_str();
     // (clicked, hovered)
     let mut pick: (Option<String>, Option<String>) = (None, None);
-    let item = |ui: &mut egui::Ui, key: &str, id: &str, name: &str, pick: &mut (Option<String>, Option<String>)| {
+    let notes: Vec<(String, String)> = app
+        .session
+        .lut_profiles
+        .iter()
+        .filter_map(|p| app.session.imported_profile_report(&p.id).as_ref().and_then(crate::menus::profile_row_note).map(|n| (p.id.clone(), n)))
+        .collect();
+    let item = |app: &mut LightcraftApp, ui: &mut egui::Ui, key: &str, id: &str, name: &str, pick: &mut (Option<String>, Option<String>)| {
         let r = ui.selectable_label(id == cur, crate::i18n::profile_label(id, name));
         register(ui, format!("profileMenu:{key}:{id}"), r.rect);
         if r.clicked() {
@@ -154,9 +178,14 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
         if r.hovered() {
             pick.1 = Some(id.to_string());
         }
+        super::super::profiles::profile_context_menu(app, ui, &r, id, name);
+        // what can't be used of an imported profile (its colour table, and why) or the camera it is for
+        if let Some(note) = notes.iter().find(|(p, _)| p == id).map(|(_, n)| n.clone()) {
+            let _ = r.on_hover_text(note);
+        }
     };
     let heading = |ui: &mut egui::Ui, s: &str| {
-        ui.label(egui::RichText::new(crate::i18n::tr(s)).font(t.semibold(11.5)).color(t.text_dim));
+        ui.label(egui::RichText::new(crate::i18n::tr(s)).font(Tokens::role(ui, TypeRole::BodyStrong)).color(t.text_dim));
     };
     // Camera Matching: how a raw's colour starts, whatever profile look is applied on top
     let mut colour_pick: (Option<crate::panels::camera_colour::Row>, Option<crate::panels::camera_colour::Row>) = (None, None);
@@ -179,14 +208,16 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
         crate::macos_colour::picker::menu_item(app, ui, photo);
         ui.separator();
     }
+    // (the profiles this photo can take: an imported one made for another camera is left out of every list, its
+    // favourite kept for a photo from its camera)
     for (title, key, ids) in [("Favorites", "fav", app.session.profile_favorites.clone()), ("Recent", "recent", app.session.profile_recent.clone())] {
-        let list: Vec<_> = ids.iter().filter_map(|id| app.session.profile_info(id).map(|(name, _)| (id.as_str(), name))).collect();
+        let list = app.session.offered_shortcuts(&ids);
         if list.is_empty() {
             continue;
         }
         heading(ui, title);
-        for (id, name) in list {
-            item(ui, key, id, name, &mut pick);
+        for (id, name, _) in &list {
+            item(app, ui, key, id, name, &mut pick);
         }
         ui.separator();
     }
@@ -195,7 +226,7 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
             super::menu_level::level(ui, 2, Some(below), |ui| {
                 ui.set_min_width(170.0);
                 for p in PROFILES.iter().filter(|p| p.group == g) {
-                    item(ui, "group", p.id, p.name, &mut pick);
+                    item(app, ui, "group", p.id, p.name, &mut pick);
                 }
             });
         });
@@ -205,7 +236,8 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
         }
     }
     // imported profile groups: LUT folders, then camera profiles
-    let imported = app.session.imported_profiles();
+    // (those made for another camera than this photo's are left out)
+    let imported = app.session.offered_profiles();
     let mut lut_groups: Vec<String> = Vec::new();
     for (_, _, g) in &imported {
         if !lut_groups.contains(g) {
@@ -218,7 +250,7 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
             super::menu_level::level(ui, 2, Some(below), |ui| {
                 ui.set_min_width(170.0);
                 for (id, name, _) in imported.iter().filter(|p| &p.2 == g) {
-                    item(ui, "group", id, name, &mut pick);
+                    item(app, ui, "group", id, name, &mut pick);
                 }
             });
         });
@@ -226,6 +258,8 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
         if r.inner.is_some() {
             super::menu_level::set_anchor(ui.ctx(), 2, r.response.rect);
         }
+        // an imported folder of LUT profiles: Rename Group… / Delete Group…, as in the browser (not the camera profiles' group)
+        super::super::profiles::profile_group_menu(app, ui, &r.response, g);
     }
     ui.separator();
     if let Some((name, _)) = app.session.profile_info(cur) {
@@ -245,6 +279,13 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
     register(ui, "profileMenu:browse", r.rect);
     if r.clicked() {
         let _ = app.run("panel.profiles", json!({}));
+    }
+    // only profiles: .cube and .dcp files, folders and zips (File ▸ Import Profiles & Presets… takes presets too)
+    // (off where the host has no file dialog)
+    let r = ui.add_enabled(crate::pick::can_pick_profiles(app), egui::Button::new(crate::i18n::tr("Import Profiles…")));
+    register(ui, "profileMenu:import", r.rect);
+    if r.clicked() {
+        let _ = app.run("file.importProfiles", json!({}));
     }
     // resting on a profile previews it in the loupe
     if let Some(hovered_id) = &pick.1
@@ -274,7 +315,13 @@ fn profile_menu_rows(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSett
 pub fn sub_title(ui: &mut egui::Ui, title: &str) {
     let t = Tokens::get(ui.ctx());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
-    ui.painter().text(pos2(r.left() + 24.0, r.center().y + 4.0), Align2::LEFT_CENTER, crate::i18n::tr(title), t.semibold(13.0), t.text_label);
+    ui.painter().text(
+        pos2(r.left() + PANEL_LEFT, r.center().y + 4.0),
+        Align2::LEFT_CENTER,
+        crate::i18n::tr(title),
+        Tokens::role(ui, TypeRole::BodyStrong),
+        t.text_label,
+    );
 }
 
 pub(super) fn section(
@@ -289,8 +336,19 @@ pub(super) fn section(
     use craft::ui::menu::Menu;
 
     let open = app.ui.section_open(id);
+    // a dot after the title shows a section that differs from the photo's starting settings (issue #5674)
+    let edited = app.session.active().and_then(|photo| app.session.catalog.photo(photo)).is_some_and(|photo| {
+        let mut base = photo.import_defaults();
+        // as `Photo::is_edited`: a photo without an import look doesn't record which Remove Hot Pixels default it got
+        if photo.import_look.is_none() {
+            base.detail.nr_outliers = photo.develop.detail.nr_outliers;
+        }
+        // the photo's stored settings, not `d`: the panel's copy shows the white balance in effect, which the stored
+        // import settings don't
+        photo.develop.panel_differs(&base, id)
+    });
     let crate::widgets::SectionHeader { resp, eye: toggled, solo_clicked } =
-        crate::widgets::section_header_solo(ui, id, title, open, Some(d.section_enabled(id)), Some(app.ui.single_panel));
+        crate::widgets::section_header_solo(ui, id, title, open, Some(d.section_enabled(id)), Some(app.ui.single_panel), edited);
     if solo_clicked {
         if let Err(e) = app.run("view.soloSections", json!({"on": !app.ui.single_panel})) {
             app.toast(ui.ctx(), e);
@@ -358,7 +416,7 @@ pub(super) fn hdr_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
 }
 
 fn hdr_settings(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 4, bottom: 4 }).show(ui, |ui| {
+    egui::Frame::NONE.inner_margin(panel_row(ui)).show(ui, |ui| {
         use craft::behavior::Proposal;
         use craft::ui::choice::Checkbox;
         use craft::ui::contract::{Bind, Props as _, Show as _, Sizing};
@@ -367,7 +425,11 @@ fn hdr_settings(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings)
         let help = "Grey below SDR white; yellow, orange, red, magenta up to 1, 2, 3 and over 3 stops above it";
         let checkbox = || {
             // This is a global app preference, not a photo develop value. No per-photo copy is kept.
-            Checkbox::new(Bind::given(current)).id_salt("hdr-visualize").label("Visualize HDR").tooltip(help).sizing(Sizing::FillWidth)
+            Checkbox::new(Bind::given(current))
+                .id_salt("hdr-visualize")
+                .label(crate::i18n::tr("Visualize HDR"))
+                .tooltip(crate::i18n::tr(help))
+                .sizing(Sizing::FillWidth)
         };
         if ui.is_sizing_pass() || craft::ui::runtime::measure::active(ui.ctx()) {
             // The animated parent still receives geometry, but speculative passes must not mount or activate the control.
@@ -510,7 +572,7 @@ pub(super) fn quick_develop(app: &mut LightcraftApp, ui: &mut egui::Ui, n: usize
             }
             let response = QuickArrow {
                 common: Common::new(),
-                focus: crate::theme::Tokens::get(ui.ctx()).accent,
+                focus: crate::theme::Tokens::get(ui.ctx()).focus,
                 ink,
                 widgets,
                 padding,
@@ -535,9 +597,14 @@ pub(super) fn quick_develop(app: &mut LightcraftApp, ui: &mut egui::Ui, n: usize
     (app.session.library_generation(), std::mem::discriminant(&app.ui.view), app.session.active(), &app.session.selection.ids).hash(&mut context);
     let owner = context.finish();
     let t = Tokens::get(ui.ctx());
-    egui::Frame::NONE.inner_margin(egui::Margin { left: 24, right: 22, top: 0, bottom: 10 }).show(ui, |ui| {
-        ui.label(egui::RichText::new(crate::i18n::tr_format!("Quick Develop · {n} photos", n = n)).color(t.text_label).size(12.5));
-        ui.add_space(4.0);
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
+    egui::Frame::NONE.inner_margin(crate::widgets::panel_margin(0.0, gap.section)).show(ui, |ui| {
+        ui.label(
+            egui::RichText::new(crate::i18n::tr_format!("Quick Develop · {n} photos", n = n))
+                .font(Tokens::role(ui, TypeRole::Body))
+                .color(t.text_label),
+        );
+        ui.add_space(gap.row);
         let rows: [(&str, &str, f64, f64); 9] = [
             ("Exposure", "light.exposure", 1.0 / 3.0, 1.0),
             ("Contrast", "light.contrast", 5.0, 20.0),
@@ -549,9 +616,9 @@ pub(super) fn quick_develop(app: &mut LightcraftApp, ui: &mut egui::Ui, n: usize
             ("Vibrance", "color.vibrance", 5.0, 20.0),
             ("Temp", "wb.temp", 100.0, 500.0),
         ];
-        egui::Grid::new("quick-develop").num_columns(5).spacing([4.0, 3.0]).show(ui, |ui| {
+        egui::Grid::new("quick-develop").num_columns(5).spacing([gap.inline, gap.row]).show(ui, |ui| {
             for (label, ctl, small, big) in rows {
-                ui.label(egui::RichText::new(crate::i18n::tr(label)).size(11.5).color(t.text_dim));
+                ui.label(egui::RichText::new(crate::i18n::tr(label)).font(Tokens::role(ui, TypeRole::Label)).color(t.text_dim));
                 // Keep the existing automation ids while drawing all step arrows as vectors.
                 for (txt, icon, d) in [
                     ("◀◀", Icon::ChevronDoubleLeft, -big),
@@ -576,11 +643,11 @@ pub(super) fn quick_develop(app: &mut LightcraftApp, ui: &mut egui::Ui, n: usize
 /// came of it once it's done (`crate::reload`).
 pub(crate) fn reload_preview_only(app: &mut LightcraftApp, ctx: &egui::Context, id: PhotoId) {
     match app.run("photo.reload", json!({"ids": [id.0]})) {
-        Err(e) => app.toast_error(ctx, e),
+        Err(e) => crate::reload::report_error(app, ctx, e),
         Ok(r) if r["background"] == true => {}
-        // nothing to read in the background (a photo without a file): answered in place
+        // No file was scheduled. The background callback reports individual file errors.
         Ok(_) if app.session.catalog.photo(id).is_some_and(|p| p.preview_only.is_none()) => {
-            app.toast(ctx, crate::i18n::tr("This raw is now developed from its raw data"))
+            app.toast(ctx, crate::i18n::tr("This raw is now developed from its raw data"));
         }
         Ok(_) => app.toast(ctx, crate::i18n::tr("This raw variant still can't be decoded")),
     }
@@ -599,7 +666,8 @@ pub(super) struct HeaderClicks {
 /// row starts the next one (long translations in a narrow panel, such as German *Zurücksetzen* beside HDR), so none
 /// covers another; Reset stays right-aligned on whichever row it lands.
 pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: &str) -> HeaderClicks {
-    const GAP: f32 = 8.0;
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
+    let between = gap.item;
     let mut clicks = HeaderClicks::default();
     let avail = ui.available_width();
     let left = [("auto", "Auto", false), ("bw", "B&W", bw), ("hdr", "HDR", hdr)];
@@ -611,25 +679,28 @@ pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: 
         let w = crate::widgets::text_button_size(ui, label);
         if row.is_empty() {
             used = w;
-        } else if used + GAP + w > avail {
+        } else if used + between + w > avail {
             rows.push(std::mem::take(&mut row));
             used = w;
         } else {
-            used += GAP + w;
+            used += between + w;
         }
         row.push(i);
     }
     rows.push(row);
-    let reset_on_last = used + GAP + crate::widgets::text_button_size(ui, "Reset") <= avail;
+    let reset_on_last = used + between + crate::widgets::text_button_size(ui, "Reset") <= avail;
     let reset = |ui: &mut egui::Ui, clicks: &mut HeaderClicks| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            clicks.reset = crate::widgets::text_button(ui, "reset", crate::i18n::tr("Reset"), false).on_hover_text(reset_tip).clicked();
+            clicks.reset = crate::widgets::text_button_quiet(ui, "reset", crate::i18n::tr("Reset"), false).on_hover_text(reset_tip).clicked();
         });
     };
     let last = rows.len() - 1;
     for (r, row) in rows.iter().enumerate() {
+        if r > 0 {
+            ui.add_space(gap.row);
+        }
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = GAP;
+            ui.spacing_mut().item_spacing.x = between;
             for &i in row {
                 let (id, label, active) = left[i];
                 let mut resp = crate::widgets::text_button(ui, id, crate::i18n::tr(label), active);
@@ -652,6 +723,7 @@ pub(super) fn header_buttons(ui: &mut egui::Ui, bw: bool, hdr: bool, reset_tip: 
         });
     }
     if !reset_on_last {
+        ui.add_space(gap.row);
         ui.horizontal(|ui| reset(ui, &mut clicks));
     }
     clicks

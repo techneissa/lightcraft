@@ -403,12 +403,30 @@ pub fn pick_with<X>(
 
 /// The menu of a dropdown button (`egui::Popup::menu(response)`) with the search above `rows`.
 pub fn menu<R>(response: &egui::Response, find: &Filter, rows: impl FnOnce(&mut Ui) -> R) -> Option<R> {
-    let shown = egui::Popup::menu(response).close_behavior(find.close_behavior()).show(|ui| {
+    // ↩ or Space on a framework button is its own activation, which egui's popup does not see as a click
+    if craft::ui::contract::clicked(response) && !response.clicked() {
+        egui::Popup::toggle_id(&response.ctx, egui::Popup::default_response_id(response));
+    }
+    let shown = egui::Popup::menu(response).close_behavior(closing_clicks(response, find)).show(|ui| {
         find.header(ui);
         rows(ui)
     });
     lend_focus(response, shown.is_some());
     shown.map(|shown| shown.inner)
+}
+
+/// [`Filter::close_behavior`], but a right click opens a row's own menu and leaves the list open, and the clicks in that
+/// menu are not the list's: a row that is gone takes its menu with it.
+fn closing_clicks(opener: &egui::Response, find: &Filter) -> egui::PopupCloseBehavior {
+    let ctx = &opener.ctx;
+    let under = opener.id.with("lc-list-over");
+    let top = craft::ui::runtime::overlay::top(ctx);
+    if !egui::Popup::is_id_open(ctx, egui::Popup::default_response_id(opener)) {
+        ctx.data_mut(|d| d.insert_temp(under, top));
+    } else if ctx.data(|d| d.get_temp::<Option<Id>>(under)).is_some_and(|under| under != top) {
+        return egui::PopupCloseBehavior::IgnoreClicks;
+    }
+    if ctx.input(|i| i.pointer.secondary_clicked()) { egui::PopupCloseBehavior::CloseOnClickOutside } else { find.close_behavior() }
 }
 
 /// How many passes a closed list waits for the focus its picked row still holds.
@@ -498,6 +516,12 @@ pub fn before_lazy(ui: &mut Ui, salt: &str, labels: impl FnOnce() -> Vec<String>
 pub fn before_menu(ui: &mut Ui, response: &egui::Response, labels: impl FnOnce() -> Vec<String>) -> Filter {
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(response));
     before_at(ui, response.id.with("search"), open, labels, &[])
+}
+
+/// [`before_lazy`] for a framework popup the caller keeps `open` itself; `id` is the search's own. The list may hold a form
+/// of framework text fields: Tab walks those only in a framework popup, not in an egui one.
+pub fn before_form(ui: &mut Ui, id: Id, open: bool, labels: impl FnOnce() -> Vec<String>) -> Filter {
+    before_at(ui, id, open, labels, &[])
 }
 
 fn before_at(ui: &mut Ui, id: Id, open: bool, labels: impl FnOnce() -> Vec<String>, enabled: &[bool]) -> Filter {

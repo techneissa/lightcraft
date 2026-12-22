@@ -68,7 +68,7 @@ fn book_id(p: &Value, id: &str) -> Result<Option<u32>> {
 /// else the photos in view (the current album, folder or collection).
 fn photos(s: &mut Session, p: &Value, id: &str) -> Result<Vec<u64>> {
     let ids = match str_param(p, "source") {
-        _ if names_photos(p) => s.targets(p)?,
+        _ if names_photos(id, p) => s.targets(p)?,
         Some("view") => s.visible_cloned(),
         Some("selection") => s.selected(),
         Some(other) => return Err(bad(id, format!("`source` must be selection or view, not `{other}`"))),
@@ -176,7 +176,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     const ID: &str = "book.create";
     only(p, &["name", "ids", "id", "source", "preset", "cover", "settings", "empty"], ID)?;
     let empty = flag(p, "empty", false, ID)?;
-    if empty && (names_photos(p) || p.get("source").is_some()) {
+    if empty && (names_photos(ID, p) || p.get("source").is_some()) {
         return Err(bad(ID, "`empty` makes a book with no photos: leave out `ids` and `source`, or leave out `empty`"));
     }
     let ids = if empty { Vec::new() } else { photos(s, p, ID)? };
@@ -307,7 +307,7 @@ fn layout(s: &mut Session, p: &Value) -> Result<Value> {
     only(p, &["book", "ids", "id", "source", "preset", "cover"], ID)?;
     let own = s.books.find(book_id(p, ID)?).map_err(|e| bad(ID, e))?;
     let (cover, mine) = (own.cover, own.photos());
-    let ids = if names_photos(p) || p.get("source").is_some() { photos(s, p, ID)? } else { mine };
+    let ids = if names_photos(ID, p) || p.get("source").is_some() { photos(s, p, ID)? } else { mine };
     let cover = flag(p, "cover", cover, ID)?;
     let preset = preset(p, ID)?;
     change(s, p, ID, "Auto Layout Book", |b| b.relayout(&ids, cover, preset))
@@ -345,7 +345,7 @@ fn move_photo(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// `photos` from the `ids` the call names, else none: adding needs photos named.
 fn named_photos(s: &mut Session, p: &Value, id: &str) -> Result<Vec<u64>> {
-    if !names_photos(p) && p.get("source").is_none() {
+    if !names_photos(id, p) && p.get("source").is_none() {
         return Err(bad(id, "name the photos: `ids`, or `source` (selection or view)"));
     }
     photos(s, p, id)

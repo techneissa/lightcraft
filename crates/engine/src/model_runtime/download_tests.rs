@@ -4,8 +4,6 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
-use sha2::{Digest, Sha256};
-
 use super::{Release, install};
 use crate::lama_fill::Download;
 
@@ -51,7 +49,7 @@ fn serve(body: Vec<u8>) -> String {
 }
 
 fn fetch(zip: &[u8], sha: Option<String>, dir: &Path) -> Result<(), Download> {
-    let sha = sha.unwrap_or_else(|| format!("{:x}", Sha256::digest(zip)));
+    let sha = sha.unwrap_or_else(|| lightcraft_denoise_core::hash::sha256_hex(zip));
     let r = Release { model: "tiny", file: "tiny.zip", url: "", bytes: zip.len() as u64, sha256: &sha, package: PACKAGE, license: "MIT" };
     let url = serve(zip.to_vec());
     install(&r, &url, dir, &AtomicBool::new(false), &mut |_| {})

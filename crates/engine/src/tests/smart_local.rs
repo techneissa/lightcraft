@@ -122,6 +122,10 @@ fn an_old_style_smart_preview_of_a_camera_matching_photo_is_rebuilt() {
     raw.kind = lightcraft_catalog::MediaKind::Raw;
     session.catalog.apply(lightcraft_catalog::Op::RemovePhoto { id }).unwrap();
     session.catalog.apply(lightcraft_catalog::Op::AddPhoto { photo: Box::new(raw) }).unwrap();
+    let pixels = session.media.file_loader.take().unwrap();
+    session.media.file_loader = Some(std::sync::Arc::new(move |path, edge, options, with| {
+        pixels(path, edge, options, with).map(|(image, info)| (image, lightcraft_pipeline::SourceInfo { raw: true, ..info }))
+    }));
     let photo = session.catalog.photo(id).unwrap().clone();
     assert!(photo.fitted_look() && photo.develop.profile.camera_colour != CameraColour::Local);
     let r = session.execute("library.smartPreviews", &json!({})).unwrap();

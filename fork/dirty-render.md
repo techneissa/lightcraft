@@ -42,7 +42,7 @@ Issue #111.
 - `crates/ui-egui/src/render.rs`: `Renderer::shown_frames`, `upload` (whole or the changed rectangles), `sub_image`, `stamp`, timing lines. `panels/detail/retouch.rs`: a timing line around `spot.add`.
 - `crates/gpu/src/lib.rs`: `Fault::BrokenElsewhere`; every failed render clears the view's stages and the note. `crates/ui-egui/src/render.rs`: `release_closed_loupe` takes a `web_time::Instant`.
 - Issue #372: `crates/pipeline/src/lib.rs` (`Plan::full_keys`, `Plan::shape`, `LinKeys`; the linear keys made by one closure), `crates/gpu/src/render.rs` (`Entry::shape`, `size`, `full`; `GpuStages::put` drops `draft_from::to_drop`; `render` calls `draft_from::adopt`; `linear_or_drafted`; the `linear_stages_made` count), `crates/gpu/src/lib.rs` (two exports), `crates/gpu/tests/it/main.rs` (`mod draft_reuse`).
-- `crates/gpu/tests/it/fallback.rs` (`dropped_work_in_an_incremental_render_falls_back`, `a_render_failed_by_another_thread_leaves_no_note`) and `mask_cache.rs` (`the_kept_chroma_plane_counts_with_the_stages`): a test each.
+- `crates/gpu/tests/fallback.rs` (`dropped_work_in_an_incremental_render_falls_back`, `a_render_failed_by_another_thread_leaves_no_note`) and `mask_cache.rs` (`the_kept_chroma_plane_counts_with_the_stages`): a test each.
 
 ## Tests
 

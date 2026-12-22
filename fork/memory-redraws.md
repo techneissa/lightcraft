@@ -14,7 +14,7 @@ Performance: memory and redraws: the loupe never draws another photo's pixels wh
 
 ## Hooks in official files
 
-`panels/detail.rs` (`draw_slot`: no held photo, stand-in only of the current look, placeholder; `loupe_drawn`), `render.rs` (`thumb_of_current_look`, `release_closed_loupe`, `pending_poll`, waker, memo pruning, draft / full times), `crates/preview/src/pool.rs` (`set_waker`), engine `media/session.rs` (`quick_view_key`), `cmd/library/import.rs` + `specs.rs` + `library.rs` (`poll_auto_import_folder`, `waiting`), `app/frame.rs` + `state.rs` + `lib.rs` (the Auto Import poll), `panels.rs` (`toast_wake`), `control.rs`, `menus/run.rs`, `docs/control-protocol.md`
+`panels/detail.rs` (`draw_slot`: no held photo, stand-in only of the current look, placeholder; `loupe_drawn`), `render.rs` (`thumb_of_current_look`, `release_closed_loupe`, `pending_poll`, waker, memo pruning, draft / full times), `crates/preview/src/pool.rs` (`set_wake`), engine `media/session.rs` (`quick_view_key`), `cmd/library/import.rs` + `specs.rs` + `library.rs` (`poll_auto_import_folder`, `waiting`), `app/frame.rs` + `state.rs` + `lib.rs` (the Auto Import poll), `panels.rs` (`toast_wake`), `control.rs`, `menus/run.rs`, `docs/control-protocol.md`
 
 ## Tests
 

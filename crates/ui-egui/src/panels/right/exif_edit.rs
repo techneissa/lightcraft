@@ -83,7 +83,9 @@ impl Scope {
         let several = selected.len() > 1;
         let for_selected = several && app.ui.settings.info_selected_photos;
         let targets = if (several && !for_selected) || selected.is_empty() { vec![p.id] } else { selected.clone() };
-        let shown = super::info::shown_meta(&app.session.catalog, p, &selected, for_selected);
+        // Selected Photos: the active photo's metadata when it is one of them, else the first selected one's
+        let first = selected.first().filter(|_| for_selected && !selected.contains(&p.id));
+        let shown = first.and_then(|&id| app.session.catalog.photo(id)).map_or_else(|| p.meta.clone(), |q| q.meta.clone());
         let (mut mixed, mut edited) = ([false; 6], [false; 6]);
         let mut alert: [Option<LensRefusal>; 6] = Default::default();
         for m in targets.iter().filter_map(|&id| app.session.catalog.photo(id)).map(|q| &q.meta) {

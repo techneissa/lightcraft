@@ -409,6 +409,7 @@ mod tests {
             name: None,
             kind: kind.into(),
             invert: kind == "background",
+            component_invert: false,
             model: SelectionModel::BiRefNet,
         };
         let mut flags = Vec::new();

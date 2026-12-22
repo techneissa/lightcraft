@@ -4,11 +4,12 @@ use egui::vec2;
 use serde_json::json;
 
 use crate::LightcraftApp;
+use crate::docking::Panel;
 use crate::icons::Icon;
 use crate::panels::tool_strip_order::{Placed, Tool};
 use crate::state::RightPanel;
 use crate::theme::Tokens;
-use crate::widgets::{icon_button, icon_button_sense};
+use crate::widgets::{icon_button, icon_button_dimmed};
 
 /// Height of one tool button.
 const BUTTON_H: f32 = 40.0;
@@ -30,7 +31,10 @@ fn fit(avail: f32, top: usize) -> (f32, f32) {
 
 /// Keep one definition of the actual Panel frame for drawing and its intrinsic reservation.
 fn panel_frame(t: &Tokens) -> egui::Frame {
-    egui::Frame::NONE.fill(t.chrome).inner_margin(egui::Margin { left: 0, right: 0, top: 8, bottom: 8 }).stroke(egui::Stroke::new(1.0, t.divider))
+    egui::Frame::NONE
+        .fill(t.chrome)
+        .inner_margin(egui::Margin::symmetric(0, craft::theme::Space::S8.px() as i8))
+        .stroke(egui::Stroke::new(1.0, t.divider))
 }
 
 /// Panel's documented separator is outside the frame, in its inner-facing outer margin.
@@ -137,7 +141,7 @@ fn tool_button(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: Tool, sz: egui:
     let (icon, tip, panel) = match tool {
         Tool::Presets => (Icon::Presets, "Presets (Shift+P)", None),
         Tool::Edit => (Icon::Sliders, "Edit (E)", Some(RightPanel::Edit)),
-        Tool::Crop => (Icon::Crop, "Crop & Rotate (C)", Some(RightPanel::Crop)),
+        Tool::Crop => (Icon::Crop, "Crop & Geometry (C)", Some(RightPanel::Crop)),
         Tool::Remove => (Icon::Eraser, "Remove (H)", Some(RightPanel::Remove)),
         Tool::Masking => (Icon::Mask, "Masking (M)", Some(RightPanel::Masking)),
         Tool::RedEye => (Icon::Eye, "Red Eye", Some(RightPanel::RedEye)),
@@ -153,18 +157,66 @@ fn tool_button(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: Tool, sz: egui:
     };
     // (Portrait: dimmed, still clickable, once nobody is seen in the photo: its tab says so and can search again)
     let no_people = tool == Tool::Portrait && app.session.active().is_some_and(|p| app.session.retouch_no_people(p));
-    let enabled = has_photo || tool == Tool::Activity;
+    // (an open panel's icon stays live, so its click can close the panel with no photo open)
+    let enabled = has_photo || on || tool == Tool::Activity;
     let tip = if no_people { "Portrait: No People in This Photo" } else { tip };
     let id = tool.id();
-    let resp = icon_button_sense(ui, id, icon, sz, on, enabled, no_people, tip, true);
-    if resp.clicked() {
-        let _ = app.run(&format!("panel.{id}"), json!({}));
+    let resp = icon_button_dimmed(ui, id, icon, sz, on, enabled, no_people, tip);
+    // (the release of a drag is no click)
+    if resp.clicked() && app.ui.dragging_tool.is_none() {
+        run_panel(app, ui, &format!("panel.{id}"));
     }
-    if resp.drag_started_by(egui::PointerButton::Primary) {
+    if crate::panels::tool_strip_order::drag_began(ui, &resp) {
         app.ui.dragging_tool = Some(tool);
     }
-    crate::widgets::context_menu(&resp, |ui| crate::panels::tool_strip_order::menu(app, ui, tool));
+    // Esc ends the button's press, and with it the drag; the key itself goes no further
+    if enabled && app.ui.dragging_tool == Some(tool) && ui.input(|i| i.pointer.primary_down()) && !craft::ui::contract::pressed(&resp) {
+        app.ui.dragging_tool = None;
+    }
+    icon_menu(app, ui, &resp, tool);
     resp.rect
+}
+
+/// A click on a strip icon: its panel command, whose refusal (a locked workspace keeps its panels) is said in a toast.
+fn run_panel(app: &mut LightcraftApp, ui: &egui::Ui, command: &str) {
+    if let Err(error) = app.run(command, json!({})) {
+        app.toast_error(ui.ctx(), error);
+    }
+}
+
+/// An icon's right-click menu. The fixed tool rail remains reachable when a panel is an icon, a background tab or
+/// floating: Close Panel and Move to Group reuse the docking commands, so closing keeps the other panel and grouping
+/// remembers its place. The fork's rows (Move Up, Move Down …) follow.
+fn icon_menu(app: &mut LightcraftApp, ui: &mut egui::Ui, response: &egui::Response, tool: Tool) {
+    let panel = if tool == Tool::Presets { Panel::Presets } else { Panel::Tools };
+    let (label, open, target, target_open, target_label) = match panel {
+        Panel::Presets => ("Presets", app.ui.presets, Panel::Tools, app.ui.right != RightPanel::None, "Tools"),
+        _ => ("Tools", app.ui.right != RightPanel::None, Panel::Presets, app.ui.presets, "Presets"),
+    };
+    let can_close = open && app.ui.docking.as_ref().is_none_or(|workspace| !workspace.locked);
+    let mut action = None;
+    crate::panels::detail::host::context_menu(ui, response, crate::i18n::tr(label), |ui| {
+        let close_name = format!("menu:panel-close-{}", panel.id());
+        if crate::widgets::menu_row(ui, &close_name, Some(&close_name), crate::i18n::tr("Close panel"), None, false, can_close) {
+            action = Some(json!({"operation": "close", "panel": panel}));
+        }
+        let group = craft::ui::menu::Menu::submenu_row_enabled(ui, crate::i18n::tr("Move to group"), can_close && target_open, |ui, _| {
+            let target_name = format!("menu:panel-target-{}", target.id());
+            if crate::widgets::menu_row(ui, &target_name, Some(&target_name), crate::i18n::tr(target_label), None, false, can_close && target_open) {
+                action = Some(json!({"operation": "move", "panel": panel, "target": target, "zone": "center"}));
+            }
+        });
+        if crate::panels::detail::host::live(ui) {
+            crate::widgets::register_response(format!("menu:panel-group-{}", panel.id()), group.response.rect, &group.response);
+        }
+        crate::widgets::menu_divider(ui);
+        crate::panels::tool_strip_order::menu(app, ui, tool);
+    });
+    if let Some(params) = action
+        && let Err(error) = app.run("ui.dock", params)
+    {
+        app.toast_error(ui.ctx(), error);
+    }
 }
 
 fn separator(ui: &mut egui::Ui, t: &Tokens) {

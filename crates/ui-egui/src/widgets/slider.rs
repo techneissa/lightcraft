@@ -8,7 +8,7 @@
 
 use craft::behavior::{CancelReason, EditEvent, EditEvents, GestureId, Mixed};
 use egui::{Align2, Color32, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
-use lightcraft_develop::ControlSpec;
+use lightcraft_develop::{ControlSpec, KelvinScale};
 
 use super::{
     accessibility_nudge, label_column, lerp, measuring, note_slider_focus, nudged, register, shown_value, take_escape, track_stops, typed_value,
@@ -31,6 +31,13 @@ pub struct SliderOut {
     /// A double-click reset the control to its default (`value` holds it). Also a whole change.
     pub reset: bool,
 }
+
+/// The crop angle: the one control whose value reads `+1.40°` (a sign, two decimals, the degree sign) and that is also
+/// registered as `cropAngleField`.
+const CROP_ANGLE: &str = "crop.angle";
+
+/// How far a scrub of the crop angle's value moves it per point, in degrees.
+const ANGLE_SCRUB: f64 = 0.05;
 
 /// The instruction a slider's value gives on hover and to screen readers.
 pub(crate) const VALUE_HINT: &str = "Click to type a value, drag to change it";
@@ -60,11 +67,25 @@ pub(crate) fn slider_salted(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled
     slider_row(ui, &Row { spec, value, enabled, label, salt, record: None })
 }
 
+/// [`slider_salted`] with the Kelvin temperature's track on `kelvin` (Settings ▸ Interface ▸ Temp slider scale);
+/// every other control's track is linear whatever it is.
+pub(crate) fn slider_on(
+    ui: &mut Ui,
+    spec: &ControlSpec,
+    value: f64,
+    enabled: bool,
+    label: Option<&str>,
+    salt: egui::Id,
+    kelvin: KelvinScale,
+) -> SliderOut {
+    show(ui, &Row { spec, value, enabled, label, salt, record: None }, None, kelvin).0
+}
+
 /// [`slider`] for a full [`Row`].
 pub(crate) fn slider_row(ui: &mut Ui, row: &Row<'_>) -> SliderOut {
     match row.record {
-        Some(key) => craft::ui::runtime::inspect::record(ui, key, |ui| show(ui, row, None)).0.0,
-        None => show(ui, row, None).0,
+        Some(key) => craft::ui::runtime::inspect::record(ui, key, |ui| show(ui, row, None, KelvinScale::default())).0.0,
+        None => show(ui, row, None, KelvinScale::default()).0,
     }
 }
 
@@ -72,7 +93,7 @@ pub(crate) fn slider_row(ui: &mut Ui, row: &Row<'_>) -> SliderOut {
 /// "Green" and "Blue" under each output's sub-title, and a screen reader hears "Blue from Red" (issue #2158).
 pub(crate) fn slider_short(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, short: &str, salt: egui::Id) -> SliderOut {
     let spoken = crate::i18n::tr(spec.label).to_owned();
-    show(ui, &Row { spec, value, enabled, label: Some(short), salt, record: None }, Some(&spoken)).0
+    show(ui, &Row { spec, value, enabled, label: Some(short), salt, record: None }, Some(&spoken), KelvinScale::default()).0
 }
 
 /// A drag in progress: its number and the value it began from.
@@ -84,7 +105,12 @@ struct Gesture {
 
 /// [`slider_row`] with what it did as the framework's edit events, for the panels that apply those.
 pub(crate) fn field(ui: &mut Ui, row: &Row<'_>) -> Shown {
-    let (out, id) = show(ui, row, None);
+    field_on(ui, row, None, KelvinScale::default())
+}
+
+/// [`field`] heard as `spoken` (the row's own caption without one), with the Kelvin temperature's track on `kelvin`.
+pub(crate) fn field_on(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin: KelvinScale) -> Shown {
+    let (out, id) = show(ui, row, spoken, kelvin);
     let mut events = EditEvents::new();
     let key = id.with("edit-gesture");
     let after = out.value.unwrap_or(row.value);
@@ -291,11 +317,17 @@ pub(crate) const LABEL_FONT: f32 = 12.5;
 /// The size of the value figure.
 const VALUE_FONT: f32 = 14.5;
 
+/// The value as the row shows it: the crop angle has its degree sign.
+fn readout(spec: &ControlSpec, v: f64) -> String {
+    let shown = shown_value(spec, v);
+    if spec.id == CROP_ANGLE { shown + "°" } else { shown }
+}
+
 /// The width of the widest text `spec` can show as its value (the ends of its range, every digit as a zero).
 fn widest_value_width(ui: &Ui, spec: &ControlSpec, font: &egui::FontId) -> f32 {
     let mut widest = 0.0_f32;
     for v in [spec.min, spec.max, spec.default] {
-        let text: String = shown_value(spec, v).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+        let text: String = readout(spec, v).chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
         widest = widest.max(ui.painter().layout_no_wrap(text, font.clone(), Color32::WHITE).size().x);
     }
     widest
@@ -434,7 +466,7 @@ pub fn slider(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_
 /// [`slider`] that a screen reader calls `spoken` (already translated) rather than by its short drawn label: the
 /// Color Mixer's All view draws "Red" three times, once per group, and says "Red (Hue)", "Red (Saturation)"…
 pub fn slider_named(ui: &mut Ui, spec: &ControlSpec, value: f64, enabled: bool, label_override: Option<&str>, spoken: Option<&str>) -> SliderOut {
-    show(ui, &Row { spec, value, enabled, label: label_override, salt: egui::Id::NULL, record: None }, spoken).0
+    show(ui, &Row { spec, value, enabled, label: label_override, salt: egui::Id::NULL, record: None }, spoken, KelvinScale::default()).0
 }
 
 /// The value being typed into the row. One left half typed when the row went away (another photo, the panel closed) is
@@ -450,8 +482,24 @@ fn kept_draft(ui: &Ui, g: &SliderLayout<'_>) -> Option<Draft> {
     })
 }
 
+/// Name the value for the control channel: by its control in the first row of a repeated list, by its row too.
+fn register_value(ui: &Ui, spec: &ControlSpec, resp: &Response, rect: Rect, enabled: bool, repeated: Option<usize>) {
+    if repeated.is_none_or(|row| row == 0) {
+        // (a disabled readout says so: the hover arrow keys leave it alone)
+        let hit = super::WidgetHit { id: resp.id, layer_id: resp.layer_id, interact_rect: resp.interact_rect, enabled: enabled && resp.enabled() };
+        super::register_hit(ui.ctx(), format!("sliderValue:{}", spec.id), rect, hit);
+        // the Crop panel's angle was a field of its own, `cropAngleField`: the value answers to that name too
+        if spec.id == CROP_ANGLE {
+            super::register_hit(ui.ctx(), "cropAngleField", rect, hit);
+        }
+    }
+    if let Some(row) = repeated {
+        register(ui, format!("sliderValue:{}:{row}", spec.id), rect);
+    }
+}
+
 /// Draws `row` and returns what was done to it, with the track's widget id.
-fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>) -> (SliderOut, egui::Id) {
+fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>, kelvin: KelvinScale) -> (SliderOut, egui::Id) {
     let Row { spec, value, label: label_override, salt, .. } = *row;
     let enabled = row.enabled && ui.is_enabled();
     let t = Tokens::get(ui.ctx());
@@ -482,7 +530,7 @@ fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>) -> (SliderOut, egui::I
     if measuring(ui) {
         return (SliderOut::default(), id);
     }
-    let g = SliderLayout { spec, value, enabled, id, track_rect, value_rect };
+    let g = SliderLayout { spec, value, enabled, id, track_rect, value_rect, kelvin };
     let resp = ui.interact(track_rect.expand2(vec2(8.0, 2.0)), id, if enabled { Sense::click_and_drag() } else { Sense::hover() });
     let (wheel_armed, pointer_in_row) = update_wheel_arming(ui, id, &resp, row, enabled);
     // screen readers: a slider named after its control, with its value
@@ -512,19 +560,7 @@ fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>) -> (SliderOut, egui::I
     // the name is short ("Exposure value"); how to use it is the description the hover text below gives
     crate::widgets::announce(&value_resp, crate::i18n::tr_format!("{name} value", name = label_text.clone()));
     ui.ctx().accesskit_node_builder(value_resp.id, |node| node.set_role(egui::accesskit::Role::SpinButton));
-    if bare {
-        // (a disabled readout says so: the hover arrow keys leave it alone)
-        let hit = super::WidgetHit {
-            id: value_resp.id,
-            layer_id: value_resp.layer_id,
-            interact_rect: value_resp.interact_rect,
-            enabled: enabled && value_resp.enabled(),
-        };
-        super::register_hit(ui.ctx(), format!("sliderValue:{}", spec.id), value_rect, hit);
-    }
-    if let Some(row) = repeated {
-        register(ui, format!("sliderValue:{}:{row}", spec.id), value_rect);
-    }
+    register_value(ui, spec, &value_resp, value_rect, enabled, repeated);
     // say that an exact value can be typed here (issue #534: an exact crop angle was hard to find)
     let value_resp = if enabled { value_resp.on_hover_text(crate::i18n::tr(VALUE_HINT)) } else { value_resp };
     // Keep the short focus-acquisition guard, but let an explicit Return/Escape end the edit.
@@ -580,7 +616,7 @@ fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>) -> (SliderOut, egui::I
     }
     if typing.is_none() {
         let value_c = if enabled { t.text } else { t.text_disabled };
-        p.text(value_rect.right_center(), Align2::RIGHT_CENTER, shown_value(spec, v), value_font.clone(), value_c);
+        p.text(value_rect.right_center(), Align2::RIGHT_CENTER, readout(spec, v), value_font.clone(), value_c);
         // the scrub pointer, as over Lightroom's values: a drag here changes the value
         if enabled && (value_resp.hovered() || scrub.is_some()) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
@@ -598,7 +634,12 @@ fn show(ui: &mut Ui, row: &Row<'_>, spoken: Option<&str>) -> (SliderOut, egui::I
     };
     paint_thumb(ui.painter(), pos2(tx, track_rect.center().y), thumb_c, enabled);
     // the thumb's spot, for agents and tests (`sliderThumb:<id>`, centred on the value's position)
-    super::register_geometry(ui.ctx(), format!("sliderThumb:{}", spec.id), Rect::from_center_size(pos2(tx, track_rect.center().y), vec2(11.0, 14.0)));
+    // and owned by the slider, so a client can drag it
+    if bare {
+        let hit = super::WidgetHit { id: resp.id, layer_id: resp.layer_id, interact_rect: resp.interact_rect, enabled: resp.enabled() };
+        let thumb = Rect::from_center_size(pos2(tx, track_rect.center().y), vec2(11.0, 14.0));
+        super::register_hit(ui.ctx(), format!("sliderThumb:{}", spec.id), thumb, hit);
+    }
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
     }
@@ -673,6 +714,8 @@ struct SliderLayout<'a> {
     track_rect: Rect,
     /// the readout, where a value is typed or scrubbed
     value_rect: Rect,
+    /// the scale of the Kelvin temperature's track
+    kelvin: KelvinScale,
 }
 
 impl SliderLayout<'_> {
@@ -703,13 +746,27 @@ impl SliderLayout<'_> {
         (nv - self.value).abs() > 1e-12
     }
 
-    /// value ↔ track position: linear, except for the Kelvin temperature (`ControlSpec::position`)
+    /// value ↔ track position: linear, except for the Kelvin temperature (`ControlSpec::position_on`)
+    fn position(&self, v: f64) -> f64 {
+        self.spec.position_on(v, self.kelvin)
+    }
+
+    fn value_at(&self, position: f64) -> f64 {
+        self.spec.value_at_on(position, self.kelvin)
+    }
+
     fn to_x(&self, v: f64) -> f32 {
-        self.track_rect.left() + self.spec.position(v) as f32 * self.track_rect.width()
+        self.track_rect.left() + self.position(v) as f32 * self.track_rect.width()
+    }
+
+    /// How far along the track a scrub of the value moves per point: as far as the same drag on the thumb, except for the
+    /// crop angle, which is set to a hundredth of a degree.
+    fn scrub_rate(&self) -> f64 {
+        if self.spec.id == CROP_ANGLE { ANGLE_SCRUB / (self.spec.max - self.spec.min) } else { 1.0 / f64::from(self.track_rect.width()) }
     }
 
     fn value_at_x(&self, x: f32) -> f64 {
-        self.spec.value_at(f64::from((x - self.track_rect.left()) / self.track_rect.width()))
+        self.value_at(f64::from((x - self.track_rect.left()) / self.track_rect.width()))
     }
 
     /// Whether `p` is on the thumb.
@@ -734,7 +791,7 @@ impl SliderLayout<'_> {
 
 /// Tell screen readers the slider's range, step and the value as shown ("+0.50", "5600").
 fn describe_slider(ui: &Ui, g: &SliderLayout, resp: &Response) {
-    let shown = shown_value(g.spec, g.value);
+    let shown = readout(g.spec, g.value);
     ui.ctx().accesskit_node_builder(resp.id, |node| {
         node.set_min_numeric_value(g.spec.min);
         node.set_max_numeric_value(g.spec.max);
@@ -762,7 +819,7 @@ fn begin_scrub(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, scrub: &mut
     ui.memory_mut(|m| m.surrender_focus(g.field_id()));
     // the travel so far counts, so the value doesn't lag the pointer by the start distance
     let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
-    *scrub = Some((g.spec.position(g.value) + f64::from((p.x - origin.x) / g.track_rect.width()) * fine).clamp(0.0, 1.0));
+    *scrub = Some((g.position(g.value) + f64::from(p.x - origin.x) * g.scrub_rate() * fine).clamp(0.0, 1.0));
     true
 }
 
@@ -791,9 +848,9 @@ fn scrub_value(ui: &mut Ui, g: &SliderLayout, value_resp: &Response, mut pos: f6
     if !started && value_resp.dragged() {
         let fine = if ui.input(|i| i.modifiers.shift) { 0.1 } else { 1.0 };
         let dx = ui.input(|i| i.pointer.delta().x);
-        pos = (pos + f64::from(dx / g.track_rect.width()) * fine).clamp(0.0, 1.0);
+        pos = (pos + f64::from(dx) * g.scrub_rate() * fine).clamp(0.0, 1.0);
     }
-    let nv = g.snap(g.spec.value_at(pos));
+    let nv = g.snap(g.value_at(pos));
     if g.differs(nv) {
         out.value = Some(nv);
     }
@@ -841,7 +898,9 @@ fn edit_value(ui: &mut Ui, t: &Tokens, g: &SliderLayout, draft: Draft, out: &mut
         if field.cancelled() {
             take_escape(ui.ctx());
         }
-        if let Some(nv) = typed_value(g.spec, &text).filter(|nv| !cancelled && g.differs(*nv)) {
+        // (an angle may carry its degree sign)
+        let text = if g.spec.id == CROP_ANGLE { text.trim().trim_end_matches('°') } else { text.as_str() };
+        if let Some(nv) = typed_value(g.spec, text).filter(|nv| !cancelled && g.differs(*nv)) {
             g.set_whole(out, nv);
         }
         ui.data_mut(|m| m.remove::<Draft>(g.typing_id()));
@@ -884,10 +943,10 @@ fn fine_drag_value(ui: &mut Ui, g: &SliderLayout) -> f64 {
     let step = g.step();
     let fine_id = g.id.with("fine-pos");
     let dx = ui.input(|i| i.pointer.delta().x);
-    let kept = ui.data(|m| m.get_temp::<f64>(fine_id)).filter(|&p| ((g.spec.value_at(p) / step).round() * step - g.value).abs() < step / 2.0);
-    let pos = (kept.unwrap_or_else(|| g.spec.position(g.value)) + f64::from(dx / g.track_rect.width()) * 0.1).clamp(0.0, 1.0);
+    let kept = ui.data(|m| m.get_temp::<f64>(fine_id)).filter(|&p| ((g.value_at(p) / step).round() * step - g.value).abs() < step / 2.0);
+    let pos = (kept.unwrap_or_else(|| g.position(g.value)) + f64::from(dx / g.track_rect.width()) * 0.1).clamp(0.0, 1.0);
     ui.data_mut(|m| m.insert_temp(fine_id, pos));
-    g.spec.value_at(pos)
+    g.value_at(pos)
 }
 
 /// The arrow keys (with either a hovered or a focused slider; Shift: five steps) and a screen reader's actions.

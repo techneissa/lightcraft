@@ -123,7 +123,7 @@ pub(super) fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, r
     let column = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(rect.left() + x, rect.top()), vec2(w, ROW_H));
 
     in_cell(ui, column(4.0, cx.cols.action - 4.0), |ui| {
-        let mut name = RichText::new(crate::i18n::tr(b.label)).color(t.text);
+        let mut name = RichText::new(crate::i18n::command_label(b.id, b.label)).color(t.text);
         if changed {
             name = name.strong();
         }
@@ -140,7 +140,7 @@ pub(super) fn draw_row(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, r
         }
     });
     let reason = cx.clashes.reasons.get(b.id).map(|(other, why)| {
-        let name = shortcuts::find_bindable(other).map_or(*other, |o| crate::i18n::tr(o.label));
+        let name = shortcuts::find_bindable(other).map_or(*other, |o| crate::i18n::command_label(o.id, o.label));
         crate::i18n::tr_format!("Same key as {}: {}.", name, why)
     });
     let cell = column(cx.cols.when_x(), cx.cols.when);
@@ -249,7 +249,7 @@ fn slot_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, row: &Row, 
     };
     let label =
         crate::i18n::tr_format!("Shortcut {}: {}", slot + 1, if text.is_empty() { crate::i18n::tr("none").to_string() } else { text.clone() });
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} — {}", crate::i18n::tr(b.label), label)));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} — {}", crate::i18n::command_label(b.id, b.label), label)));
     let picked_here = app.keybinds.selected == Some((b.id, slot));
     let stroke = if recording {
         egui::Stroke::new(1.5, if cx.live_clash { t.caution } else { t.accent })
@@ -271,7 +271,8 @@ fn slot_cell(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, row: &Row, 
     }
     let r = match clash {
         Some(others) => {
-            let names: Vec<_> = others.iter().map(|id| shortcuts::find_bindable(id).map_or(*id, |o| crate::i18n::tr(o.label))).collect();
+            let names: Vec<_> =
+                others.iter().map(|id| shortcuts::find_bindable(id).map_or(*id, |o| crate::i18n::command_label(o.id, o.label))).collect();
             r.on_hover_text(crate::i18n::tr_format!("Also used by {}", names.join(", ")))
         }
         // (the hover help of #52: every control says what it does)

@@ -770,8 +770,16 @@ fn evaluate(
             }
             _ => None,
         };
+        // a shape with no kernel that reads no pixel of the image (the source has a matte for it) needs no read-back
+        let unread = kind.is_none()
+            && own.is_none()
+            && !lightcraft_pipeline::masks::uses_guide(&part.shape)
+            && !matches!(part.shape, MaskShape::DepthRange { .. } | MaskShape::Linear { .. } | MaskShape::Radial { .. });
+        let free =
+            unread.then(|| lightcraft_pipeline::masks::shape_alpha_without_guide(&part.shape, frame, w, h, ev, plan.mattes.as_deref())).flatten();
         let plane = match kind {
             _ if own.is_some() => own,
+            _ if free.is_some() => free.map(|v| upload_cut(cx, v, inverted, cut)),
             Some(k) => {
                 p[2] = k;
                 // (the kernel reads the frame's pixels and writes the cut's: P[25] is the cut's first row)
@@ -857,7 +865,7 @@ fn evaluate(
 }
 
 /// The adjustment terms of the masks `list` and Relight's `relit`, in the order of their planes.
-fn terms(plan: &Plan<'_>, list: &[&lightcraft_develop::Mask], relit: &[lightcraft_pipeline::masks::Evaluated]) -> Vec<[f32; MASK_TERMS]> {
+pub(crate) fn terms(plan: &Plan<'_>, list: &[&lightcraft_develop::Mask], relit: &[lightcraft_pipeline::masks::Evaluated]) -> Vec<[f32; MASK_TERMS]> {
     list.iter()
         .map(|m| {
             let r = plan.recolor.iter().find(|(id, _)| *id == m.id).map(|(_, r)| r);

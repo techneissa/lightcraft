@@ -17,7 +17,7 @@
 //! | `lightcraft-catalog` | 12 | official builds (shared grids) or fork builds (local camera profiles) | older format, upgraded |
 //! | `lightcraft-catalog` | 13 | official builds (Lens Blur) or fork builds (local camera profiles) | older format, upgraded |
 //! | `lightcraft-catalog` | 14 | official builds (bursts arranged by hand) or fork builds before the rename (edited camera values) | older format, upgraded |
-//! | `lightcraft-catalog` | 15 ..= [`OFFICIAL_VERSION`] | official builds alone (per-photo denoiser, lens lookups, chosen lens profiles) | older format, upgraded |
+//! | `lightcraft-catalog` | 15 ..= [`OFFICIAL_VERSION`] | official builds alone (per-photo denoiser, lens lookups, chosen lens profiles; from 18: source facts, measured lens shading, missing-metadata filters, the Import step, film fields, Custom Order, DNG origins) | older format, upgraded |
 //! | `lightcraft-catalog` | above [`OFFICIAL_VERSION`] | a newer official build | refused, untouched |
 //!
 //! Why 12, 13 and 14 need no guess: a snapshot is read field by field, by name, and every field any of those
@@ -25,10 +25,10 @@
 //! fields (`grids` and `SegMask.grid`; `profile.camera_colour = local | macos` and `profile.camera_profile`), and
 //! so do the two meanings of 13 (the official `lens_blur` in develop settings and mask adjustments; the fork's
 //! camera profiles) and of 14 (the official `Analysis.rank`; the fork's `Meta.exif`), so a file of either, or one
-//! holding both, reads exactly. The official counter is at [`OFFICIAL_VERSION`] (17, official update of
-//! 2026-12-12); no official build has written 18.
+//! holding both, reads exactly. The official counter is at [`OFFICIAL_VERSION`] (27, official update of
+//! 2026-12-22); no official build has written 28.
 //!
-//! **When the official format passes 17** (an official update changes its `VERSION` in `journal.rs`, which
+//! **When the official format passes 27** (an official update changes its `VERSION` in `journal.rs`, which
 //! clashes with the fork's line there): raise [`OFFICIAL_VERSION`] and the fork's [`VERSION`] (the fork now writes
 //! the official fields too), and read the official fields. Every official number above [`LEGACY_FORK_MAX`] is the
 //! official format alone; a number both wrote is read by content, refusing what is still unclear rather than
@@ -42,9 +42,9 @@ pub const FORK_FORMAT: &str = "lightcraft-catalog-fork";
 pub const OFFICIAL_FORMAT: &str = "lightcraft-catalog";
 /// The fork format this build writes (and the newest it reads). Bump it whenever an `Op` variant or a serialized
 /// field is added, and add a row to `journal.rs` → *Format versions*.
-pub const VERSION: u32 = 29;
-/// The newest official format this build reads (official update of 2026-12-12: lens profiles chosen by hand).
-pub const OFFICIAL_VERSION: u32 = 17;
+pub const VERSION: u32 = 30;
+/// The newest official format this build reads (official update of 2026-12-22: DNG origins).
+pub const OFFICIAL_VERSION: u32 = 27;
 /// The highest `lightcraft-catalog` version a fork build wrote, before the fork had its own name.
 pub const LEGACY_FORK_MAX: u32 = 14;
 
@@ -66,6 +66,24 @@ pub fn check(format: &str, version: u32) -> Result<Header, CatalogError> {
         OFFICIAL_FORMAT if version > OFFICIAL_VERSION.max(LEGACY_FORK_MAX) => Err(newer(format!("catalog.snap is catalog format v{version}"))),
         OFFICIAL_FORMAT => Ok(Header::Older { fork: false, version }),
         other => Err(CatalogError::Corrupt(format!("catalog.snap: not a LightCraft catalog (format {other:?})"))),
+    }
+}
+
+/// The newest official format a library in format `header` holds and its readers replay, so the journal can tell what
+/// they would drop (the official `*_FORMAT_VERSION` limits in `journal.rs`). A fork format counts as the official one
+/// its builds read: fork 1 to 9 as 12, fork 10 (the official 13's Lens Blur) to 26 as 13, fork 27 (the official 14)
+/// and 28 as 14, fork 29 (the official 15 to 17) as 17, this build's as [`OFFICIAL_VERSION`].
+pub fn official_level(header: Header) -> u32 {
+    match header {
+        Header::Current => OFFICIAL_VERSION,
+        Header::Older { fork: false, version } => version,
+        Header::Older { fork: true, version } => match version {
+            0..=9 => 12,
+            10..=26 => 13,
+            27 | 28 => 14,
+            29 => 17,
+            _ => OFFICIAL_VERSION,
+        },
     }
 }
 

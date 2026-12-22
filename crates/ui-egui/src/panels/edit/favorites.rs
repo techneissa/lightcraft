@@ -65,7 +65,7 @@ pub(super) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSet
         return;
     }
     let open = !app.ui.section_folded("editFavorites");
-    let (resp, _) = crate::widgets::section_header(ui, "editFavorites", "Favorites", open, None);
+    let (resp, _) = crate::widgets::section_header(ui, "editFavorites", "Favorites", open, None, false);
     if resp.clicked() {
         app.ui.toggle_folded("editFavorites");
     }

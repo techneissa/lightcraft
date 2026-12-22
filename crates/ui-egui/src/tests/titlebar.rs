@@ -27,7 +27,7 @@ fn widget(h: &Headless, id: &str) -> egui::Rect {
 
 /// Empty top-bar space: where the traffic lights sit, left of the sidebar button.
 fn empty_spot(h: &Headless) -> egui::Pos2 {
-    let bar = widget(h, "region:titlebar");
+    let bar = widget(h, crate::panels::topbar::TITLEBAR_REGION);
     egui::pos2(bar.left() + 20.0, bar.center().y)
 }
 
@@ -37,27 +37,21 @@ fn play(h: &mut Headless) {
     }
 }
 
-// Scenario: double-clicking the empty top bar does what the system setting says (zoom, then restore; or minimize; or nothing)
-//
-// craft-window reads the real `AppleActionOnDoubleClick` of the machine the test runs on (the lib's own
-// test switch is off in a dependent crate), so the expected commands follow that setting. On a Mac set to
-// "Do Nothing" the bar rightly sends nothing: that is not a broken double-click.
+// Scenario: double-clicking the empty top bar zooms the window, and again restores it
 #[test]
-fn double_click_on_the_empty_bar_follows_the_system_setting() {
+fn double_click_on_the_empty_bar_zooms_then_restores() {
     let mut h = integrated();
-    let action = craft_window::title_bar::action();
     let p = empty_spot(&h);
-    let mut expected = vec![];
-    for _ in 0..2 {
-        expected.extend(craft_window::title_bar::double_click_command(action, h.window_maximized));
-        h.request("ui.click", json!({"x": p.x, "y": p.y, "count": 2}), T);
-        play(&mut h);
-        assert_eq!(h.window_commands, expected, "{action:?}");
-        // a pause longer than egui's multi-click window, or the second pair would count as a triple click
-        for _ in 0..30 {
-            h.step();
-        }
+    h.request("ui.click", json!({"x": p.x, "y": p.y, "count": 2}), T);
+    play(&mut h);
+    assert_eq!(h.window_commands, vec![ViewportCommand::Maximized(true)]);
+    // a pause longer than egui's multi-click window, or the second pair would count as a triple click
+    for _ in 0..30 {
+        h.step();
     }
+    h.request("ui.click", json!({"x": p.x, "y": p.y, "count": 2}), T);
+    play(&mut h);
+    assert_eq!(h.window_commands, vec![ViewportCommand::Maximized(true), ViewportCommand::Maximized(false)]);
 }
 
 // Scenario: dragging the empty top bar starts a window move
@@ -132,7 +126,7 @@ fn without_the_integrated_title_bar_the_bar_is_not_a_window_handle() {
     let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
     h.settle(Duration::from_secs(120));
     assert!(!h.app.integrated_titlebar);
-    let bar = h.app.widgets.iter().find(|(w, _)| w == "region:titlebar");
+    let bar = h.app.widgets.iter().find(|(w, _)| w == crate::panels::topbar::TITLEBAR_REGION);
     assert!(bar.is_none());
 }
 
@@ -145,14 +139,14 @@ fn the_search_field_stays_centred_on_the_window() {
     assert_eq!(windowed.center().x, window_centre, "windowed, the field is centred on the window");
     // the filter icon rides with the field, so it moves whenever the field does
     let filter = widget(&h, "icon:filter").center().x;
-    h.request("ui.key", json!({"key": "f", "cmd": true, "shift": true}), T);
+    h.request("ui.menu.invoke", json!({"id": "view.enterFullScreen"}), T);
     play(&mut h);
     assert!(h.app.window_is_fullscreen);
     let full_screen = widget(&h, "field:search");
     assert_eq!(full_screen.center().x, window_centre, "full screen leaves it centred");
     assert_eq!(full_screen.width(), windowed.width(), "and the same width");
     assert_eq!(widget(&h, "icon:filter").center().x, filter);
-    h.request("ui.key", json!({"key": "f", "cmd": true, "shift": true}), T);
+    h.request("ui.menu.invoke", json!({"id": "view.enterFullScreen"}), T);
     play(&mut h);
     assert!(!h.app.window_is_fullscreen);
     assert_eq!(widget(&h, "field:search").center().x, window_centre, "and so does leaving it");
@@ -165,13 +159,13 @@ fn full_screen_moves_the_left_buttons_into_the_traffic_lights_space() {
     let window_right = 1200.0;
     let windowed = widget(&h, "icon:sidebar").left();
     assert_eq!(windowed, 78.0, "windowed, the bar leaves room for the traffic lights");
-    h.request("ui.key", json!({"key": "f", "cmd": true, "shift": true}), T);
+    h.request("ui.menu.invoke", json!({"id": "view.enterFullScreen"}), T);
     play(&mut h);
     assert!(h.app.window_is_fullscreen);
     // (the rightmost icon: Help, the cloud showing only while saving fails)
     let right_padding = window_right - widget(&h, "icon:help").right();
     assert_eq!(widget(&h, "icon:sidebar").left(), right_padding, "My Photos as far from the left edge as the last icon is from the right");
-    h.request("ui.key", json!({"key": "f", "cmd": true, "shift": true}), T);
+    h.request("ui.menu.invoke", json!({"id": "view.enterFullScreen"}), T);
     play(&mut h);
     assert!(!h.app.window_is_fullscreen);
     assert_eq!(widget(&h, "icon:sidebar").left(), windowed, "leaving full screen restores the room for the traffic lights");
@@ -182,12 +176,12 @@ fn full_screen_moves_the_left_buttons_into_the_traffic_lights_space() {
 #[test]
 fn a_panel_floating_over_the_bar_keeps_the_window_from_moving() {
     let mut h = integrated();
-    let bar = widget(&h, "region:titlebar");
+    let bar = widget(&h, crate::panels::topbar::TITLEBAR_REGION);
     let empty = empty_spot(&h);
     let hover = |h: &mut Headless, p: egui::Pos2| {
         h.events.push(egui::Event::PointerMoved(p));
         play(h);
-        craft_window::title_bar::window_movable(&h.view.ctx)
+        crate::title_bar::window_movable(&h.view.ctx)
     };
     assert!(hover(&mut h, empty), "the empty bar moves the window");
     let help = widget(&h, "icon:help").center();
@@ -197,6 +191,47 @@ fn a_panel_floating_over_the_bar_keeps_the_window_from_moving() {
     assert_eq!(r["ok"], true, "{r}");
     play(&mut h);
     assert!(!hover(&mut h, empty), "the floating panel covers the empty bar there");
+    let r = h.request("ui.click", json!({"x": empty.x, "y": empty.y, "count": 2}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    play(&mut h);
+    assert!(h.window_commands.is_empty(), "double-clicking the panel must leave the window alone");
+}
+
+#[test]
+fn shrinking_the_window_moves_the_floating_panel_hit_area_with_it() {
+    let mut h = integrated();
+    let p = empty_spot(&h);
+    let params = json!({"operation": "float", "panel": "tools", "rect": [380.0, 4.0, 780.0, 500.0]});
+    let r = h.request("engine.execute", json!({"command": "ui.dock", "params": params}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    play(&mut h);
+    assert!(!crate::docking::floating_window_at(&h.view.ctx, p));
+    let resize = |h: &mut Headless, width| {
+        let r = h.request("ui.resize", json!({"width": width, "height": 800}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        play(h);
+    };
+    resize(&mut h, 780);
+    let tools = widget(&h, "panel:right_panel");
+    let covered = egui::pos2(tools.left() + 12.0, p.y);
+    assert!(tools.left() > p.x && covered.x < 380.0, "Tools should have moved left after resizing: {tools:?}");
+    for x in [p.x, tools.left() - 12.0, covered.x, tools.center().x] {
+        let point = egui::pos2(x, p.y);
+        assert_eq!(crate::docking::floating_window_at(&h.view.ctx, point), tools.x_range().contains(x), "{point:?} vs {tools:?}");
+    }
+    let r = h.request("ui.click", json!({"x": covered.x, "y": covered.y, "count": 2}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    play(&mut h);
+    let r = h.request("ui.drag", json!({"x": covered.x, "y": covered.y, "toX": covered.x + 120.0, "toY": covered.y + 40.0}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    play(&mut h);
+    assert!(h.window_commands.is_empty(), "{:?}", h.window_commands);
+    let r = h.request("ui.drag", json!({"x": p.x, "y": p.y, "toX": p.x + 120.0, "toY": p.y + 40.0}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    play(&mut h);
+    assert_eq!(h.window_commands, vec![ViewportCommand::StartDrag]);
+    resize(&mut h, 1200);
+    assert!(!crate::docking::floating_window_at(&h.view.ctx, covered));
 }
 
 // A dialog on the integrated title bar behaves like a macOS sheet: the backdrop leaves the bar
@@ -330,7 +365,7 @@ fn a_dialog_inside_the_bar_keeps_the_window_from_moving() {
     let hover = |h: &mut Headless, p: egui::Pos2| {
         h.events.push(egui::Event::PointerMoved(p));
         play(h);
-        craft_window::title_bar::window_movable(&h.view.ctx)
+        crate::title_bar::window_movable(&h.view.ctx)
     };
     let spot = empty_spot(&h);
     assert!(hover(&mut h, spot), "the bar beside the dialog moves the window");
@@ -377,7 +412,7 @@ fn the_search_box_edges_keep_the_window_from_moving() {
     let hover = |h: &mut Headless, p: egui::Pos2| {
         h.events.push(egui::Event::PointerMoved(p));
         play(h);
-        craft_window::title_bar::window_movable(&h.view.ctx)
+        crate::title_bar::window_movable(&h.view.ctx)
     };
     // The SDK search editor's hit target includes the painted padding, not just the text.
     let left_edge = egui::pos2(r.left() + 2.0, r.center().y);

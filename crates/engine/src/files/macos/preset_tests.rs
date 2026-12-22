@@ -83,7 +83,8 @@ fn a_macos_colour_preset_falls_back_where_it_cant_be_made() {
         assert_eq!((colour(&s, 4), exposure(&s, 4)), (CameraColour::Macos, 0.4));
     }
     // the picture: Camera Matching with the note off the Mac; macOS Colour where the decoder is there
-    let bytes = arw("ILCE-7M5", 1);
+    // (a camera whose files have no Kelvin scale of their own, so the two scales tell the paths apart)
+    let bytes = arw("DSC-R1", 1);
     let off = Fake { available: false, ..Fake::new(Answer::Grey(D50)) };
     let (_, _, info, _) = load(&bytes, 4096, CameraColour::Macos, &off);
     assert_eq!(info.macos_note, Some(MacosUnavailable::System));

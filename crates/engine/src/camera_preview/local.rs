@@ -8,7 +8,7 @@ use super::look_fit::{with_dro_off_tone, without_clipped};
 use super::mono::{fit_tone_only_with, monochrome};
 use super::pairs::{Attempt, TONE_FITS, fit_attempt};
 use super::proxy::{LensGeometry, proxies};
-use super::tone::{HighlightCheck, highlights};
+use super::tone::{HighlightCheck, clipped_highlights, highlights};
 use super::{CameraLook, CameraTone, CameraTransform, HsvTable, Mat3, RawImage, Rgb32f, Xy};
 use crate::camera_profiles::LocalUnavailable;
 use lightcraft_develop::CameraColour;
@@ -112,9 +112,9 @@ fn fit_local_look(
     embedded: Option<&lightcraft_develop::EmbeddedLens>,
     colour: &(Mat3, Option<HsvTable>),
 ) -> Option<CameraLook> {
-    let (sensor, reference, clipped) = proxies(raw, bytes, transform, PROXY, 0.0, lens, embedded)?;
+    let (sensor, reference, clipped, jpeg_space) = proxies(raw, bytes, transform, PROXY, 0.0, lens, embedded)?;
     let dro = lightcraft_raw::embedded_preview_dynamic_range_optimized(bytes) == Some(true);
-    let look = fit_local_look_with(&sensor, &reference, &clipped, colour, dro)?;
+    let look = fit_local_look_with(&sensor, &reference, &clipped, colour, dro, jpeg_space)?;
     Some(if dro { with_dro_off_tone(look) } else { look })
 }
 
@@ -127,10 +127,18 @@ pub(super) fn fit_local_look_with(
     clipped: &[bool],
     colour: &(Mat3, Option<HsvTable>),
     dro: bool,
+    jpeg_space: Option<lightcraft_codecs::NamedSpace>,
 ) -> Option<CameraLook> {
     let given = Some(colour.clone());
     let unclipped = without_clipped(sensor, clipped);
-    let bright = HighlightCheck { pairs: highlights(sensor, reference), dro, grey: false };
+    let check = |grey| HighlightCheck {
+        jpeg_space,
+        pairs: highlights(sensor, reference),
+        clipped: clipped_highlights(sensor, reference, clipped),
+        dro,
+        grey,
+    };
+    let bright = check(false);
     let search = |on: &Rgb32f| {
         TONE_FITS.iter().find_map(|&tone| {
             [false, true].into_iter().find_map(|away_from_edges| {
@@ -148,8 +156,7 @@ pub(super) fn fit_local_look_with(
     }
     // a black-and-white JPEG has no colour to match: the profile's colour and the JPEG's tone curve
     if monochrome(reference) {
-        let grey = HighlightCheck { pairs: highlights(sensor, reference), dro, grey: true };
-        return fit_tone_only_with(unclipped.as_ref().unwrap_or(sensor), reference, given, &grey);
+        return fit_tone_only_with(unclipped.as_ref().unwrap_or(sensor), reference, given, &check(true));
     }
     None
 }

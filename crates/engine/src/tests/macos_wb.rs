@@ -10,12 +10,15 @@ use crate::Session;
 /// macOS's as-shot white of the photo, as the catalog learns it from a macOS Colour decode.
 const APPLE: (f64, f64) = (3970.0, 4.0);
 
-/// An A7 V ARW (a camera on the relative scale under Camera Matching) whose file is not on disk, active.
+/// An A7 V ARW whose file is not on disk, active. Its last read found no Kelvin scale in the file, so it is on the
+/// relative scale under Camera Matching (`Photo::source_relative_wb`); a file with its white-balance presets edits in
+/// Kelvin there too.
 fn a7v(s: &mut Session) -> PhotoId {
     let id = s.catalog.alloc_photo_id();
     let mut p = Photo::new(id, Source::File { path: "/photos/A7V00918.ARW".into() }, "A7V00918.ARW", "ARW", 64, 64, "2026-10-16T00:00:00");
     p.kind = MediaKind::Raw;
     p.meta.camera = "SONY ILCE-7M5".into();
+    p.source_relative_wb = Some(true);
     p.as_shot_wb = Some(APPLE);
     p.develop = std::sync::Arc::new(p.camera_defaults());
     s.catalog.apply(Op::AddPhoto { photo: Box::new(p) }).unwrap();

@@ -78,6 +78,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Value, St
                     match crate::pick::ask(app, id, &params, "path", req, |_| None) {
                         Picked::Now(v) => v.into_iter().next().ok_or("no file chosen")?,
                         Picked::Later => return Ok(Value::Null),
+                        Picked::Failed(e) => return Err(format!("the file dialog couldn't open: {e}")),
                         Picked::Unavailable => return Err("no file dialog on this platform".into()),
                     }
                 }
@@ -94,6 +95,7 @@ pub fn command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Value, St
                     match crate::pick::ask(app, id, p, "path", req, |_| None) {
                         Picked::Now(v) => v.into_iter().next().ok_or("no file chosen")?,
                         Picked::Later => return Ok(Value::Null),
+                        Picked::Failed(e) => return Err(format!("the file dialog couldn't open: {e}")),
                         Picked::Unavailable => return Err("no file dialog on this platform".into()),
                     }
                 }

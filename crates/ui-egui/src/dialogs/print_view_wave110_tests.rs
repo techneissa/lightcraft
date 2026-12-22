@@ -64,7 +64,7 @@ impl Settings {
     fn edit(&mut self, id: &str, text: &str) {
         self.click(id);
         self.key(egui::Key::A, egui::Modifiers { ctrl: true, command: true, ..Default::default() });
-        self.frame(vec![egui::Event::Text(text.into())]);
+        self.frame(vec![egui::Event::Text(crate::tests::region_number(text))]);
         self.key(egui::Key::Enter, Default::default());
         self.frame(vec![]);
     }

@@ -3,7 +3,7 @@
 //! values are skipped.
 
 use super::*;
-use crate::sidecar::{merge_into, parse_sidecar, sidecar_contents, sidecar_packet};
+use crate::sidecar::{ProfileAtSave, merge_into, parse_sidecar, sidecar_contents, sidecar_packet};
 use lightcraft_catalog::{Catalog, Photo, PhotoId, Source};
 
 fn photo(file: impl FnOnce(&mut Meta)) -> Photo {
@@ -30,7 +30,7 @@ fn read_back(file_values: &Photo, xmp: &str) -> Photo {
     let sc = parse_sidecar(xmp, crate::crs::Target::Rendered).unwrap();
     let mut q = file_values.clone();
     q.meta.exif = ExifOverrides::default();
-    merge_into(&mut q, &sc, "now");
+    merge_into(&mut q, &sc, &[], "now");
     q
 }
 
@@ -171,7 +171,7 @@ fn a_sidecar_stating_the_files_value_clears_an_override() {
       <rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/"><exif:ISOSpeedRatings><rdf:Seq><rdf:li>100</rdf:li></rdf:Seq></exif:ISOSpeedRatings></rdf:Description>
       </rdf:RDF></x:xmpmeta>"#;
     let sc = parse_sidecar(x, crate::crs::Target::Rendered).unwrap();
-    merge_into(&mut p, &sc, "now");
+    merge_into(&mut p, &sc, &[], "now");
     assert_eq!((p.meta.exif.iso, p.meta.exif.lens.as_deref()), (None, Some("Mine")), "ISO is stated and equal; the lens is not stated");
 }
 
@@ -207,7 +207,7 @@ fn another_apps_sidecar_with_the_tags_reads_without_error() {
 
 /// An existing sidecar a save is merged into.
 fn save_over(path: &std::path::Path, p: &Photo) -> String {
-    let (data, merged, _) = sidecar_contents(path, packet(p), "t", false, false).unwrap();
+    let (data, merged, _) = sidecar_contents(path, packet(p), "t", false, false, &ProfileAtSave { known: true, at_read: None, luts: &[] }).unwrap();
     assert!(merged || !path.exists());
     std::fs::write(path, &data).unwrap();
     data
@@ -332,7 +332,7 @@ fn malformed_values_are_skipped_never_a_panic() {
         let Ok(sc) = parse_sidecar(&x, crate::crs::Target::Rendered) else { continue };
         let mut q = photo(sony);
         q.meta.set_exif(ExifField::Iso, Some("800")).unwrap();
-        merge_into(&mut q, &sc, "now");
+        merge_into(&mut q, &sc, &[], "now");
         let overrides = q.meta.exif.clone();
         let short: String = props.chars().take(70).collect();
         assert_eq!(overrides, ExifOverrides { iso: Some(800), ..Default::default() }, "{short}");
@@ -354,7 +354,7 @@ fn a_hostile_override_in_the_catalog_still_writes_a_packet() {
     let x = packet(&p);
     let sc = parse_sidecar(&x, crate::crs::Target::Rendered).unwrap();
     let mut q = photo(sony);
-    merge_into(&mut q, &sc, "now");
+    merge_into(&mut q, &sc, &[], "now");
     assert!(q.meta.exif.focal_mm.is_none() && q.meta.exif.aperture.is_none() && q.meta.exif.shutter.is_none());
 }
 
@@ -377,7 +377,7 @@ fn a_long_exposure_the_file_stores_rounded_is_no_override() {
     // and one that clears an override the person had set
     let mut p = photo(|m| m.shutter = "2".into());
     p.meta.set_exif(ExifField::Shutter, Some("1/60")).unwrap();
-    merge_into(&mut p, &parse_sidecar(&shutter_sidecar("5/2"), crate::crs::Target::Rendered).unwrap(), "now");
+    merge_into(&mut p, &parse_sidecar(&shutter_sidecar("5/2"), crate::crs::Target::Rendered).unwrap(), &[], "now");
     assert!(p.meta.exif.is_empty());
 }
 

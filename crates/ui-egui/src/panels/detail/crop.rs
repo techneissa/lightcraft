@@ -1,7 +1,10 @@
+mod cursor;
+
 use super::geometry::CanvasMap;
 use super::{
     Affine, Color32, DevelopSettings, Frame, Gesture, LightcraftApp, PhotoId, Point, Pos2, Rect, Stroke, Tokens, json, pos2, register, vec2,
 };
+use craft::theme::TypeRole;
 
 // A single reflection reverses the clockwise direction between photo and screen.
 pub(super) fn display_angle(angle: f64, flip_h: bool, flip_v: bool) -> f64 {
@@ -189,8 +192,7 @@ impl CropView<'_> {
         self.resp.hover_pos().or_else(|| if self.rotating() { self.ui.input(|i| i.pointer.latest_pos()) } else { None })
     }
 
-    /// The cursor at `q`: a resize on a handle, a move inside the box, a crosshair for a new box
-    /// (Lightroom style), else the rotate glyph (which no system cursor shows, so it is drawn).
+    /// Resize on a handle, move inside the box, crosshair for a new box, otherwise rotate.
     fn set_cursor(&mut self, q: Pos2) {
         let held = match self.app.gesture {
             Some(Gesture::CropHandle { handle, .. }) => Some(usize::from(handle)),
@@ -206,16 +208,11 @@ impl CropView<'_> {
             handle_cursor(handle)
         } else if inside && !rotating {
             egui::CursorIcon::Move
-        } else if self.lr && dist_to_quad(&self.pts, q) < ROTATE_BAND {
-            // Lightroom style: the strip around the box is the straighten zone (a drag rotates)
-            rotate_cursor(self.ui, q, rotate_cursor_turn(&self.pts, q, inside));
-            egui::CursorIcon::None
-        } else if self.lr && !rotating && self.on_photo(q) {
-            // Lightroom style, in the dimmed area over the image: a drag draws a new box
+        } else if self.lr && !rotating && self.on_photo(q) && dist_to_quad(&self.pts, q) >= ROTATE_BAND {
+            // Beyond the straighten strip a drag on the dimmed photo draws a new box.
             egui::CursorIcon::Crosshair
         } else {
-            rotate_cursor(self.ui, q, rotate_cursor_turn(&self.pts, q, inside));
-            egui::CursorIcon::None
+            rotate_cursor(self.ui, q, rotate_cursor_turn(&self.pts, q, inside), self.app.headless_host)
         };
         self.ui.ctx().set_cursor_icon(cursor);
     }
@@ -395,7 +392,9 @@ impl CropView<'_> {
         let mut shown_angle = self.angle;
         // double-click inside the crop box applies the crop (same as Return / Done)
         if self.double_click_applies() {
-            let _ = self.app.run("tool.done", json!({}));
+            if let Err(error) = self.app.run("tool.done", json!({})) {
+                self.app.toast_error(self.ui.ctx(), error);
+            }
             return;
         }
         if let Some(q) = self.press_origin()
@@ -570,7 +569,9 @@ fn crop_keys(
         let Some(at) = handles.get(i).copied().or_else(|| (i == 8).then_some(centre)) else { continue };
         let keys = crate::canvas_keys::handle(ui, &format!("crop:{i}"), crate::i18n::tr(name), value.clone(), at);
         if keys.activated {
-            let _ = app.run("tool.done", json!({}));
+            if let Err(error) = app.run("tool.done", json!({})) {
+                app.toast_error(ui.ctx(), error);
+            }
             return true;
         }
         let Some((dx, dy)) = keys.delta else { continue };
@@ -638,14 +639,20 @@ fn top_painter(ui: &egui::Ui, name: &'static str) -> egui::Painter {
     ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique(name)))
 }
 
-/// The rotation pointer: a curved double arrow on a dark disc, so it reads over any photo,
-/// turned `turn` radians clockwise ([`rotate_cursor_turn`]).
-fn rotate_cursor(ui: &egui::Ui, at: Pos2, turn: f32) {
-    let p = top_painter(ui, "crop-rotate-cursor");
+/// Where the window can take a cursor bitmap it moves the pointer between photo redraws
+/// (#1643). Headless captures, the web and Wayland at fractional scales get the arrow drawn
+/// into the frame instead.
+fn rotate_cursor(ui: &egui::Ui, at: Pos2, turn: f32, headless: bool) -> egui::CursorIcon {
     let r = Rect::from_center_size(at, vec2(22.0, 22.0));
+    register(ui, "cropRotateCursor", r);
+    if !headless && let Some(icon) = cursor::request(ui.ctx(), turn) {
+        return icon;
+    }
+
+    let p = top_painter(ui, "crop-rotate-cursor");
     p.circle_filled(at, 12.0, Color32::from_black_alpha(150));
     crate::icons::paint_turned(&p, r.shrink(2.0), crate::icons::Icon::RotateDrag, Color32::WHITE, turn);
-    register(ui, "cropRotateCursor", r);
+    egui::CursorIcon::None
 }
 
 /// Screen-space centre of the crop overlay (mean of its four corners).
@@ -679,9 +686,8 @@ pub(super) fn rotate_cursor_turn(pts: &[Pos2], q: Pos2, inside: bool) -> f32 {
 /// While rotating: the angle, next to the pointer, kept inside `bounds` (the canvas): on the
 /// pointer's other side when it would run past an edge.
 fn angle_readout(ui: &egui::Ui, at: Pos2, angle: f64, bounds: Rect) {
-    let t = Tokens::get(ui.ctx());
     let p = top_painter(ui, "crop-angle-readout");
-    let galley = p.layout_no_wrap(crop_angle_label(angle), t.font(12.5), Color32::WHITE);
+    let galley = p.layout_no_wrap(crop_angle_label(angle), Tokens::role(ui, TypeRole::Body), Color32::WHITE);
     let rect = readout_rect(at, galley.size() + vec2(12.0, 6.0), bounds);
     p.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
     p.galley(rect.min + vec2(6.0, 3.0), galley, Color32::WHITE);
@@ -705,9 +711,8 @@ pub(crate) fn crop_size_text(app: &LightcraftApp, id: PhotoId) -> Option<String>
 /// While resizing the crop: its size in pixels next to the pointer, kept inside `bounds` like the
 /// angle readout.
 fn size_readout(ui: &egui::Ui, at: Pos2, text: &str, bounds: Rect) {
-    let t = Tokens::get(ui.ctx());
     let p = top_painter(ui, "crop-size-readout");
-    let galley = p.layout_no_wrap(text.to_string(), t.font(12.5), Color32::WHITE);
+    let galley = p.layout_no_wrap(text.to_string(), Tokens::role(ui, TypeRole::Body), Color32::WHITE);
     let rect = readout_rect(at, galley.size() + vec2(12.0, 6.0), bounds);
     p.rect_filled(rect, 4.0, Color32::from_black_alpha(170));
     p.galley(rect.min + vec2(6.0, 3.0), galley, Color32::WHITE);

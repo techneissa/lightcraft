@@ -17,7 +17,7 @@ pub(super) fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, m: &Mask) {
         return;
     }
     let open = !app.ui.section_folded("maskFavorites");
-    let (resp, _) = section_header(ui, "maskFavorites", "Favorites", open, None);
+    let (resp, _) = section_header(ui, "maskFavorites", "Favorites", open, None, false);
     if resp.clicked() {
         app.ui.toggle_folded("maskFavorites");
     }

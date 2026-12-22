@@ -231,7 +231,7 @@ pub(super) fn prefetch_neighbours(app: &mut LightcraftApp, id: PhotoId, main_are
 }
 
 /// The render a neighbour is prepared with: its loupe render at the size it will be drawn at.
-fn neighbour_job(
+pub(super) fn neighbour_job(
     app: &mut LightcraftApp,
     nid: PhotoId,
     main_area: Rect,

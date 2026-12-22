@@ -352,6 +352,10 @@ fn install_file(s: &mut Session, c: &str, src: &Path, ins: Inspection, acknowled
     s.retouch_faces.forget_no_model();
     let now = read_settings(&dir);
     let selected = now.embedder.as_deref() == Some(m.id.as_str());
+    #[cfg(not(target_arch = "wasm32"))]
+    if selected {
+        s.faces.model_changed();
+    }
     Ok(json!({"installed": row(s, &m, true, selected, &accepted), "active": {"embedder": now.embedder, "enabled": now.enabled}}))
 }
 
@@ -518,6 +522,8 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     s.retouch_faces.forget_no_model();
     let mut st = read_settings(&dir);
     if st.embedder.as_deref() == Some(id) {
+        #[cfg(not(target_arch = "wasm32"))]
+        s.faces.model_changed();
         // another installed recogniser takes over, so recognition keeps working; with none left nothing is chosen
         st.embedder = installed_models(&roots).into_iter().find(|i| i.manifest.id != id && i.manifest.role == Role::Embedder).map(|i| i.manifest.id);
         // on with nothing to run is not a state (issue #678)
@@ -540,8 +546,12 @@ fn select(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad(C, "that recognition model is not installed"));
     }
     let mut st = read_settings(&dir);
-    st.embedder = id;
-    write_settings(&dir, &st)?;
+    if st.embedder != id {
+        st.embedder = id;
+        write_settings(&dir, &st)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        s.faces.model_changed();
+    }
     Ok(json!({"embedder": st.embedder}))
 }
 
@@ -564,6 +574,9 @@ fn enable(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         s.faces.enabled_seen = None;
+        if !on {
+            s.faces.reset_scan();
+        }
     }
     Ok(json!({"enabled": st.enabled}))
 }

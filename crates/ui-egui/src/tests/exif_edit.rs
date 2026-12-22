@@ -298,6 +298,8 @@ fn editing_a_value_moves_no_row() {
 #[test]
 fn a_lens_name_too_long_for_the_row_wraps_and_only_the_rows_below_move() {
     let (mut h, ids) = info_panel();
+    // wide enough that the camera's name stays on one line beside the marks an edited value adds to every row
+    ask(&mut h, "ui.set", json!({"rightWidth": 340.0}));
     let rest = rows(&h);
     let long = "Sigma 24-70mm F2.8 DG DN II Art Mirrorless Zoom Lens for Sony E and Leica L mounts";
     run(&mut h, "library.select", json!({"ids": [ids[0].0], "active": ids[0].0}));

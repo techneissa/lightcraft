@@ -180,7 +180,7 @@ impl Review {
     fn edit(&mut self, id: &str, text: &str) {
         self.click(id);
         self.key_mods(Key::A, Modifiers { ctrl: true, command: true, ..Modifiers::NONE });
-        self.frame(vec![Event::Text(text.into())]);
+        self.frame(vec![Event::Text(crate::tests::region_number(text))]);
         self.key(Key::Enter);
         assert!(self.app.ui.dialog.is_some() && self.app.import.is_none(), "field Enter must not confirm Import");
     }

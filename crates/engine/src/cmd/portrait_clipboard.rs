@@ -10,7 +10,7 @@ use lightcraft_catalog::Op;
 use lightcraft_develop::SettingsGroup;
 use serde_json::json;
 
-use super::develop::pasted;
+use super::develop::pasted_ops;
 use super::{CommandSpec, bad, cmd, has_active, has_selection};
 use crate::Session;
 
@@ -48,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 let c = "portrait.paste";
                 let partial = s.portrait_clipboard.clone().ok_or_else(|| bad(c, "no portrait settings copied (use portrait.copy first)"))?;
                 let ids = s.targets(p)?;
-                let ops = pasted(s, &ids, &partial, "Paste Portrait Settings");
+                let ops = pasted_ops(s, &ids, &partial, "Paste Portrait Settings");
                 let changed = ops.len();
                 s.commit("Paste Portrait Settings", Op::Batch { ops })?;
                 Ok(json!({"changed": changed}))

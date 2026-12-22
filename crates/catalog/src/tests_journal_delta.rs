@@ -57,7 +57,7 @@ fn edit(id: PhotoId, d: DevelopSettings, label: &str) -> Op {
     Op::Batch {
         ops: vec![
             Op::SetDevelop { id, settings: settings.clone(), label: label.into(), edited: Some("2026-11-08T10:00:00".into()) },
-            Op::PushHistory { id, step: HistoryStep { label: label.into(), settings } },
+            Op::PushHistory { id, step: HistoryStep { label: label.into(), settings, start: false } },
         ],
     }
 }
@@ -102,6 +102,9 @@ fn session(strokes: usize) -> (Catalog, Live) {
     let mut live = Live { c, ops: vec![], undo: vec![], redo: vec![] };
     let (b, add_b) = add_photo(&mut live.c);
     live.run(add_b);
+    // the Import step below photo b's first edit keeps its mark through the log
+    let settings = live.c.photo(b).unwrap().develop.clone();
+    live.run(Op::PushHistory { id: b, step: HistoryStep { label: IMPORT_STEP.into(), settings, start: true } });
     for i in 0..strokes {
         let d = painted_with(&live.c.photo(a).unwrap().develop, stroke_of(i, 4));
         live.run(edit(a, d, "Brush"));
@@ -156,7 +159,7 @@ fn replaying_patches_gives_what_whole_records_gave() {
     let m = MemStore::new();
     m.set(SNAPSHOT, snap_of(&base, journal::VERSION));
     let (mut j, _, _) = open(&m);
-    j.policy = SnapshotPolicy { max_records: u64::MAX, max_bytes: u64::MAX };
+    j.policy = SnapshotPolicy { max_records: u64::MAX, max_bytes: u64::MAX, log_cap_bytes: u64::MAX, ..Default::default() };
     for op in &live.ops {
         j.append(std::slice::from_ref(op)).unwrap();
     }
@@ -181,6 +184,7 @@ fn replaying_patches_gives_what_whole_records_gave() {
     for p in live.c.photos() {
         assert_eq!(**new.photo(p.id).unwrap(), **p, "photo {}", p.id.0);
     }
+    assert!(new.photos().any(|p| p.history.first().is_some_and(|s| s.start)), "the Import step is still marked");
     let a = live.c.photos().next().unwrap().id;
     assert_eq!(new.photo(a).unwrap().history.len(), HISTORY_LIMIT, "past the limit");
 }
@@ -195,7 +199,7 @@ fn a_library_reopened_from_its_log_shares_strokes_across_steps() {
     let m = MemStore::new();
     m.set(SNAPSHOT, snap_of(&Catalog::new(), journal::VERSION));
     let (mut j, _, _) = open(&m);
-    j.policy = SnapshotPolicy { max_records: u64::MAX, max_bytes: u64::MAX };
+    j.policy = SnapshotPolicy { max_records: u64::MAX, max_bytes: u64::MAX, log_cap_bytes: u64::MAX, ..Default::default() };
     j.append(&[add]).unwrap();
     for i in 0..5 {
         let op = edit(a, painted(&c.photo(a).unwrap().develop, i), "Brush");
@@ -263,7 +267,7 @@ fn a_stroke_costs_the_log_about_the_stroke() {
     c.apply(add.clone()).unwrap();
     let m = MemStore::new();
     let (mut j, _, _) = open(&m);
-    j.policy = SnapshotPolicy { max_records: u64::MAX, max_bytes: u64::MAX };
+    j.policy = SnapshotPolicy { max_records: u64::MAX, max_bytes: u64::MAX, log_cap_bytes: u64::MAX, ..Default::default() };
     j.append(&[add]).unwrap();
     let mut sizes = Vec::new();
     for i in 0..300 {

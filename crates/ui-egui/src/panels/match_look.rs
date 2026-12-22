@@ -1,4 +1,4 @@
-//! Fork feature (`fork/match-look.md`): Photo ▸ Match Look… gives the selected photos the colour and tone of a
+//! Fork feature (`fork/match-look.md`): Photo ▸ AI Tools ▸ Match Look… gives the selected photos the colour and tone of a
 //! reference picture (`develop.matchLook`). The window picks the reference (a photo of the view, an image file, a
 //! pasted image or an https address), shows it small, and runs the match in the background; the result lands on the
 //! photos as slider values, one undo step. The window stays open, so another reference or Amount can be tried after
@@ -174,6 +174,7 @@ fn choose_file(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
             match crate::pick::ask(app, CHOOSE_FILE, p, "path", req, |s| s.pick_files.as_mut().map(|f| f())) {
                 Picked::Now(paths) => paths.into_iter().next(),
                 Picked::Later => return Ok(Value::Null),
+                Picked::Failed(e) => return Err(format!("the file dialog couldn't open: {e}")),
                 Picked::Unavailable => return Err("no file dialog on this platform; supply path".into()),
             }
         }

@@ -47,7 +47,7 @@ pub(super) fn live_conflicts(app: &LightcraftApp, keymap: &Keymap) -> Vec<model:
 }
 
 fn name(id: &str) -> String {
-    shortcuts::find_bindable(id).map_or(id.to_string(), |b| crate::i18n::tr(b.label).to_string())
+    shortcuts::find_bindable(id).map_or(id.to_string(), |b| crate::i18n::command_label(b.id, b.label).to_string())
 }
 
 /// The sentence for the clash a recording has now, if any.

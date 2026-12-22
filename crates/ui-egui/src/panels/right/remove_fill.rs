@@ -46,7 +46,13 @@ fn lama_label(app: &LightcraftApp) -> String {
 pub(super) fn heading(app: &mut LightcraftApp, ui: &mut egui::Ui) {
     let t = Tokens::get(ui.ctx());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-    ui.painter().text(pos2(r.left() + 24.0, r.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr("Remove"), t.semibold(15.0), t.text);
+    ui.painter().text(
+        pos2(r.left() + 24.0, r.center().y + 2.0),
+        Align2::LEFT_CENTER,
+        crate::i18n::tr("Remove"),
+        Tokens::role(ui, craft::theme::TypeRole::Heading),
+        t.text,
+    );
     // (LaMa's Core ML version loads in the background when a tool that fills with it is shown: `lama_fill::coreml`)
     if effective(app) == SpotFill::Lama {
         app.session.lama.prepare();

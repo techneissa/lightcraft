@@ -3895,5 +3895,6 @@
   "Eyes Closed": "Eyes Closed",
   "Eyes Out of Focus": "Eyes Out of Focus",
   "Reject Suggested Photos": "Reject Suggested Photos",
-  "Swap With": "Remplacer par"
+  "Swap With": "Remplacer par",
+  "Subject used basic detection. Install the SAM 3 model for better results.": "Le sujet a été sélectionné par une détection simple. Installez le modèle SAM 3 pour de meilleurs résultats."
 }

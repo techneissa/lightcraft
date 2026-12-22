@@ -300,7 +300,7 @@ fn field_menu(ui: &mut egui::Ui, salt: &str, field: &mut String, op: &mut String
     let names: Vec<String> = every.iter().map(|id| crate::i18n::tr(field_label(id).unwrap_or(id)).to_string()).collect();
     let combo_salt = format!("{salt}-field");
     let find = dropdown_search::before(ui, &combo_salt, &names);
-    let r = crate::widgets::combo_box(&combo_salt).width(150.0).height(400.0).selected_text(crate::i18n::tr(&label)).search(ui, &find, |ui| {
+    let r = crate::widgets::combo_box(&combo_salt).width(150.0).height(520.0).selected_text(crate::i18n::tr(&label)).search(ui, &find, |ui| {
         let mut pick = find.picked(ui).and_then(|i| every.get(i).copied());
         if pick.is_some() {
             ui.close();

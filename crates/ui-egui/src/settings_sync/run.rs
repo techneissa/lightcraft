@@ -92,6 +92,7 @@ fn choose_file(app: &mut LightcraftApp, id: &str, p: &Value, request: PickReques
     match crate::pick::ask(app, id, &then, "path", request, |_| None) {
         Picked::Now(paths) => Ok(paths.into_iter().next().map_or(Chosen::Later, Chosen::Path)),
         Picked::Later => Ok(Chosen::Later),
+        Picked::Failed(e) => Err(format!("the file dialog couldn't open: {e}")),
         Picked::Unavailable => Err(format!("{id}: there is no file dialog on this platform; give `path`")),
     }
 }
@@ -280,6 +281,7 @@ fn sync_choose(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
                 None => return Ok(Value::Null),
             },
             Picked::Later => return Ok(Value::Null),
+            Picked::Failed(e) => return Err(format!("the folder dialog couldn't open: {e}")),
             Picked::Unavailable => return Err(format!("{id}: there is no folder dialog on this platform; give `path`")),
         },
     };

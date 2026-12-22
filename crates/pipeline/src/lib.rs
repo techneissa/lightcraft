@@ -7,12 +7,13 @@
 //! Stage order (see `docs/pipeline.md`):
 //! 1. geometry — user orientation, lens corrections (distortion, CA, vignetting), perspective, crop +
 //!    straighten, flips; one resample at output resolution; then defringe
-//! 2. scene-linear — white balance, exposure, dehaze, local tone (highlights/shadows), texture,
+//! 2. scene-linear — Convert Negative (a film scan to a positive, [`negative`]), white balance, exposure, dehaze, local tone (highlights/shadows), texture,
 //!    clarity, local adjustments (masks)
 //! 3. tone map — contrast / whites / blacks filmic curve on luminance, highlight desaturation
 //! 4. colour — colour mixer, Point Color, vibrance, saturation, local hue, B&W, colour grading (OkLCh)
 //! 5. display — gamut map to the output space (sRGB unless [`RenderRequest::space`] says otherwise), encode, tone curves (parametric + point), vignette, grain
-//!    (from process V18 the tone curves and Whites run between 3 and 4 instead: [`curve_stage`])
+//!    (from process V18 the colour mixer, then the tone curves and Whites, run between 3 and 4 instead:
+//!    [`mixer_stage`], [`curve_stage`])
 //!
 //! Spatial parameters are specified relative to the image's long edge, so a 400 px preview and a
 //! 60 MP export look alike.
@@ -27,6 +28,7 @@
 pub mod auto;
 pub mod blemish;
 mod bridge;
+pub mod color_table;
 pub mod colorops;
 pub mod crystal;
 pub mod cull;
@@ -36,10 +38,18 @@ pub mod curve_stage;
 pub mod decontam;
 #[rustfmt::skip]
 mod curve_stage_model;
+pub mod default_tone;
+#[rustfmt::skip]
+mod default_tone_model;
 pub mod dust;
 pub mod find;
 pub mod finish;
 pub mod geometry;
+pub mod grading_stage;
+#[rustfmt::skip]
+mod grading_stage_model;
+pub mod hs_range;
+pub mod imported;
 pub mod learned_fill;
 mod learned_resample;
 pub mod lens_blur;
@@ -55,7 +65,12 @@ pub mod local_tone;
 pub mod lut;
 pub mod mask_space;
 pub mod masks;
+pub mod mixer_stage;
+#[rustfmt::skip]
+mod mixer_stage_model;
+pub mod negative;
 pub mod nrc_joint;
+pub mod official_stages;
 pub mod optics;
 pub mod output;
 pub mod profiles;
@@ -148,6 +163,15 @@ pub struct SourceInfo {
     /// the developed pixels (Bradford, linear Rec.2020).
     pub camera_color: Option<Arc<CameraColor>>,
     pub camera_tone: Option<tone::CameraTone>,
+    /// `camera_tone` is an imported DNG camera profile's (`.dcp`) `ProfileToneCurve`: the tone map
+    /// then runs per channel in linear ProPhoto RGB, as Adobe applies a profile's curve (DNG SDK
+    /// `RefBaselineRGBTone`), instead of on luminance (issue #5147, [`default_tone::rgb_tone`]).
+    pub camera_tone_rgb: bool,
+    /// The raw is rendered through a camera profile without a tone curve of its own (a DCP without
+    /// `ProfileToneCurve`, such as Adobe Standard): from process V18 its base tone is the fitted default curve,
+    /// with the scene shifted by this many stops, the camera's measured exposure offset
+    /// ([`default_tone`]; 0 for a camera not measured). `None`: the profile has its own curve, or no profile.
+    pub default_tone: Option<f32>,
     /// Segmentation mattes stored in the file (DNG semantic masks): AI masks use them.
     pub mattes: Option<Arc<masks::Mattes>>,
     /// The raw's own local tone mapping (DNG `ProfileGainTableMap`), rendered only when the
@@ -180,6 +204,14 @@ pub struct SourceInfo {
     /// Fork (issue #288, `fork/relight.md`): the photo's Relight field (its depth, made once); `None`: not made yet, or
     /// Relight is off.
     pub relight: Option<relight::Input>,
+    /// Exact `(w, h)` (px) of the original photo when the source is a smaller copy (so mask
+    /// limits match the original export without aspect-ratio rounding, #5527).
+    pub native_size: Option<(usize, usize)>,
+    /// The imported creative profiles a render can resolve a profile id to: the session's
+    /// catalogue as it was when the render job was built ([`imported`]). The render reads an
+    /// imported profile's LUT and look only from here, so what the session holds later (another
+    /// library, the profile imported again) changes neither the job's pixels nor its cache keys.
+    pub profiles: imported::ImportedProfiles,
 }
 
 /// Why a photo set to macOS Colour renders as Camera Matching.
@@ -229,6 +261,8 @@ impl Default for SourceInfo {
             legacy_relative_wb: false,
             camera_color: None,
             camera_tone: None,
+            camera_tone_rgb: false,
+            default_tone: None,
             mattes: None,
             local_tone: None,
             proraw: None,
@@ -239,6 +273,8 @@ impl Default for SourceInfo {
             macos_offered: false,
             macos_note: None,
             relight: None,
+            native_size: None,
+            profiles: Default::default(),
         }
     }
 }
@@ -404,7 +440,8 @@ pub struct Rendered {
 /// The image and planes are computed *before exposure* (so they can be reused while exposure is
 /// dragged): the per-pixel stage multiplies the image by `gain` and shifts log planes by `ev`.
 /// Spatial filters on log luminance are shift-equivariant, so this equals filtering after exposure.
-pub(crate) struct Prepared {
+#[non_exhaustive]
+pub struct Prepared {
     pub img: Arc<Rgb32f>,
     /// Log2 luminance relative to middle grey (before exposure: add `ev`).
     pub log_l: Arc<Plane>,
@@ -418,6 +455,8 @@ pub(crate) struct Prepared {
     pub chroma_blur: Option<Arc<Rgb32f>>,
     /// Airlight of `dark` (before exposure).
     pub air: f32,
+    /// The whole frame's tonal range for process V18's Highlights (before exposure; [`Plan::hs_range`]).
+    pub hs_range: Option<hs_range::FrameRange>,
     pub masks: Vec<masks::Evaluated>,
     /// Output pixels per unit of the source long edge.
     pub px_per_long: f64,
@@ -441,6 +480,12 @@ pub fn native_output_size(src_w: usize, src_h: usize, s: &DevelopSettings) -> (f
 /// The geometric frame `render` uses for `src` (lens data, automatic CA estimate included).
 pub fn frame_for(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, apply_crop: bool) -> geometry::Frame {
     let mut frame = geometry::Frame::with_lens(src.width, src.height, s, apply_crop, info.lens.as_ref());
+    frame.native_size = info.native_size.or_else(|| {
+        let src_long = src.width.max(src.height);
+        let nl = info.native_long.filter(|&n| n > src_long && src_long > 0)?;
+        let scale = nl as f64 / src_long as f64;
+        Some((((src.width as f64 * scale).round() as usize).max(1), ((src.height as f64 * scale).round() as usize).max(1)))
+    });
     if s.optics.remove_ca && s.section_enabled("optics") {
         frame.add_lateral_ca(optics::estimate_lateral_ca(src));
         if apply_crop {
@@ -576,6 +621,7 @@ impl StageCache {
             for p in planes.chain(pl.texture.iter().map(|x| &x.1)).chain(pl.sharpen.iter().map(|x| &x.1)).chain(pl.dark.iter().map(|x| &x.1)) {
                 add(Arc::as_ptr(p) as usize, size(p));
             }
+            // the chroma plane of a Moiré or Noise mask is a whole colour image (#6007)
             if let Some((_, c)) = &pl.chroma {
                 add(Arc::as_ptr(c) as usize, size(c));
             }
@@ -666,6 +712,10 @@ pub(crate) fn hash_of(parts: impl std::hash::Hash) -> u64 {
 /// renderer and the GPU renderer (`lightcraft-gpu`), so both key their caches identically.
 pub struct Plan<'a> {
     pub settings: Cow<'a, DevelopSettings>,
+    /// The profile's imported look put something of its own in [`Self::settings`] ([`profiles::resolve`]): render-only
+    /// state of this resolution, which can't be read from the resolved settings (a look's point curve applies only
+    /// where the photo has none of its own, and the photo's own may equal it).
+    pub profile_look_applied: bool,
     pub frame: geometry::Frame,
     pub w: usize,
     pub h: usize,
@@ -678,6 +728,11 @@ pub struct Plan<'a> {
     /// Output pixels per pixel of the original photo ([`SourceInfo::native_long`], else the source
     /// buffer), at most 1: the scale of noise reduction, whose radii are in the original's pixels.
     pub detail_scale: f32,
+    /// The joint colour filter sees signed sensor noise before the render clamps to black (process V19).
+    pub signed_nr: bool,
+    /// The whole frame's noise at black, which the spots heal in while [`Self::signed_nr`] ([`black_noise`]); `None`
+    /// without spots or a measurement: they heal clamped at black, as before V19.
+    pub black: Option<f32>,
     /// Key of the resampled source (together with the source buffer's identity).
     pub geo: u64,
     /// Key of the white-balanced, retouched, denoised image (and of the planes computed from it).
@@ -698,6 +753,9 @@ pub struct Plan<'a> {
     pub eyes: Vec<redeye::EyeK>,
     /// The whole frame's dehaze airlight, for a windowed render (which can't see the whole frame).
     pub fixed_air: Option<f32>,
+    /// Highlights where it follows the frame ([`official_stages::hs_range`]): the whole frame's tonal range ([`hs_range`]), from a small render of it so that
+    /// every render of the photo (a window, a preview, an export) shares it.
+    pub hs_range: Option<hs_range::FrameRange>,
     /// A windowed render works on a larger window when spots reach into it (see
     /// [`spots::window_for_reads`]); this is the requested window inside the rendered one, which
     /// the result is cut to.
@@ -789,7 +847,7 @@ fn window_halos(
     work: PixelWindow,
 ) -> PixelWindow {
     // the lens blur reads around the window at every depth (after the spots' growth, before the halos below)
-    let mut work = lens_blur::window_for_reads(s, full_w, full_h, px_per_long, work);
+    let mut work = lens_blur::window_for_reads(s, masks::max_masks(frame, full_w, full_h), full_w, full_h, px_per_long, work);
     if local::joint_colour_nr(s)
         && let Some(params) = local::nrc_params(s, detail_scale)
     {
@@ -835,7 +893,8 @@ pub fn plan_kept<'a>(
     req: &RenderRequest,
     kept: Option<&Arc<spots_scale::FinalsStore>>,
 ) -> Plan<'a> {
-    let mut settings: Cow<'a, DevelopSettings> = match profiles::effective(s) {
+    let (resolved, profile_look_applied) = profiles::resolve(s, info);
+    let mut settings: Cow<'a, DevelopSettings> = match resolved {
         Cow::Borrowed(b) => upright::resolve(src, info, b),
         Cow::Owned(o) => Cow::Owned(upright::resolve(src, info, &o).into_owned()),
     };
@@ -845,15 +904,17 @@ pub fn plan_kept<'a>(
     // reads no source is never searched: issue #176)
     if req.window.is_some() && settings.spots.iter().any(|sp| sp.source_offset.is_none() && spots_scale::reads_source(sp)) {
         let source = spots_scale::fingerprint(src);
+        // (one small render for all of them, made for the first one searched)
+        let proxy = std::cell::OnceCell::new();
         let picked: Vec<Option<lightcraft_geom::Point>> = settings
             .spots
             .iter()
             .map(|sp| match sp.source_offset {
                 Some(o) => Some(o),
                 None if !spots_scale::reads_source(sp) => None,
-                None => {
-                    spots_scale::picked(spots_scale::pick_key(source, &settings, info, sp), || spots::pick_source(src, info, &settings, sp, None))
-                }
+                None => spots_scale::picked(spots_scale::pick_key(source, &settings, info, sp), || {
+                    proxy.get_or_init(|| spots::SourceProxy::new(src, info, &settings)).as_ref()?.pick(sp, None)
+                }),
             })
             .collect();
         for (sp, o) in settings.to_mut().spots.iter_mut().zip(picked) {
@@ -878,6 +939,19 @@ pub fn plan_kept<'a>(
     let mut fixed_air = None;
     let mut frame_context = None;
     let mut keep = None;
+    // a proxy of one fixed size whatever the output's, so a thumbnail, a preview, a window and an export share the range
+    let hs_range = hs_range::wanted(s).then(|| {
+        let (pw, ph) = RenderRequest::fit(hs_range::PROXY_EDGE, hs_range::PROXY_EDGE).size(&frame);
+        local::frame_range(src, info, s, &frame, pw.max(1), ph.max(1))
+    });
+    let hs_range = hs_range.flatten();
+    // (portrait retouching reads plain light, so with it on the samples are clamped after the white balance, as before V19)
+    let signed_nr = info.raw
+        && s.process.process() >= lightcraft_develop::Process::V19
+        && local::nr_params(s, detail_scale).1.is_some()
+        && local::nrc_params(s, detail_scale).is_some()
+        && !retouch_step::active(s);
+    let black = (signed_nr && !s.spots.is_empty()).then(|| black_noise(src, info, s, (&frame, full_w, full_h), spots_after_wb)).flatten();
     let mut spots_at = spots_scale::At::default();
     // (issue #176: a view keeps its spots' finished pixels per scale, and its LaMa fills for every scale)
     let spotted = req.depth == OutputDepth::U8 && !s.spots.is_empty();
@@ -886,7 +960,7 @@ pub fn plan_kept<'a>(
         spots_at.store = Some(store.clone());
         // (the source's fingerprint keeps photos apart: views share the store)
         let source = spots_scale::fingerprint(src);
-        let at_scale = spots_scale::key(info, s, &frame, (full_w, full_h), px_per_long, (src_long, native_long), spots_after_wb);
+        let at_scale = spots_scale::key(info, s, &frame, (full_w, full_h), px_per_long, (src_long, native_long), (spots_after_wb, black));
         spots_at.key = hash_of((at_scale, source));
         if s.spots.iter().any(spots_learned::is_learned) {
             spots_at.fill_base = spots_scale::fill_base(source, s, native_long);
@@ -953,7 +1027,7 @@ pub fn plan_kept<'a>(
     };
     let geo = hash_of((format!("{frame:?}"), w, h));
     let (wb_t, wb_tint) = local::effective_wb(info, s);
-    let eyes = redeye::resolve(src, &s.red_eye, s.orientation, &frame, w, h, px_per_long);
+    let eyes = redeye::resolve(src, s, &frame, w, h, px_per_long);
     let d = &s.detail;
     let learned = s.spots.iter().any(spots_learned::is_learned);
     // the keys of the linear stage for the image `place` names (the frame and size, or for `shape` the frame alone),
@@ -963,11 +1037,11 @@ pub fn plan_kept<'a>(
         let pre_retouch_key = hash_of((
             place,
             [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
-            // the process picks checked vs legacy Bradford WB and how spots heal (Update to Current Process, undo)
-            (local::checked_wb(s), (!s.spots.is_empty()).then(|| spots::HealMethod::of(s))),
+            // the process picks legacy, checked or bounded Bradford WB and how spots heal (Update to Current Process, undo)
+            (local::checked_wb(s), local::smooth_wb_tint(s), (!s.spots.is_empty()).then(|| spots::HealMethod::of(s))),
             format!("{:?}", s.spots),
             eyes,
-            // defringe runs in this stage (and stops when the Optics eye is off)
+            // defringe runs in this stage (and stops when the Optics eye is off), and Convert Negative
             format!("{:?}", s.optics),
             spots_keep::pre_spot_sections(s),
             // and the local tone mapping
@@ -977,8 +1051,8 @@ pub fn plan_kept<'a>(
             draft_lama,
             // and the size a learned fill sees its crops at
             learned.then_some(native_long),
-            // and the order of the Classic spots and the white balance (issue #184)
-            spots_after_wb && !s.spots.is_empty(),
+            // and the order of the Classic spots and the white balance (issue #184), and whether it keeps signed noise
+            (spots_after_wb && !s.spots.is_empty(), signed_nr),
         ));
         let pre_nr_key = hash_of((pre_retouch_key, retouch_step::key(s, info)));
         let nr_key = hash_of((
@@ -1014,7 +1088,7 @@ pub fn plan_kept<'a>(
             full.1,
             full.2,
             [wb_t, wb_tint, info.as_shot_temp, info.as_shot_tint].map(f64::to_bits),
-            local::checked_wb(s),
+            (local::checked_wb(s), local::smooth_wb_tint(s), signed_nr),
             format!("{:?}", s.optics),
             spots_keep::pre_spot_sections(s),
             local_tone::enabled(info, s),
@@ -1032,6 +1106,7 @@ pub fn plan_kept<'a>(
     let relight = relight::lit_for(info, s, tier);
     let mut plan = Plan {
         settings,
+        profile_look_applied,
         frame,
         w,
         h,
@@ -1039,6 +1114,8 @@ pub fn plan_kept<'a>(
         src_long,
         native_long,
         detail_scale,
+        signed_nr,
+        black,
         geo,
         lin_key,
         edge_lin_key,
@@ -1049,6 +1126,7 @@ pub fn plan_kept<'a>(
         noise_key,
         eyes,
         fixed_air,
+        hs_range,
         keep,
         mattes: info.mattes.clone(),
         draft: req.quality == Quality::Draft,
@@ -1172,8 +1250,8 @@ pub fn colour_noise_memo(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, memo: Op
             built
         }
     };
-    let noise = if lum.is_none() && !local_tone::enabled(info, s) {
-        noise_from_wb_tiles(&sampled, local::wb_matrix_for(info, s))
+    let noise = if lum.is_none() && !lin_needs_cpu_stage(info, s) {
+        noise_from_wb_tiles(&sampled, local::wb_matrix_for(info, s), p.signed_nr)
     } else {
         use rayon::prelude::*;
         let tiles: Vec<Rgb32f> = windows
@@ -1188,6 +1266,7 @@ pub fn colour_noise_memo(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, memo: Op
                     h: t.h,
                     eyes: Vec::new(),
                     fixed_air: None,
+                    hs_range: None,
                     keep: None,
                     mattes: None,
                     recolor: Vec::new(),
@@ -1200,13 +1279,14 @@ pub fn colour_noise_memo(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, memo: Op
                     frame_context: None,
                     ..*p
                 };
+                negative::apply_in(&mut img, s, Some(&tile.frame));
                 local_tone::apply(&mut img, info, &tile);
-                local::white_balance(&mut img, info, s);
-                local::apply_nr(&mut img, lum, None);
+                local::white_balance_for_nr(&mut img, info, s, p.signed_nr);
+                local::apply_luminance_nr(&mut img, lum);
                 img
             })
             .collect();
-        nrc_joint::noise_of_tiles(&tiles)
+        nrc_joint::noise_of_owned_tiles(tiles)
     };
     if let Some(t) = t {
         eprintln!("    nr colour noise model ({} tiles): {:.0} ms", sampled.len(), t.elapsed().as_secs_f64() * 1e3);
@@ -1214,22 +1294,99 @@ pub fn colour_noise_memo(src: &Rgb32f, info: &SourceInfo, p: &Plan<'_>, memo: Op
     Some(noise)
 }
 
+/// The noise at black of the whole frame, linear: the scale of the signed log the spot heal works in under process
+/// V19 ([`Plan::signed_nr`], [`spots::apply_signed`]), kept in [`Plan::black`]. Measured like [`colour_noise`], on the
+/// same fixed tiles of the frame (resampled), as the image the Classic spots are drawn on: the positive of a negative,
+/// before the white balance, or after it and the local tone mapping when `after_wb` ([`Plan::spots_after_wb`]). So every
+/// window of the frame heals alike, and in the default order Temperature and Tint leave it alone. It is the per-channel
+/// deviation of the fitted noise model (Y plus the mean of
+/// R−Y and B−Y) at the level where the signal equals its own noise, `c² = V(c)`. The intercept at
+/// black alone is often zero (shot noise dominates, the fit is a line through the origin), which
+/// would collapse the scale to the log floor while the shadows are really noisy; with a positive
+/// intercept and no slope this is that intercept's deviation. `None` when no tile gave samples to measure.
+///
+/// The last few are kept: a plan asks for it on every render.
+fn black_noise(
+    src: &Rgb32f,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    (full, fw, fh): (&geometry::Frame, usize, usize),
+    after_wb: bool,
+) -> Option<f32> {
+    static KEPT: Mutex<Vec<(u64, Option<f32>)>> = Mutex::new(Vec::new());
+    const MOST: usize = 32;
+    let wb = after_wb.then(|| (local::checked_wb(s), local::smooth_wb_tint(s)));
+    let key = hash_of((
+        spots_scale::fingerprint(src),
+        format!("{full:?}"),
+        (fw, fh),
+        spots_keep::pre_spot_sections(s).1,
+        (spots_keep::before_spots(info, s, after_wb), wb),
+    ));
+    if let Some((_, black)) = KEPT.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(k, _)| *k == key) {
+        return *black;
+    }
+    let black = black_noise_of(src, info, s, (full, fw, fh), after_wb);
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    kept.retain(|(k, _)| *k != key);
+    kept.push((key, black));
+    if kept.len() > MOST {
+        kept.remove(0);
+    }
+    black
+}
+
+/// [`black_noise`], measured.
+fn black_noise_of(
+    src: &Rgb32f,
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    (full, fw, fh): (&geometry::Frame, usize, usize),
+    after_wb: bool,
+) -> Option<f32> {
+    let windows = nrc_joint::tiles(fw, fh);
+    let sampled = full.sample_windows(src, fw, fh, &windows);
+    let tiles: Vec<Rgb32f> = windows
+        .into_iter()
+        .zip(sampled)
+        .map(|(t, mut img)| {
+            let frame = if (t.w, t.h) == (fw, fh) { full.clone() } else { full.window(fw, fh, t) };
+            negative::apply_in(&mut img, s, Some(&frame));
+            if after_wb {
+                local_tone::apply_in(&mut img, info, s, &frame);
+                local::white_balance_for_nr(&mut img, info, s, true);
+            }
+            img
+        })
+        .collect();
+    let n = nrc_joint::noise_of_tiles(&tiles);
+    if n.ymax.iter().all(|y| *y <= 0.0) {
+        return None;
+    }
+    // (V is non-decreasing and affine up to `ymax`, so the fixed-point iteration settles)
+    let var = |y: f32| n.var(0, y) + 0.5 * (n.var(1, y) + n.var(2, y));
+    let c = (0..64).fold(var(0.0).sqrt().max(1e-6), |c, _| var(c).sqrt());
+    Some(c).filter(|c| c.is_finite() && *c > 0.0)
+}
+
 /// Evaluate white balance + YUV + high-pass noise residuals directly on the strided sample pixels
 /// of `tiles` (bit-identical to `local::white_balance` + `nrc_joint::noise_of_tiles`, without
-/// cloning or transforming the ~95 % of pixels the stride skips).
-fn noise_from_wb_tiles(tiles: &[Rgb32f], wb: Option<[[f32; 3]; 3]>) -> nrc_joint::JointNoise {
+/// cloning or transforming the ~95 % of pixels the stride skips). `signed`: keep the negative half of the noise
+/// ([`Plan::signed_nr`], `local::white_balance_for_nr`).
+fn noise_from_wb_tiles(tiles: &[Rgb32f], wb: Option<[[f32; 3]; 3]>, signed: bool) -> nrc_joint::JointNoise {
     let total: usize = tiles.iter().map(Rgb32f::len).sum();
     let stride = nrc_joint::noise_sample_stride(total);
     let yuv_at = |tile: &Rgb32f, idx: usize| -> [f32; 3] {
         let Some(&p) = tile.data.get(idx) else { return [0.0; 3] };
         let c = match &wb {
             Some(m) => [
-                (m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2]).max(0.0),
-                (m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2]).max(0.0),
-                (m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2]).max(0.0),
+                m[0][0] * p[0] + m[0][1] * p[1] + m[0][2] * p[2],
+                m[1][0] * p[0] + m[1][1] * p[1] + m[1][2] * p[2],
+                m[2][0] * p[0] + m[2][1] * p[1] + m[2][2] * p[2],
             ],
-            None => [p[0].max(0.0), p[1].max(0.0), p[2].max(0.0)],
+            None => p,
         };
+        let c = if signed { c } else { c.map(|v| v.max(0.0)) };
         let y = lightcraft_color::luminance_2020(c);
         [y, c[0] - y, c[2] - y]
     };
@@ -1285,11 +1442,18 @@ fn noise_from_wb_tiles(tiles: &[Rgb32f], wb: Option<[[f32; 3]; 3]>) -> nrc_joint
     nrc_joint::noise_from_samples(samples)
 }
 
-/// Whether the scene-linear stage needs work only the CPU does (defringe, spot removal).
+/// Whether the scene-linear stage needs work only the CPU does (defringe, spot removal, Convert Negative).
 pub fn lin_needs_cpu(s: &DevelopSettings, info: &SourceInfo) -> bool {
     let o = &s.optics;
     let defringe = s.section_enabled("optics") && (o.defringe_purple_amount > 0.0 || o.defringe_green_amount > 0.0);
-    defringe || !s.spots.is_empty() || local_tone::enabled(info, s) || retouch_step::active(s)
+    defringe || !s.spots.is_empty() || lin_needs_cpu_stage(info, s) || retouch_step::active(s)
+}
+
+/// Whether a GPU render runs the whole scene-linear stage through [`lin_cpu`]: the camera's local
+/// tone mapping and Convert Negative are CPU-only and come before the white balance, so the
+/// stages after them cannot be split between the two.
+pub fn lin_needs_cpu_stage(info: &SourceInfo, s: &DevelopSettings) -> bool {
+    local_tone::enabled(info, s) || negative::enabled(s)
 }
 
 /// The white-balanced, defringed, retouched image (before noise reduction): the CPU part of the
@@ -1310,13 +1474,15 @@ pub fn lin_cpu_pre_retouch(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>) {
         return;
     }
     if !p.spots_after_wb {
+        // (which turns a negative into the positive first)
         spots_on_source(img, info, p);
         // (before the white balance: the gain's input is the as-shot development, as in the file)
         spots_keep::before_classic(img, info, p);
     } else {
+        negative::apply_in(img, s, Some(&p.frame));
         let done = learned_spots(img, info, p);
         spots_keep::before_classic(img, info, p);
-        spots::apply_except(img, &s.spots, &done, &p.frame, p.px_per_long, spots::HealMethod::of(s));
+        spots::apply_except(img, &s.spots, &done, &p.frame, p.px_per_long, spots::HealMethod::of(s), p.black);
     }
     redeye::apply(img, &p.eyes);
 }
@@ -1332,9 +1498,11 @@ fn learned_spots(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>) -> Vec<bool>
 }
 
 /// Every spot on the resampled source (issue #184's order): the LaMa ones, then the Classic ones on what they left.
+/// A negative becomes the positive before them.
 pub(crate) fn spots_on_source(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>) {
+    negative::apply_in(img, &p.settings, Some(&p.frame));
     let done = learned_spots(img, info, p);
-    spots::apply_except(img, &p.settings.spots, &done, &p.frame, p.px_per_long, spots::HealMethod::of(&p.settings));
+    spots::apply_except(img, &p.settings.spots, &done, &p.frame, p.px_per_long, spots::HealMethod::of(&p.settings), p.black);
 }
 
 /// The picture the AI Defringe model reads ([`lightcraft_denoise::defringe`], docs/ai-defringe.md): `s` rendered for
@@ -1350,6 +1518,7 @@ pub fn defringe_tap(src: &Rgb32f, info: &SourceInfo, s: &DevelopSettings, req: &
     let plan = plan(src, info, &rendition, req);
     let mut img = plan.frame.sample(src, plan.w, plan.h);
     // `lin_cpu` up to the Defringe stage: retouching and red-eye come after it
+    negative::apply_in(&mut img, &plan.settings, Some(&plan.frame));
     local_tone::apply(&mut img, info, &plan);
     local::white_balance(&mut img, info, &plan.settings);
     (img, plan.frame)
@@ -1453,6 +1622,12 @@ fn lap(what: &str, t: &mut Option<std::time::Instant>) {
     }
 }
 
+/// Run the whole-frame CPU stages of an existing render plan, including mask
+/// evaluation. A GPU finish can then consume arbitrary rows without halos.
+pub fn prepare_for_finish(src_img: &Rgb32f, info: &SourceInfo, plan: &Plan<'_>, req: &RenderRequest) -> Prepared {
+    prepare_cpu(&Src::Borrowed(src_img), info, plan, req, None, false, &mut None).prep
+}
+
 /// [`prepare_cpu`]'s result.
 struct PreparedCpu {
     prep: Prepared,
@@ -1542,6 +1717,10 @@ fn prepare_cpu(
             }
             retouch_step::apply(&mut img, info, plan);
             if draft_fast_colour_nr(plan) {
+                // (the quick blur works on each pixel's own chromaticity, which noise below black has none of)
+                if plan.signed_nr {
+                    local::clamp_after_nr(&mut img);
+                }
                 let (lum, col) = local::nr_params(s, detail_scale);
                 local::apply_nr(&mut img, lum, col);
             } else {
@@ -1552,6 +1731,9 @@ fn prepare_cpu(
                     }
                 }
                 local::denoise(&mut img, s, detail_scale, colour_noise.as_ref().map(|c| &c.1));
+            }
+            if plan.signed_nr {
+                local::clamp_after_nr(&mut img);
             }
             lens_blur::apply_with(&mut img, s, frame, px_per_long, plan.mattes.as_deref(), plan.lens_subject.as_deref());
             (Arc::new(img), lin_key)
@@ -1580,6 +1762,7 @@ fn prepare_cpu(
     if let Some(a) = plan.fixed_air {
         prep.air = a;
     }
+    prep.hs_range = plan.hs_range;
     prep.recolor.clone_from(&plan.recolor);
     let ev = s.light.exposure as f32;
     let split_key = |m: &lightcraft_develop::Mask| decontam::split_key(lin_key, masks::alpha_key(m, keys, ev), px_per_long);
@@ -1628,8 +1811,6 @@ fn render_impl(
     let src_img = src.image();
     let plan = plan_kept(src_img, info, s, req, cache.map(|c| &c.spot_finals));
     let PreparedCpu { prep, overlay_pre } = prepare_cpu(&src, info, &plan, req, cache, alphas_out.is_some(), &mut t);
-    let frame = &plan.frame;
-    let s = &*plan.settings;
     let depth_field = plan.depth.as_ref().map(|d| d.field.as_ref());
     if let Some(job) = alphas_out {
         let signature = masks::planes_signature(&plan, src_img as *const Rgb32f as usize, job.ask.want);
@@ -1668,10 +1849,10 @@ fn render_impl(
         return Rendered { histogram: Histogram::of_srgb8(&none), image: none, deep: None };
     }
     if let Some(input) = input {
-        return curve_input::finish(&prep, s, frame, info, req, input);
+        return curve_input::finish(&prep, &plan, info, req, input);
     }
     if req.depth != OutputDepth::U8 {
-        let deep = finish::finish_deep(&prep, s, frame, info, req);
+        let deep = finish::finish_deep(&prep, &plan, info, req);
         let deep = match plan.keep {
             Some(k) => deep.crop(k.x, k.y, k.w, k.h),
             None => deep,
@@ -1681,7 +1862,7 @@ fn render_impl(
         lap("finish (deep)", &mut t);
         return Rendered { image, histogram, deep: Some(deep) };
     }
-    let image = finish::finish(&prep, s, frame, info, req);
+    let image = finish::finish(&prep, &plan, info, req);
     lap("finish", &mut t);
     let cut = |i: &Rgba8| match plan.keep {
         Some(k) => i.crop(k.x, k.y, k.w, k.h),
@@ -1725,6 +1906,12 @@ fn color_range_space(
     let plan = plan(src, info, &rendition, req);
     let mut img = plan.frame.sample(src, plan.w, plan.h);
     lin_cpu(&mut img, info, &plan);
+    if plan.signed_nr {
+        // Signed samples are clamped to black only after noise reduction, as the render does: clamped first, the
+        // noise of a dark area no longer averages out and tints the picked colour (#5639).
+        local::denoise(&mut img, &plan.settings, plan.detail_scale, colour_noise(src, info, &plan).as_ref());
+        local::clamp_after_nr(&mut img);
+    }
     let to_out = plan.frame.norm_to_out(plan.w, plan.h);
     let gain = (plan.settings.light.exposure as f32).exp2();
     let labs = img.data.iter().map(|c| lightcraft_color::perceptual::oklab_from_2020(masks::tonemap_for_select(c.map(|v| v * gain)))).collect();
@@ -1883,6 +2070,8 @@ fn plan_preserves_matching_box_size() {
 }
 
 #[cfg(test)]
+mod color_table_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_color_swap_render;
@@ -1934,6 +2123,8 @@ mod tests_retouch_teeth_lips;
 mod tests_sharpen;
 #[cfg(test)]
 mod tests_sharpen_mask;
+#[cfg(test)]
+mod tests_signed_retouch;
 #[cfg(test)]
 mod tests_slider_strength;
 #[cfg(test)]

@@ -89,7 +89,33 @@ fn compare_external155_swap_real_press_release_preserves_active_pin_and_navigati
     assert_eq!(h.app.canvas_rect, canvas);
     assert_eq!(h.app.ui.view, ViewMode::Compare);
     assert_eq!(h.app.session.undo.len(), undo);
-    assert!(!craft::ui::runtime::overlay::any_open(&h.view.ctx, craft::ui::runtime::overlay::OpenFilter::Any));
+    assert!(!crate::dialogs::popup_open(&h.view.ctx), "the menu closed");
+}
+
+#[test]
+fn compare_top_bottom_reflows_the_same_pair_and_keeps_navigation() {
+    let (mut h, ids) = setup();
+    let panes = |h: &Headless| [0u8, 1].map(|i| h.view.ctx.read_response(egui::Id::unique(("cull-tile", i, ids[i as usize]))).unwrap().interact_rect);
+    let before = snapshot(&h);
+    let [left, right] = panes(&h);
+    assert!(left.right() < right.left());
+    open(&mut h, ids[1], "compare:topBottom");
+    ask(&mut h, "ui.clickWidget", json!({"id": "compare:topBottom"}));
+    let [top, bottom] = panes(&h);
+    assert!(top.bottom() < bottom.top());
+    assert!(top.width() > left.width() && bottom.width() > right.width());
+    assert_eq!(snapshot(&h), before);
+    assert_eq!(crate::menus::menubar::checked(&h.app, "compare.topBottom"), Some(true));
+
+    // An explicit choice is idempotent and a malformed one must not flip the layout.
+    let cmd = "compare.topBottom";
+    assert_eq!(h.app.run(cmd, json!({"on": true})).unwrap()["on"], true);
+    assert!(h.app.run(cmd, json!({"on": 0})).is_err());
+    h.step();
+    assert_eq!(panes(&h), [top, bottom]);
+    ask(&mut h, "engine.execute", json!({"command": cmd, "params": {"on": false}}));
+    assert_eq!(panes(&h), [left, right]);
+    assert_eq!(snapshot(&h), before);
 }
 
 #[test]
@@ -107,7 +133,7 @@ fn compare_external155_make_select_actual_click_advances_exactly_once() {
     assert_eq!(h.app.ui.pan, (7.0, -5.0));
     assert_eq!(h.app.canvas_rect, canvas);
     assert_eq!(h.app.session.undo.len(), undo);
-    assert!(!craft::ui::runtime::overlay::any_open(&h.view.ctx, craft::ui::runtime::overlay::OpenFilter::Any));
+    assert!(!crate::dialogs::popup_open(&h.view.ctx), "the menu closed");
 }
 
 #[test]
@@ -144,7 +170,7 @@ fn compare_external155_clear_reference_keyboard_activation_keeps_active_selectio
     assert_eq!(h.app.ui.zoom, Zoom::Percent(100.0));
     assert_eq!(h.app.ui.pan, (7.0, -5.0));
     assert_eq!(h.app.session.undo.len(), undo);
-    assert!(!craft::ui::runtime::overlay::any_open(&h.view.ctx, craft::ui::runtime::overlay::OpenFilter::Any));
+    assert!(!crate::dialogs::popup_open(&h.view.ctx), "the menu closed");
 }
 
 #[test]
@@ -157,7 +183,7 @@ fn compare_external155_escape_cancels_both_menus_without_retargeting_photos() {
         open(&mut h, photo, row);
         ask(&mut h, "ui.key", json!({"key": "Escape"}));
         assert_eq!(snapshot(&h), before, "opening and cancelling is not an action");
-        assert!(!craft::ui::runtime::overlay::any_open(&h.view.ctx, craft::ui::runtime::overlay::OpenFilter::Any));
+        assert!(!crate::dialogs::popup_open(&h.view.ctx), "the menu closed");
         assert!(!h.app.widgets.iter().any(|(id, _)| id == row), "dismissed rows are no longer targets");
         let stale = h.request("ui.clickWidget", json!({"id": row}), WAIT);
         assert_eq!(stale["ok"], false, "a dismissed target must not run: {stale}");
@@ -220,7 +246,7 @@ fn compare_cancel_replace_candidate_then_promote_uses_new_pair_and_keeps_referen
     open(&mut h, ids[1], "compare:makeSelect");
     ask(&mut h, "ui.key", json!({"key": "Escape"}));
     assert_eq!(snapshot(&h), before);
-    assert!(!craft::ui::runtime::overlay::any_open(&h.view.ctx, craft::ui::runtime::overlay::OpenFilter::Any));
+    assert!(!crate::dialogs::popup_open(&h.view.ctx), "the menu closed");
 
     // Change the candidate through the filmstrip, not by assigning the pair in the test.
     ask(&mut h, "ui.clickWidget", json!({"id": format!("film:{}", ids[2])}));
@@ -239,5 +265,5 @@ fn compare_cancel_replace_candidate_then_promote_uses_new_pair_and_keeps_referen
     assert_eq!(h.app.ui.pan, (7.0, -5.0));
     assert_eq!(h.app.ui.zoom, Zoom::Percent(100.0));
     assert_eq!(snapshot(&h)["undo"], before["undo"]);
-    assert!(!craft::ui::runtime::overlay::any_open(&h.view.ctx, craft::ui::runtime::overlay::OpenFilter::Any));
+    assert!(!crate::dialogs::popup_open(&h.view.ctx), "the menu closed");
 }

@@ -39,7 +39,8 @@ pub(crate) fn fit_base_tone(reference: &BaseReference, orientation: lightcraft_g
     }
     let sensor = fit(base, PROXY, PROXY, Filter::Box);
     let upright = reference_at(&upright, &sensor);
-    let bright = HighlightCheck { pairs: highlights(&sensor, &upright), dro: reference.dro, grey: false };
+    // (the clipped pixels and the JPEG's primaries are read only by the partial look's second attempt, never here)
+    let bright = HighlightCheck { jpeg_space: None, pairs: highlights(&sensor, &upright), clipped: Vec::new(), dro: reference.dro, grey: false };
     let colour = Some((Mat3::IDENTITY, None));
     let look = TONE_FITS.iter().find_map(|&tone| {
         [false, true].into_iter().find_map(|away_from_edges| {

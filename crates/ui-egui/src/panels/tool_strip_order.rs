@@ -79,7 +79,7 @@ impl Tool {
         match self {
             Tool::Presets => "Presets",
             Tool::Edit => "Edit",
-            Tool::Crop => "Crop & Rotate",
+            Tool::Crop => "Crop & Geometry",
             Tool::Remove => "Remove",
             Tool::Masking => "Masking",
             Tool::RedEye => "Red Eye",
@@ -283,30 +283,46 @@ pub fn drop_before(placed: &[(Tool, Rect)], y: f32) -> Option<Tool> {
 /// The right-click menu items of an icon: Move Up, Move Down, Reset Order. Widgets
 /// `toolStripMenu:moveUp`, `:moveDown` and `:reset`.
 pub fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, tool: Tool) {
+    use crate::widgets::{menu_divider, menu_row};
     let mut run = None;
     for (up, label, widget) in [(true, "Move Up", "toolStripMenu:moveUp"), (false, "Move Down", "toolStripMenu:moveDown")] {
-        let item = ui.add_enabled(app.ui.tool_strip.can_move(tool, up), egui::Button::new(crate::i18n::tr(label)));
-        register(ui, widget, item.rect);
-        if item.clicked() {
+        if menu_row(ui, widget, Some(widget), crate::i18n::tr(label), None, false, app.ui.tool_strip.can_move(tool, up)) {
             run = Some(("view.toolStripMove", json!({"tool": tool.id(), "direction": if up { "up" } else { "down" }})));
         }
     }
     if let Some(command) = crate::keybinds::context::command_for_widget(&format!("icon:{}", tool.id())) {
-        ui.separator();
-        crate::keybinds::context::assign_item(ui, command);
+        menu_divider(ui);
+        crate::keybinds::context::assign_row(ui, command);
     }
-    ui.separator();
-    let reset = ui.add_enabled(!app.ui.tool_strip.is_default(), egui::Button::new(crate::i18n::tr("Reset Order")));
-    register(ui, "toolStripMenu:reset", reset.rect);
-    if reset.clicked() {
+    menu_divider(ui);
+    let reset = "toolStripMenu:reset";
+    if menu_row(ui, reset, Some(reset), crate::i18n::tr("Reset Order"), None, false, !app.ui.tool_strip.is_default()) {
         run = Some(("view.toolStripReset", json!({})));
     }
-    if let Some((id, params)) = run {
-        if let Err(e) = app.run(id, params) {
-            app.toast(ui.ctx(), e);
-        }
-        ui.close();
+    if let Some((id, params)) = run
+        && let Err(e) = app.run(id, params)
+    {
+        app.toast(ui.ctx(), e);
     }
+}
+
+/// Whether a press on `icon` has just become a drag, a disabled icon's too. The button itself only takes clicks, so the
+/// drag is read from the pointer, once per press: a drag given up with Esc stays given up.
+pub fn drag_began(ui: &egui::Ui, icon: &egui::Response) -> bool {
+    let press = ui.input(|i| {
+        let p = &i.pointer;
+        (p.primary_down() && p.is_decidedly_dragging()).then(|| (p.press_origin(), p.press_start_time()))
+    });
+    let Some((Some(origin), Some(started))) = press else { return false };
+    if !icon.interact_rect.contains(origin) || ui.ctx().layer_id_at(origin) != Some(icon.layer_id) {
+        return false;
+    }
+    let seen = egui::Id::unique("tool-strip-drag-press");
+    if ui.data(|d| d.get_temp::<f64>(seen)) == Some(started) {
+        return false;
+    }
+    ui.data_mut(|d| d.insert_temp(seen, started));
+    true
 }
 
 /// While an icon is dragged: a line shows where it would go, releasing over the strip moves it

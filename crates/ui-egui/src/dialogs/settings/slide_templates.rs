@@ -9,6 +9,7 @@
 //! update it with the current settings, rename, export or delete it; a built-in to export it.
 //! Every action goes through a `slideshow.templates.*` command.
 
+use craft::theme::TypeRole;
 use craft::theme::Variant;
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Props as _, Show as _, ShowContainer as _};
@@ -190,7 +191,7 @@ fn plain_row(
         painter.rect_stroke(rect.shrink(0.5), 3.0, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
     }
     let colour = if current { t.text } else { t.text_label };
-    painter.text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, name, t.font(12.0), colour);
+    painter.text(rect.left_center() + vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, name, Tokens::role(ui, TypeRole::Body), colour);
     if ui.is_enabled() && face.clicked() {
         apply(app, ctx, &tpl.id, name);
     }
@@ -245,8 +246,9 @@ fn menu(app: &mut LightcraftApp, ui: &mut egui::Ui, tpl: &Template, name: &str) 
 
 /// A group heading inside the browser.
 fn group(ui: &mut egui::Ui, t: &Tokens, text: &str) {
-    ui.add_space(2.0);
-    ui.label(RichText::new(crate::i18n::tr(text)).size(11.0).color(t.text_dim));
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
+    ui.add_space(gap.tight);
+    ui.label(RichText::new(crate::i18n::tr(text)).font(Tokens::role(ui, TypeRole::Caption)).color(t.text_dim));
 }
 
 /// The Templates section.
@@ -278,7 +280,8 @@ pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     set_hovered(&ctx, over);
 
     // save the current settings as a new template
-    ui.add_space(4.0);
+    let gap = craft::ui::runtime::env::Env::of(ui).tokens.space.gap;
+    ui.add_space(gap.row);
     ui.horizontal(|ui| {
         let mem = egui::Id::unique("settingsSlideshowTemplateNewName");
         let mut name: String = ui.data(|d| d.get_temp(mem)).unwrap_or_default();
@@ -317,10 +320,10 @@ pub fn section(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens) {
     }
     // files that couldn't be read
     for p in listing.problems.iter().take(4) {
-        ui.label(RichText::new(crate::i18n::tr_format!("Skipped {problem}", problem = p)).size(11.0).color(t.caution));
+        ui.label(RichText::new(crate::i18n::tr_format!("Skipped {problem}", problem = p)).font(Tokens::role(ui, TypeRole::Caption)).color(t.caution));
     }
     if listing.problems.len() > 4 {
         let more = listing.problems.len() - 4;
-        ui.label(RichText::new(crate::i18n::tr_format!("…and {more} more", more = more)).size(11.0).color(t.caution));
+        ui.label(RichText::new(crate::i18n::tr_format!("…and {more} more", more = more)).font(Tokens::role(ui, TypeRole::Caption)).color(t.caution));
     }
 }

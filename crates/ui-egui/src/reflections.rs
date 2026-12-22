@@ -114,6 +114,7 @@ fn install(app: &mut LightcraftApp, p: &Value) -> Result<Value, String> {
                 Some(p) => p,
                 None => return Ok(Value::Null),
             },
+            Picked::Failed(e) => return Err(format!("the folder dialog couldn't open: {e}")),
             Picked::Later | Picked::Unavailable => return Ok(Value::Null),
         },
     };

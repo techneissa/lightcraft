@@ -9,8 +9,8 @@ use lightcraft_raster::resample::{Filter, weights};
 
 use crate::ctx::{Buf, groups2};
 use crate::render::{
-    BOX_DIRECT_MAX, Cx, JointBand, box_chunk, gaussian_at, guided_at, guided_coeffs_at, joint_band, joint_halo, map, median_hv, nrcj, pack_taps,
-    resize_with,
+    BOX_DIRECT_MAX, Cx, JointBand, box_chunk, clamp_rgb, gaussian_at, guided_at, guided_coeffs_at, joint_band, joint_halo, map, median_hv, nrcj,
+    pack_taps, resize_with,
 };
 
 /// `[x0, y0, x1, y1)` in pixels of the whole image.
@@ -309,7 +309,7 @@ fn colour_joint(cx: &mut Cx<'_>, part: &Part<'_>, plan: &Plan<'_>, noise: Option
 }
 
 /// Noise reduction (`render::denoise`) of the image `part` (3 channels), for `out`; `noise`: the whole frame's noise
-/// model of the joint colour NR, as `render::denoise` takes it.
+/// model of the joint colour NR, as `render::denoise` takes it. Signed samples are clamped where it clamps them.
 pub(crate) fn denoise(cx: &mut Cx<'_>, part: &Part<'_>, plan: &Plan<'_>, noise: Option<&JointNoise>, out: &Rect) -> Option<Buf> {
     let whole = (plan.w, plan.h);
     let (lum, col) = local::nr_params(&plan.settings, plan.detail_scale);
@@ -324,11 +324,12 @@ pub(crate) fn denoise(cx: &mut Cx<'_>, part: &Part<'_>, plan: &Plan<'_>, noise: 
     };
     let r0 = lum.map_or(r1, |nr| grow(&r1, twice(gauss_reach(nr.sigma, whole)), whole));
     let img0 = cut(cx, part, &r0)?;
+    let img0 = if plan.signed_nr && lightcraft_pipeline::draft_fast_colour_nr(plan) { clamp_rgb(cx, &img0, area(&r0)) } else { img0 };
     let img1 = match lum {
         Some(nr) => {
             let n0 = area(&r0);
             let l = cx.gpu.buffer(n0);
-            map(cx, "log_lum_k", n0, &[], [Some(&img0), None, None], &l);
+            map(cx, "log_lum_pos_k", n0, &[], [Some(&img0), None, None], &l);
             let f = guided(cx, &Part { buf: &l, at: r0, nc: 1 }, whole, nr.sigma, nr.eps, &r1)?;
             let img = cut(cx, &Part { buf: &img0, at: r0, nc: 3 }, &r1)?;
             let l = cut(cx, &Part { buf: &l, at: r0, nc: 1 }, &r1)?;
@@ -338,10 +339,8 @@ pub(crate) fn denoise(cx: &mut Cx<'_>, part: &Part<'_>, plan: &Plan<'_>, noise: 
         }
         None => img0,
     };
-    if joint.is_some() {
-        return colour_joint(cx, &Part { buf: &img1, at: r1, nc: 3 }, plan, noise, out);
-    }
-    match col {
+    let done = match col {
+        _ if joint.is_some() => colour_joint(cx, &Part { buf: &img1, at: r1, nc: 3 }, plan, noise, out),
         Some(nr) => {
             let n1 = area(&r1);
             let chroma = cx.gpu.buffer(n1 * 3);
@@ -354,7 +353,8 @@ pub(crate) fn denoise(cx: &mut Cx<'_>, part: &Part<'_>, plan: &Plan<'_>, noise: 
             Some(o)
         }
         None => cut(cx, &Part { buf: &img1, at: r1, nc: 3 }, out),
-    }
+    }?;
+    Some(if plan.signed_nr { clamp_rgb(cx, &done, area(out)) } else { done })
 }
 
 /// A pointwise `map` kernel `k` (`nc_in` channels in, `nc_out` out) on the rectangle `r` of the whole image `src`.

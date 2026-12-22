@@ -59,6 +59,70 @@ fn open_ring(h: &mut Headless) {
 }
 
 #[test]
+fn task_transitions_wake_an_idle_window_but_progress_does_not() {
+    let h = activity_only();
+    let ctx = &h.view.ctx;
+    let (wake, requests) = std::sync::mpsc::channel();
+    ctx.set_request_repaint_callback(move |info| {
+        if info.viewport_id == egui::ViewportId::ROOT && info.delay.is_zero() {
+            let _ = wake.send(());
+        }
+    });
+    let settle = || {
+        for _ in 0..3 {
+            let _ = ctx.run_logic(&egui::RawInput::default(), |_| {});
+        }
+        requests.try_iter().for_each(drop);
+    };
+    settle();
+    let task = h.app.session.activity.start("export", "Exporting", Cancel::Yes);
+    assert!(requests.try_recv().is_ok(), "start");
+    settle();
+    task.progress(1, 10);
+    task.detail("first file");
+    assert!(requests.try_recv().is_err(), "counts and details wait for the next progress frame");
+    h.app.session.activity.cancel(task.id()).unwrap();
+    assert!(requests.try_recv().is_ok(), "cancel");
+    settle();
+    std::thread::spawn(move || drop(task)).join().unwrap();
+    assert!(requests.try_recv().is_ok(), "the worker finished");
+}
+
+/// (fork) The ring turns while no task knows its total; once it follows a count it only asks for a frame at the pace the
+/// counts are read, as upstream's bars do.
+#[test]
+fn a_known_total_does_not_keep_the_ring_drawing_fast() {
+    let mut h = activity_only();
+    let task = h.app.session.activity.start("export", "Exporting", Cancel::Yes);
+    wait_visible(&mut h);
+    let ctx = h.view.ctx.clone();
+    let mut time = h.time();
+    let mut delay = |app: &mut LightcraftApp| {
+        let mut after = Duration::ZERO;
+        // Let the ring settle before looking at what it schedules.
+        for _ in 0..5 {
+            time += 1.0;
+            let raw = egui::RawInput { time: Some(time), ..Default::default() };
+            let mut out = ctx.run_ui(raw, |ui| {
+                crate::panels::activity::poll(app, ui.ctx());
+                let tasks = crate::panels::activity_ring::tasks(app);
+                let t = crate::theme::Tokens::get(ui.ctx());
+                let bar = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 40.0));
+                crate::panels::activity_ring::show(app, ui, &t, bar, 20.0, &tasks);
+            });
+            out.textures_delta.clear();
+            after = out.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        after
+    };
+    let sweeping = delay(&mut h.app);
+    task.progress(1, 5);
+    let counted = delay(&mut h.app);
+    assert!(!counted.is_zero() && counted < Duration::MAX, "progress asks for a future frame");
+    assert!(counted > sweeping, "a counted ring draws less often than a turning one: {counted:?} vs {sweeping:?}");
+}
+
+#[test]
 fn the_ring_appears_after_half_a_second_and_cancels_by_click() {
     let mut h = activity_only();
     let g = h.app.session.activity.start("export", "Exporting", Cancel::Yes);
@@ -698,6 +762,35 @@ fn model_work_is_listed_by_the_ring_with_its_detail() {
     assert!(crate::panels::activity_ring::line(&ring[0]).contains("Sapiens2"), "the ring names what the task is on");
     assert!(ring[0].cancellable, "its ✕ is in the ring's list");
 }
+
+#[test]
+fn a_stopped_preview_build_reports_progress_and_failures() {
+    use lightcraft_engine::cmd::previews::PreviewBuild;
+    use std::sync::{Arc, atomic::Ordering};
+
+    let mut h = activity_only();
+    let ctx = h.view.ctx.clone();
+    for (what, background, failed) in [("", false, 1), ("smart previews", false, 1), ("", true, 0)] {
+        let mut build = PreviewBuild::default();
+        build.total = 7;
+        build.what = what;
+        build.background = background;
+        build.done.store(3, Ordering::Relaxed);
+        build.failed.store(failed, Ordering::Relaxed);
+        let build = Arc::new(build);
+        h.app.session.preview_build = Some(build.clone());
+
+        h.app.session.execute("library.cancelPreviews", &json!({})).unwrap();
+        build.finished.store(true, Ordering::Release);
+        h.app.tick_preview_builds(&ctx);
+
+        let toast = h.app.ui.toast.take().expect("a stopped explicit build reports its progress").0;
+        let label = if what.is_empty() { "previews" } else { what };
+        assert!(toast.starts_with(&format!("Stopped ({label}): 3 photos processed")), "{toast}");
+        assert_eq!(toast.contains("1 couldn't be rendered"), failed > 0);
+    }
+}
+
 /// Given a preview build running and another waiting in line behind it, then the ring lists the running build only,
 /// and the waiting one starts by itself, in a frame, when the build ahead of it ends.
 #[test]

@@ -50,7 +50,13 @@ pub(crate) enum DeltaOp {
     Develop { id: PhotoId, patch: Patch, label: String, edited: Option<String> },
     /// `PushHistory` of a step whose settings are `base`.
     #[serde(rename = "patchPush")]
-    Push { id: PhotoId, label: String, base: StepBase },
+    Push {
+        id: PhotoId,
+        label: String,
+        base: StepBase,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        start: bool,
+    },
     /// `SetHistory`: each step kept from the photo's History before the record, or new.
     #[serde(rename = "patchHistory")]
     History { id: PhotoId, steps: Vec<StepRef> },
@@ -77,7 +83,12 @@ pub(crate) enum StepRef {
     Keep { from: usize, len: usize },
     /// A new step: the settings of the step before it in the list (the photo's settings before
     /// the record, for the first) patched.
-    New { label: String, patch: Patch },
+    New {
+        label: String,
+        patch: Patch,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        start: bool,
+    },
 }
 
 /// Parse a record's op. `Err` is a body this version can't read (written by a newer build, as
@@ -174,11 +185,11 @@ impl Pass<'_> {
             }
             Op::PushHistory { id, step } => {
                 if set.get(id).is_some_and(|s| Arc::ptr_eq(s, &step.settings)) {
-                    return LogOp::Delta(DeltaOp::Push { id: *id, label: step.label.clone(), base: StepBase::Develop });
+                    return LogOp::Delta(DeltaOp::Push { id: *id, label: step.label.clone(), base: StepBase::Develop, start: step.start });
                 }
                 let before = self.photo(*id).map(|p| p.develop.clone());
                 match before.and_then(|b| self.patch(&b, &step.settings)) {
-                    Some(p) => LogOp::Delta(DeltaOp::Push { id: *id, label: step.label.clone(), base: StepBase::Patch(p) }),
+                    Some(p) => LogOp::Delta(DeltaOp::Push { id: *id, label: step.label.clone(), base: StepBase::Patch(p), start: step.start }),
                     None => plain(),
                 }
             }
@@ -200,7 +211,9 @@ impl Pass<'_> {
         for (i, s) in p.history.iter().enumerate() {
             at.entry(Arc::as_ptr(&s.settings) as usize).or_default().push(i);
         }
-        let same = |i: usize, s: &HistoryStep| p.history.get(i).is_some_and(|c| Arc::ptr_eq(&c.settings, &s.settings) && c.label == s.label);
+        let same = |i: usize, s: &HistoryStep| {
+            p.history.get(i).is_some_and(|c| Arc::ptr_eq(&c.settings, &s.settings) && c.label == s.label && c.start == s.start)
+        };
         let mut out: Vec<StepRef> = Vec::new();
         let mut prev = p.develop.clone();
         for s in history {
@@ -211,7 +224,7 @@ impl Pass<'_> {
             } else if let Some(i) = at.get(&(Arc::as_ptr(&s.settings) as usize)).and_then(|v| v.iter().copied().find(|i| same(*i, s))) {
                 out.push(StepRef::Keep { from: i, len: 1 });
             } else {
-                out.push(StepRef::New { label: s.label.clone(), patch: self.patch(&prev, &s.settings)? });
+                out.push(StepRef::New { label: s.label.clone(), patch: self.patch(&prev, &s.settings)?, start: s.start });
             }
             prev = s.settings.clone();
         }
@@ -368,14 +381,14 @@ impl Replay {
                 set.insert(id, settings.clone());
                 Op::SetDevelop { id, settings, label, edited }
             }
-            DeltaOp::Push { id, label, base } => {
+            DeltaOp::Push { id, label, base, start } => {
                 let settings = match base {
                     StepBase::Develop => {
                         set.get(&id).cloned().ok_or_else(|| format!("photo {}: a History step names settings the record doesn't set", id.0))?
                     }
                     StepBase::Patch(p) => self.patched(&Self::develop(catalog, id)?, &p)?,
                 };
-                Op::PushHistory { id, step: HistoryStep { label, settings } }
+                Op::PushHistory { id, step: HistoryStep { label, settings, start } }
             }
             DeltaOp::History { id, steps } => {
                 let p = catalog.photo(id).ok_or_else(|| format!("no photo {}", id.0))?;
@@ -390,9 +403,9 @@ impl Replay {
                                 .ok_or_else(|| format!("photo {}: History steps {from}+{len} of {} kept", id.0, p.history.len()))?;
                             history.extend_from_slice(kept);
                         }
-                        StepRef::New { label, patch } => {
+                        StepRef::New { label, patch, start } => {
                             let settings = self.patched(&prev, &patch)?;
-                            history.push(HistoryStep { label, settings });
+                            history.push(HistoryStep { label, settings, start });
                         }
                     }
                     if let Some(last) = history.last() {

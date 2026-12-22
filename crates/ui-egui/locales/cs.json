@@ -2762,5 +2762,6 @@
   "Eyes Closed": "Eyes Closed",
   "Eyes Out of Focus": "Eyes Out of Focus",
   "Reject Suggested Photos": "Reject Suggested Photos",
-  "Swap With": "Nahradit čím"
+  "Swap With": "Nahradit čím",
+  "Subject used basic detection. Install the SAM 3 model for better results.": "Objekt bylo vybráno základní detekcí. Pro lepší výsledky nainstalujte model SAM 3."
 }

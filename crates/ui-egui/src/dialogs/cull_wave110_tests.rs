@@ -38,7 +38,7 @@ fn type_value(h: &mut Headless, id: &str, text: &str) {
     for key in ["a", "Backspace"] {
         assert_eq!(h.request("ui.key", json!({"key": key, "cmd": key == "a"}), T)["ok"], true);
     }
-    assert_eq!(h.request("ui.text", json!({"text": text}), T)["ok"], true);
+    assert_eq!(h.request("ui.text", json!({"text": crate::tests::region_number(text)}), T)["ok"], true);
     assert_eq!(h.request("ui.key", json!({"key": "Enter"}), T)["ok"], true);
     settle(h);
 }

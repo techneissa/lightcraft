@@ -3,7 +3,7 @@
 //! "Subject Mask 1" and adding a Subject gives "Subject Mask 1" again, never a duplicate. A name the user typed, or a
 //! saved mask's, is never touched.
 
-use lightcraft_develop::{Mask, MaskShape};
+use lightcraft_develop::{Mask, MaskComponent, MaskShape};
 
 /// What a mask kind (the `kind` of `mask.add`) is called in a generated name; the same words as the Create New Mask
 /// tiles.
@@ -45,6 +45,23 @@ pub fn kind_of(shape: &MaskShape) -> &'static str {
     }
 }
 
+/// The kind a part is named by: [`kind_of`] its shape, but Subject, Background or Sky for the Describe selections that
+/// stand for one ([`crate::segment::SUBJECT_PROMPT`], inverted for Background, and `sky`; official LightCraft stores
+/// those tiles that way).
+fn part_kind(c: &MaskComponent) -> &'static str {
+    match &c.shape {
+        MaskShape::Prompt { text, .. } if text == "sky" => "sky",
+        MaskShape::Prompt { text, .. } if text == crate::segment::SUBJECT_PROMPT => {
+            if c.invert {
+                "background"
+            } else {
+                "subject"
+            }
+        }
+        shape => kind_of(shape),
+    }
+}
+
 /// The name part `k` of `mask` is shown by (issue #61): the user's own name when it has one, else "<Kind> Submask
 /// <n>" with n counted per kind inside the mask ("Subject Submask 1", "Brush Submask 2"; Linear, Radial, Luminance, Color
 /// for the longer kinds, so a name fits its row); a Describe part keeps its
@@ -55,12 +72,12 @@ pub fn submask_name(mask: &Mask, k: usize) -> String {
     if let Some(name) = &c.name {
         return name.clone();
     }
-    if let MaskShape::Prompt { text, .. } = &c.shape {
+    let kind = part_kind(c);
+    if let (MaskShape::Prompt { text, .. }, "prompt") = (&c.shape, kind) {
         return format!("“{text}” Submask");
     }
-    let kind = std::mem::discriminant(&c.shape);
-    let n = mask.components.iter().take(k + 1).filter(|o| std::mem::discriminant(&o.shape) == kind).count();
-    format!("{} Submask {n}", label(kind_of(&c.shape)))
+    let n = mask.components.iter().take(k + 1).filter(|o| part_kind(o) == kind).count();
+    format!("{} Submask {n}", label(kind))
 }
 
 /// The name for a new mask of `kind` among `masks`.

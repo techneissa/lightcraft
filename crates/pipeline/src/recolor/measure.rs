@@ -197,6 +197,8 @@ fn measure(
 ) -> Vec<(u32, Option<Reference>, f32)> {
     let (pw, ph) = frame.fit(edge, edge);
     let mut img = Rgb32f::clone(&crate::local::frame_proxy(src, frame, pw, ph));
+    // (the positive of a negative, as the render it stands in for sees it)
+    crate::negative::apply_in(&mut img, s, Some(frame));
     crate::local::white_balance(&mut img, info, s);
     let px_per_long = frame.px_per_long(pw);
     let detail_scale = crate::local::detail_scale(px_per_long, native_long);
@@ -213,9 +215,20 @@ fn measure(
         mattes: info.mattes.as_ref(),
         depth: info.relight.as_ref().map(|d| d.field.as_ref()),
     };
+    let hs_range = crate::hs_range::wanted(s).then(|| crate::local::frame_range(src, info, s, frame, pw, ph)).flatten();
     let p = crate::local::prepare(Arc::new(img), &from, Quality::Full, &mut planes, (&mut alphas, keys));
-    let fp =
-        FinishParams::new(FinishParamsInput { settings: s, frame, info, image_size: (pw, ph), px_per_long, air_pre: p.air, space, draft: false });
+    let fp = FinishParams::new(FinishParamsInput {
+        settings: s,
+        frame,
+        info,
+        image_size: (pw, ph),
+        px_per_long,
+        air_pre: p.air,
+        hs_range,
+        space,
+        draft: false,
+        profile_look_applied: false,
+    });
     let terms = crate::finish::scaled_terms(&p);
     let wanted: Vec<(usize, u32)> = p.masks.iter().enumerate().filter(|(_, m)| ids.contains(&m.id)).map(|(k, m)| (k, m.id)).collect();
     let mut samples: Vec<Vec<([f32; 3], f32)>> = vec![Vec::new(); wanted.len()];
@@ -264,7 +277,7 @@ fn colour_at(
     let l0 = p.log_l.data.get(i).copied().unwrap_or(0.0) + fp.ev;
     let (mut c, l1) = crate::finish::adjust_scene_pixel(p, fp, i, raw, &local);
     let base = p.base.data.get(i).copied().unwrap_or(0.0) + fp.ev + (l1 - l0);
-    let delta = crate::finish::local_tone_delta(p, fp, i, base, l1, &local);
+    let delta = crate::finish::local_tone_delta(p, fp, i, base, l1, &local, fp.hs_range.map(|r| r.highlight_curve()).as_ref());
     if delta != 0.0 {
         let g = delta.exp2();
         c = c.map(|v| v * g);
@@ -274,13 +287,14 @@ fn colour_at(
     }
     let mut d = match &fp.proraw {
         Some(map) => crate::finish::proraw_tone(map, fp.lr_hs.as_ref(), c, base),
-        None => crate::finish::luminance_tone(&fp.tone, c, fp.peak),
+        None => crate::finish::luminance_tone(fp, c),
     };
     let srgb = crate::finish::srgb_lut();
     d = crate::finish::apply_light(d, fp.light.as_ref(), None, true, srgb);
     if fp.tone_v3 && (local.values[6] != 0.0 || local.values[7] != 0.0) {
         d = crate::finish::local_whites_blacks(d, local.values[6], local.values[7], fp.peak);
     }
+    d = fp.mixer_stage.as_ref().map_or(d, |stage| stage.apply(d));
     d = fp.curve_stage.as_ref().map_or(d, |stage| stage.apply(d));
     d = fp.ops.apply(d, l_sat, l_hue);
     if let Some((dir, amt)) = local.tint {

@@ -148,12 +148,19 @@ fn table(n: usize, f: impl Fn([f32; 3]) -> [f32; 3]) -> Lut3d {
     Lut3d { size: n, data, domain_min: [0.0; 3], domain_max: [1.0; 3], title: None }
 }
 
-/// What a cached table was built from: the Look's offsets, and with a LUT profile its id, the registry's generation
-/// ([`crate::lut::generation`]), the profile's amount and the Look's Amount (both baked into a composed table).
+/// What a cached table was built from: the Look's offsets, and with a LUT profile its table's contents
+/// ([`fingerprint`]), the profile's amount and the Look's Amount (both baked into a composed table).
 #[derive(Clone, PartialEq)]
 struct Key {
     look: Vec<u32>,
-    profile: Option<(String, u64, u32, u32)>,
+    profile: Option<(u64, u32, u32)>,
+}
+
+/// A hash of what `lut` holds. A profile's table comes from the render's own snapshot of the imported profiles
+/// ([`crate::imported`]), so neither its id nor its address says whether it changed.
+fn fingerprint(lut: &Lut3d) -> u64 {
+    let words = lut.domain_min.iter().chain(&lut.domain_max).chain(lut.data.iter().flatten());
+    words.fold(lut.size as u64, |h, v| (h.rotate_left(5) ^ u64::from(v.to_bits())).wrapping_mul(0x9E37_79B9_7F4A_7C15))
 }
 
 /// The last table built (a render reuses it while the Look and profile stay the same).
@@ -162,25 +169,26 @@ fn cache() -> &'static Mutex<Option<(Key, Arc<Lut3d>)>> {
     C.get_or_init(Default::default)
 }
 
-/// The finishing stage's LUT for `s`: the LUT profile `profile` (with its amount) as it is, the residual Look's
-/// table with its Amount, or both composed into one table. B&W photos, and the Profile eye off, skip the Look.
-pub fn finish_lut(s: &DevelopSettings, profile: Option<(Arc<Lut3d>, f32)>) -> Option<(Arc<Lut3d>, f32)> {
-    let look = &s.look;
+/// The residual Look `s` renders with. `None` in a B&W photo, with the Profile eye off, at Amount 0 or without a Look.
+pub fn active(s: &DevelopSettings) -> Option<ResidualLook> {
     // the Profile group's eye switches the Look off (a LUT profile is left as it was: it has always rendered whatever
     // the eye says)
-    if !look.is_active() || s.treatment == Treatment::Bw || !s.section_enabled("profile") {
-        return profile;
-    }
+    (s.look.is_active() && s.treatment != Treatment::Bw && s.section_enabled("profile")).then(|| s.look.clone())
+}
+
+/// The finishing stage's LUT for the Look `look` ([`active`]) and the profile's table `profile` (with its amount): the
+/// Look's own table with its Amount, or both composed into one table.
+pub fn finish_lut(look: &ResidualLook, profile: Option<(Arc<Lut3d>, f32)>) -> (Arc<Lut3d>, f32) {
     let k = (look.amount / 100.0).clamp(0.0, 1.0) as f32;
     let bits = look.lightness.iter().chain(look.cast.iter().flatten()).chain(look.bands.iter().flatten()).chain([&look.chroma]);
     let key = Key {
         look: bits.map(|v| (*v as f32).to_bits()).collect(),
-        profile: profile.as_ref().map(|(_, a)| (s.profile.id.clone(), crate::lut::generation(), a.to_bits(), k.to_bits())),
+        profile: profile.as_ref().map(|(p, a)| (fingerprint(p), a.to_bits(), k.to_bits())),
     };
     let amount = if profile.is_some() { 1.0 } else { k };
     let cached = cache().lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(ck, _)| *ck == key).map(|(_, l)| l.clone());
     if let Some(lut) = cached {
-        return Some((lut, amount));
+        return (lut, amount);
     }
     // built outside the lock: another render never waits for this one's table
     let lut = Arc::new(match &profile {
@@ -193,12 +201,20 @@ pub fn finish_lut(s: &DevelopSettings, profile: Option<(Arc<Lut3d>, f32)>) -> Op
         }),
     });
     *cache().lock().unwrap_or_else(PoisonError::into_inner) = Some((key, lut.clone()));
-    Some((lut, amount))
+    (lut, amount)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The finishing stage's LUT for `s`, as [`crate::finish::FinishParams`] picks it.
+    fn lut_of(s: &DevelopSettings, profile: Option<(Arc<Lut3d>, f32)>) -> Option<(Arc<Lut3d>, f32)> {
+        match active(s) {
+            Some(l) => Some(finish_lut(&l, profile)),
+            None => profile,
+        }
+    }
 
     fn look(f: impl FnOnce(&mut ResidualLook)) -> ResidualLook {
         let mut l = ResidualLook::default();
@@ -218,7 +234,7 @@ mod tests {
     fn an_empty_look_changes_nothing_and_is_not_in_the_lut_slot() {
         let s = DevelopSettings::default();
         assert!(s.look.is_identity());
-        assert!(finish_lut(&s, None).is_none());
+        assert!(lut_of(&s, None).is_none());
         for c in [[0.2f32, 0.5, 0.8], [0.5, 0.5, 0.5], [0.95, 0.3, 0.1]] {
             let o = apply(&s.look, c);
             assert!(c.iter().zip(o).all(|(a, b)| (a - b).abs() < 1e-3), "{c:?} → {o:?}");
@@ -228,20 +244,20 @@ mod tests {
     #[test]
     fn a_warm_cast_warms_the_greys_and_amount_scales_it() {
         let mut s = DevelopSettings { look: look(|l| l.cast = [[0.0, 0.03]; 3]), ..Default::default() };
-        let (lut, k) = finish_lut(&s, None).unwrap();
+        let (lut, k) = lut_of(&s, None).unwrap();
         assert_eq!(k, 1.0);
         let o = lut.apply([0.5, 0.5, 0.5]);
         assert!(o[0] > o[2] + 0.03, "warmer: {o:?}");
         s.look.amount = 50.0;
-        assert_eq!(finish_lut(&s, None).unwrap().1, 0.5);
+        assert_eq!(lut_of(&s, None).unwrap().1, 0.5);
         s.look.amount = 0.0;
-        assert!(finish_lut(&s, None).is_none(), "Amount 0 is off");
+        assert!(lut_of(&s, None).is_none(), "Amount 0 is off");
         s.look.amount = 100.0;
         s.set_section_enabled("profile", false);
-        assert!(finish_lut(&s, None).is_none(), "the Profile eye off hides the Look");
+        assert!(lut_of(&s, None).is_none(), "the Profile eye off hides the Look");
         s.set_section_enabled("profile", true);
         s.treatment = Treatment::Bw;
-        assert!(finish_lut(&s, None).is_none(), "B&W skips the Look");
+        assert!(lut_of(&s, None).is_none(), "B&W skips the Look");
     }
 
     #[test]
@@ -262,7 +278,7 @@ mod tests {
     fn with_a_lut_profile_both_compose() {
         let swap = table(9, |c| [c[2], c[1], c[0]]);
         let s = DevelopSettings { look: look(|l| l.cast = [[0.0, 0.03]; 3]), ..Default::default() };
-        let (lut, k) = finish_lut(&s, Some((Arc::new(swap), 1.0))).unwrap();
+        let (lut, k) = lut_of(&s, Some((Arc::new(swap), 1.0))).unwrap();
         assert_eq!(k, 1.0);
         let c = [0.2f32, 0.5, 0.8];
         let want = apply(&s.look, [0.8, 0.5, 0.2]);
@@ -296,18 +312,15 @@ mod tests {
     }
 
     /// A LUT profile changed under the same id gets a new composed table, never the stale one, even when the new
-    /// table sits at the old one's address (here: the same allocation, changed in place after it was unregistered).
+    /// table sits at the old one's address (here: the same allocation, changed in place).
     #[test]
     fn a_profile_registered_again_rebuilds_the_composed_table() {
-        let id = "lut:residual-look-regen";
         let mut s = DevelopSettings { look: look(|l| l.cast = [[0.0, 0.03]; 3]), ..Default::default() };
-        s.profile.id = id.to_string();
-        crate::lut::register(id, table(9, |c| [c[2], c[1], c[0]]));
-        let mut p = crate::lut::get(id).unwrap();
-        let first = finish_lut(&s, Some((p.clone(), 1.0))).unwrap().0.apply([0.2, 0.5, 0.8]);
-        crate::lut::unregister(id);
+        s.profile.id = "lut:residual-look-regen".to_string();
+        let mut p = Arc::new(table(9, |c| [c[2], c[1], c[0]]));
+        let first = lut_of(&s, Some((p.clone(), 1.0))).unwrap().0.apply([0.2, 0.5, 0.8]);
         Arc::get_mut(&mut p).unwrap().data = table(9, |c| c).data;
-        let second = finish_lut(&s, Some((p, 1.0))).unwrap().0.apply([0.2, 0.5, 0.8]);
+        let second = lut_of(&s, Some((p, 1.0))).unwrap().0.apply([0.2, 0.5, 0.8]);
         let want = apply(&s.look, [0.2, 0.5, 0.8]);
         assert!(want.iter().zip(second).all(|(a, b)| (a - b).abs() < 0.01), "{first:?} → {second:?}, want {want:?}");
     }

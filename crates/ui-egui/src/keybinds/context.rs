@@ -91,6 +91,23 @@ pub fn assign_item(ui: &mut egui::Ui, command: &str) {
     }
 }
 
+/// [`assign_item`] as a row of a framework menu.
+pub fn assign_row(ui: &mut egui::Ui, command: &str) {
+    use craft::ui::contract::{Props as _, Show as _};
+    let mac = ui.ctx().os() == egui::os::OperatingSystem::Mac;
+    let mut row = craft::ui::menu::MenuItem::new(crate::i18n::tr("Assign Shortcut…").to_owned()).id_salt("assign-shortcut");
+    if let Some(sc) = crate::keybinds::model::effective(&app_keymap(ui.ctx()), command, 0) {
+        row = row.shortcut(super::chord::text(sc, mac));
+    }
+    let row = row.show(ui);
+    if crate::panels::detail::host::live(ui) {
+        crate::widgets::register_response("menu:assignShortcut", row.response.rect, &row.response);
+        if row.ran {
+            request(ui.ctx(), command);
+        }
+    }
+}
+
 /// A right-click on a menu item asks for the box directly (the item's menu closes first).
 pub fn on_menu_item(ui: &egui::Ui, response: &Response, command: &str) {
     if crate::widgets::right_clicked(response) && shortcuts::find_bindable(command).is_some() {

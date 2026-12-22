@@ -278,10 +278,20 @@ pub(crate) fn mask_values(
     let guide = if edge == parsed.width.max(parsed.height) {
         parsed.clone()
     } else {
-        let (rgb, w, h) = super::face_detect::render_rgb(s, id, edge)?;
+        let (rgb, w, h) = render_rgb(s, id, edge)?;
         RgbImage::new(w, h, rgb).map_err(|e| e.to_string())?
     };
     Ok((render::refined(parsing, sel, &guide), guide.width, guide.height))
+}
+
+/// The photo as the parse sees it: upright, uncropped, default settings, as 8-bit RGB with its size, its long edge at
+/// most `edge`.
+pub(crate) fn render_rgb(s: &mut Session, id: lightcraft_catalog::PhotoId, edge: usize) -> std::result::Result<(Vec<u8>, usize, usize), String> {
+    let settings = lightcraft_develop::DevelopSettings::default();
+    let job = s.preview_job(id, edge, edge, false, &settings).ok_or("no such photo")?;
+    let image = job.run().rendered?.image;
+    let rgb: Vec<u8> = image.data.iter().flat_map(|px| [px[0], px[1], px[2]]).collect();
+    Ok((rgb, image.width, image.height))
 }
 
 fn mask(s: &mut Session, p: &Value) -> Result<Value> {
@@ -312,7 +322,7 @@ fn mask(s: &mut Session, p: &Value) -> Result<Value> {
     let img = match img {
         Some(img) => img,
         None => {
-            let (rgb, w, h) = super::face_detect::render_rgb(s, id, parsing.width.max(parsing.height).max(1)).map_err(|e| bad(C, e))?;
+            let (rgb, w, h) = render_rgb(s, id, parsing.width.max(parsing.height).max(1)).map_err(|e| bad(C, e))?;
             RgbImage::new(w, h, rgb).map_err(|e| bad(C, e.to_string()))?
         }
     };

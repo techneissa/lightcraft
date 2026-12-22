@@ -312,11 +312,12 @@ impl<T> KeptStore<T> {
 
 /// Which section toggles (eyes) the image before the spots depends on, beyond what [`DevelopSettings::effective`]
 /// already resets (Light, Color and Detail come back to their defaults when off, so their values say it): Optics switches
-/// defringe (and with Geometry the frame, part of [`Plan::geo`]) off where it is applied.
+/// defringe (and with Geometry the frame, part of [`Plan::geo`]) off where it is applied. And Convert Negative
+/// ([`crate::negative`], `None`: off): the spots and everything after them work on the positive.
 ///
 /// [`DevelopSettings::effective`]: lightcraft_develop::DevelopSettings::effective
-pub fn pre_spot_sections(s: &lightcraft_develop::DevelopSettings) -> [bool; 2] {
-    ["optics", "geometry"].map(|section| s.section_enabled(section))
+pub fn pre_spot_sections(s: &lightcraft_develop::DevelopSettings) -> ([bool; 2], Option<String>) {
+    (["optics", "geometry"].map(|section| s.section_enabled(section)), crate::negative::enabled(s).then(|| format!("{:?}", s.negative)))
 }
 
 /// Key of the image the Classic spots are drawn on, apart from the LaMa spots drawn on it first (the boxes they changed
@@ -326,9 +327,14 @@ pub fn pre_spot_sections(s: &lightcraft_develop::DevelopSettings) -> [bool; 2] {
 pub fn key(info: &SourceInfo, p: &Plan<'_>) -> u64 {
     let s = &*p.settings;
     // (the process picks how spots heal and, before them in the new order, which white-balance matrix: Update to
-    // Current Process, undo)
-    let process = ((!s.spots.is_empty()).then(|| crate::spots::HealMethod::of(s)), crate::local::checked_wb(s));
+    // Current Process, undo; and the noise at black a V19 heal works in)
+    let process = ((!s.spots.is_empty()).then(|| crate::spots::HealMethod::of(s)), wb_method(p), p.black.map(f32::to_bits));
     crate::hash_of((learned_key(p), before_spots(info, s, p.spots_after_wb), format!("{:?}", s.optics), pre_spot_sections(s), process))
+}
+
+/// How the process white-balances (legacy, checked or bounded Bradford) and whether the result keeps signed noise.
+pub(crate) fn wb_method(p: &Plan<'_>) -> [bool; 3] {
+    [crate::local::checked_wb(&p.settings), crate::local::smooth_wb_tint(&p.settings), p.signed_nr]
 }
 
 /// What the image the Classic spots read holds beyond the resampled source: in the old order ([`spots_after_wb`]), the
@@ -340,9 +346,11 @@ pub(crate) fn before_spots(info: &SourceInfo, s: &lightcraft_develop::DevelopSet
     })
 }
 
-/// Key of the image the LaMa spots are drawn on (the resampled source) and of the size their fill sees it at.
+/// Key of the image the LaMa spots are drawn on (the resampled source, a negative's as the positive) and of the size
+/// their fill sees it at.
 fn learned_key(p: &Plan<'_>) -> u64 {
-    crate::hash_of((p.geo, (p.w, p.h), p.px_per_long.to_bits(), p.src_long, p.native_long))
+    let negative = pre_spot_sections(&p.settings).1;
+    crate::hash_of((p.geo, (p.w, p.h), p.px_per_long.to_bits(), p.src_long, p.native_long, negative))
 }
 
 /// The pixels of `img` in `r`, row by row.
@@ -483,6 +491,8 @@ pub fn lin_cpu_pre_retouch(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>, ke
         return None;
     }
     crate::retouch_step::note_pre_retouch_run();
+    // (the negative becomes a positive before anything edits it, as in `crate::lin_cpu_pre_retouch`)
+    crate::negative::apply_in(img, s, Some(&p.frame));
     // a window whose spots are all finished at this scale pastes them (issue #176, `spots_scale`)
     if let (Some(f), Some(origin)) = (&p.spots_at.paste, p.spots_at.origin) {
         if p.spots_after_wb {
@@ -549,7 +559,7 @@ pub fn lin_cpu_pre_retouch(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>, ke
     };
     let (classic, _) = layer(img, (key(info, p), under.as_deref()), kept.map(|k| &k.classic), cnew, prepare, |img, i| {
         if let Some(sp) = s.spots.get(i) {
-            spots::apply(img, std::slice::from_ref(sp), &p.frame, ppl, spots::HealMethod::of(s));
+            spots::apply_signed(img, std::slice::from_ref(sp), &p.frame, ppl, spots::HealMethod::of(s), p.black);
         }
         true
     });
@@ -568,11 +578,11 @@ pub fn lin_cpu_pre_retouch(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>, ke
 
 /// What runs between the LaMa spots and the red eye besides the Classic spots: the camera's local tone mapping, the
 /// white balance and defringe (`crate::lin_cpu`'s order). The Classic spots come before it ([`spots_after_wb`] off) or
-/// after.
+/// after. A plan that keeps signed samples ([`Plan::signed_nr`]) keeps them here, until colour noise reduction.
 pub(crate) fn before_classic(img: &mut Rgb32f, info: &SourceInfo, p: &Plan<'_>) {
     let s = &*p.settings;
     crate::local_tone::apply(img, info, p);
-    crate::local::white_balance(img, info, s);
+    crate::local::white_balance_for_nr(img, info, s, p.signed_nr);
     crate::optics::defringe(img, s, p.px_per_long / crate::optics::DEFRINGE_REF_LONG);
 }
 

@@ -127,7 +127,7 @@ fn window_map_gathers_the_map_commands_greyed_outside_the_map_view() {
         let map = view
             .iter()
             .find_map(|n| match n {
-                crate::menubar::MenuNode::Submenu { label, children } if label == "Map" => Some(children.clone()),
+                crate::menubar::MenuNode::Submenu { label, children, .. } if label == "Map" => Some(children.clone()),
                 _ => None,
             })
             .expect("Window ▸ Map");
@@ -281,4 +281,53 @@ fn choosing_offline_in_settings_saves_it_for_the_library() {
     click(&mut h, "check:settingsMapStartOnOsm");
     assert!(h.app.ui.settings.map_start_on_osm);
     assert!(h.app.session.map.source().is_offline(), "the library keeps its Offline when the switch goes on");
+}
+
+/// In the Map view, Cmd+1… pick the Map Style list's styles in order and Cmd+Shift+K shows / hides
+/// the legend; past the list's end nothing changes; outside the Map view Cmd+2 leaves the map alone.
+#[test]
+fn cmd_digits_pick_map_styles_and_cmd_shift_k_the_legend() {
+    let (mut h, _) = demo();
+    let source = |h: &mut Headless| state(h)["source"].as_str().unwrap_or("").to_string();
+    key(&mut h, "2", true);
+    let second = h.app.session.map.offered()[1].id().to_string();
+    assert_eq!(source(&mut h), second, "the list's second style");
+    key(&mut h, "1", true);
+    assert_eq!(source(&mut h), "osm");
+    key(&mut h, "7", true);
+    assert_eq!(source(&mut h), "osm", "no seventh style");
+    let legend = h.app.ui.map.legend_open;
+    let r = h.request("ui.key", json!({"key": "K", "cmd": true, "shift": true}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    frames(&mut h, 2);
+    assert_eq!(h.app.ui.map.legend_open, !legend, "Cmd+Shift+K");
+    h.app.run("view.photoGrid", json!({})).unwrap();
+    frames(&mut h, 2);
+    key(&mut h, "2", true);
+    assert_eq!(h.app.session.map.effective_source().id(), "osm", "Cmd+2 is not a map key outside the Map view");
+}
+
+/// Given the Map view, When the toolbar's end menu unticks Tracklog and Fit to Photos, Then their
+/// buttons aren't drawn though their commands still work; `map.toolbar` shows one again, and an
+/// unknown item is refused.
+#[test]
+fn the_toolbars_menu_hides_and_shows_its_items() {
+    let (mut h, _) = demo();
+    assert!(widget(&h, "map:tracklog").is_some() && widget(&h, "map:fit").is_some());
+    for item in ["tracklog", "fit"] {
+        let menu = widget(&h, "icon:map:toolbar").expect("the toolbar's menu button").center();
+        click_at(&mut h, menu);
+        let tick = widget(&h, &format!("map:toolbar:{item}")).unwrap_or_else(|| panic!("{item} listed")).center();
+        click_at(&mut h, tick);
+        key(&mut h, "Escape", false);
+    }
+    frames(&mut h, 2);
+    assert!(widget(&h, "map:tracklog").is_none() && widget(&h, "map:fit").is_none(), "hidden");
+    assert!(widget(&h, "map:lockMarkers").is_some(), "the others stay");
+    assert!(h.app.run("map.fit", json!({})).is_ok(), "the command still works");
+    let r = h.app.run("map.toolbar", json!({"item": "tracklog", "on": true})).unwrap();
+    assert_eq!(r["hidden"], json!(["fit"]));
+    frames(&mut h, 2);
+    assert!(widget(&h, "map:tracklog").is_some(), "shown again");
+    assert!(h.app.run("map.toolbar", json!({"item": "legend"})).is_err());
 }

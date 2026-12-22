@@ -85,7 +85,7 @@ impl Controls {
     }
 
     fn edit(&mut self, id: &str, text: &str) {
-        self.type_draft(id, text);
+        self.type_draft(id, &crate::tests::region_number(text));
         self.key(Key::Enter, Modifiers::NONE);
     }
 

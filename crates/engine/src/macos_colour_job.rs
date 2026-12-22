@@ -70,7 +70,7 @@ impl Job {
                 d.profile.camera_colour = CameraColour::Macos;
                 d.profile.camera_profile = None;
                 let settings = Arc::new(d);
-                let step = lightcraft_catalog::HistoryStep { label: LABEL.into(), settings: settings.clone() };
+                let step = lightcraft_catalog::HistoryStep { label: LABEL.into(), settings: settings.clone(), start: false };
                 let op = Op::Batch {
                     ops: vec![
                         Op::SetDevelop { id: *id, settings, label: LABEL.into(), edited: Some(self.edited.clone()) },

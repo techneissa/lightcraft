@@ -41,7 +41,8 @@ fn put(i: u32, v: vec3<f32>) {
 // Orientation: dst (ow × oh) pixel (x, y) = src pixel (P[4]·x + P[5]·y + P[6], P[7]·x + P[8]·y + P[9])
 // (integers). P: sw, sh, ow, oh, map[6].
 @compute @workgroup_size(16, 16)
-fn orient(@builtin(global_invocation_id) g: vec3<u32>) {
+fn orient(@builtin(global_invocation_id) id: vec3<u32>) {
+    let g = grid_pixel(id, pu(10u));
     let sw = pu(0u);
     let ow = pu(2u);
     let oh = pu(3u);
@@ -58,9 +59,10 @@ fn orient(@builtin(global_invocation_id) g: vec3<u32>) {
 }
 
 // Bilinear resample through an affine (output px → base px). P: bw, bh, w, h, affine[6], ox, oy, cw, ch (the
-// stored cut), x, y (the window's offset in the output the affine maps).
+// stored cut), x, y (the window's offset in the output the affine maps), then `Cx::grid`'s first row.
 @compute @workgroup_size(16, 16)
-fn sample_affine(@builtin(global_invocation_id) g: vec3<u32>) {
+fn sample_affine(@builtin(global_invocation_id) id: vec3<u32>) {
+    let g = grid_pixel(id, pu(16u));
     let w = pu(2u);
     let h = pu(3u);
     if (g.x >= w || g.y >= h) {
@@ -78,7 +80,7 @@ fn sample_affine(@builtin(global_invocation_id) g: vec3<u32>) {
 // P layout (see `geom_warp_params`): 0 bw, 1 bh, 2 w, 3 h, 4..10 output → transformed affine,
 // 10 sx, 11 sy, 12 W, 13 H, 14 persp?, 15..24 persp_inv, 24 k1, 25..28 ca, 28 lens_dist,
 // 29 warp?, 30..48 warp planes (3 × 6), 48 warp centre x, 49 y, 50 warp radius, 51 vig_stops,
-// 52 vig_power, 53 lens_vig, 54 vignette?, 55..60 vignette k, 60 vignette centre x, 61 y,
+// 52 vig_power, 53 lens_vig, 54 vignette (0 off, 1 gain, 2 attenuation), 55..60 vignette k, 60 vignette centre x, 61 y,
 // 62 vignette radius, 63 per-channel?, 64 gain?, 65 ox, 66 oy, 67 cw, 68 ch, 69 x, 70 y (the window's offset
 // in the output 4..10 maps; `sample_warp` only)
 const WP_N: u32 = 71u;
@@ -163,6 +165,9 @@ fn warp_gain(s: vec2<f32>) -> f32 {
             vg += pf(55u + k) * rp;
             rp *= r2;
         }
+        if (pu(54u) == 2u) {
+            vg = 1.0 / max(0.05, vg); // EmbeddedVignette::MIN_ATTENUATION
+        }
         g *= 1.0 + (vg - 1.0) * lv;
     }
     return g;
@@ -221,7 +226,8 @@ fn reshaped(g: vec2<f32>) -> vec2<f32> {
 }
 
 @compute @workgroup_size(16, 16)
-fn sample_warp(@builtin(global_invocation_id) g: vec3<u32>) {
+fn sample_warp(@builtin(global_invocation_id) id: vec3<u32>) {
+    let g = grid_pixel(id, pu(WP_N));
     let w = pu(2u);
     let h = pu(3u);
     if (g.x >= w || g.y >= h) {
@@ -258,4 +264,28 @@ fn sample_warp(@builtin(global_invocation_id) g: vec3<u32>) {
         v = v * warp_gain(r);
     }
     put(g.y * w + g.x, v);
+}
+
+// P: pixel count, has matrix, 3×3 row-major matrix, keep signed samples, first pixel.
+// Each band is at most 16384 groups wide, so groups1 uses only X.
+@compute @workgroup_size(256)
+fn wb_k(@builtin(global_invocation_id) id: vec3<u32>) {
+    if ((id.x & 255u) == 0u) {
+        atomicAdd(&completed[0], 1u);
+    }
+    let i = id.x + pu(12u);
+    if (i >= pu(0u)) {
+        return;
+    }
+    let j = 3u * i;
+    var c = vec3<f32>(src[j], src[j + 1u], src[j + 2u]);
+    if (pu(1u) != 0u) {
+        c = vec3<f32>(
+            pf(2u) * c.x + pf(3u) * c.y + pf(4u) * c.z,
+            pf(5u) * c.x + pf(6u) * c.y + pf(7u) * c.z,
+            pf(8u) * c.x + pf(9u) * c.y + pf(10u) * c.z,
+        );
+    }
+    // P[11]: signed samples are kept until after joint colour noise reduction.
+    put(i, select(max(c, vec3<f32>(0.0)), c, pu(11u) != 0u));
 }

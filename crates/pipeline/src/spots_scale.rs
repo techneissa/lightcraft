@@ -363,7 +363,16 @@ pub fn rect(w: &PixelWindow) -> Rect {
 /// `after_wb`: the Classic spots drawn after the white balance ([`crate::Plan::spots_after_wb`]). A draft's spots are
 /// a full render's (issue #372): a LaMa spot whose fill has not come, and every spot that touches it, is never kept
 /// ([`exact`]), in a draft or not.
-pub fn key(info: &SourceInfo, s: &DevelopSettings, frame: &Frame, (w, h): (usize, usize), ppl: f64, longs: (usize, usize), after_wb: bool) -> u64 {
+/// `black`: the noise at black a V19 heal works in ([`crate::Plan::black`]).
+pub fn key(
+    info: &SourceInfo,
+    s: &DevelopSettings,
+    frame: &Frame,
+    (w, h): (usize, usize),
+    ppl: f64,
+    longs: (usize, usize),
+    (after_wb, black): (bool, Option<f32>),
+) -> u64 {
     crate::hash_of((
         format!("{frame:?}"),
         (w, h),
@@ -371,6 +380,7 @@ pub fn key(info: &SourceInfo, s: &DevelopSettings, frame: &Frame, (w, h): (usize
         longs,
         // (the white balance and the local tone mapping only when the Classic spots are drawn after them, issue #184)
         crate::spots_keep::before_spots(info, s, after_wb),
+        (crate::local::smooth_wb_tint(s), black.map(f32::to_bits)),
         format!("{:?}", s.optics),
         crate::spots_keep::pre_spot_sections(s),
         format!("{:?}", s.spots),

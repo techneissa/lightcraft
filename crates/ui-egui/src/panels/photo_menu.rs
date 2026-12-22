@@ -88,6 +88,7 @@ pub const DEFAULT: &[&str] = &[
     "pasteSelected",
     "copyMasks",
     "pasteMasks",
+    "autoFix",
     "resetEdits",
     "photoMerge",
     SEPARATOR,
@@ -223,7 +224,7 @@ pub fn menu_commands(app: &LightcraftApp) -> Vec<(MenuNode, String)> {
                 // lists of what is there right now (recent libraries, connected cameras): their
                 // rows come and go, so none of them is offered for the photo menu
                 MenuNode::Submenu { label, .. } if TRANSIENT.contains(&label.as_str()) => {}
-                MenuNode::Submenu { label, children } => {
+                MenuNode::Submenu { label, children, .. } => {
                     path.push(crate::i18n::tr(label).to_string());
                     walk(children, path, seen, out);
                     path.pop();
@@ -276,10 +277,24 @@ fn visible(app: &LightcraftApp, photo: PhotoId, commands: &[(MenuNode, String)])
     tidy(shown)
 }
 
+/// Whether the menu `ui` draws in is drawn for the first time since it was closed.
+fn opens_now(ui: &egui::Ui) -> bool {
+    let key = ui.layer_id().id.with("lc-photo-menu-opened");
+    let now = ui.ctx().cumulative_pass_nr();
+    let last: Option<u64> = ui.ctx().data_mut(|d| {
+        let last = d.get_temp(key);
+        d.insert_temp(key, now);
+        last
+    });
+    // (the same pass again is not a new opening)
+    last.is_none_or(|last| last.saturating_add(1) < now)
+}
+
 /// The photo menu for `photo`: what the right-click on it shows. Selects the photo first when it
 /// is not selected (a right-click on another photo acts on that one).
 pub fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId) {
-    if !app.session.selection.contains(photo) {
+    // only as it opens: a row that moves the selection on (Auto Advance) must not have the photo selected again
+    if opens_now(ui) && !app.session.selection.contains(photo) {
         let _ = app.run("library.select", json!({"ids": [photo.0]}));
     }
     let custom_commands = slots(app).iter().any(|s| matches!(s, Slot::Command { .. }));
@@ -406,6 +421,7 @@ fn file_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Result<Option<V
                     None => return Ok(None),
                 },
                 Picked::Later => return Ok(None),
+                Picked::Failed(e) => return Err(format!("the file dialog couldn't open: {e}")),
                 Picked::Unavailable => return Err(format!("{id}: there is no file dialog on this platform; give `path`")),
             }
         }

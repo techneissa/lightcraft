@@ -178,7 +178,7 @@ pub(crate) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId) {
     for s in SECTIONS {
         let id = format!("portrait.{}", s.key);
         let open = cx.app.ui.section_open(&id);
-        let (resp, _) = crate::widgets::section_header(cx.ui, &id, s.title, open, None);
+        let (resp, _) = crate::widgets::section_header(cx.ui, &id, s.title, open, None, false);
         if resp.clicked()
             && let Err(e) = cx.app.run("portrait.section", json!({"section": s.key}))
         {
@@ -230,7 +230,13 @@ fn no_people_view(app: &mut LightcraftApp, ui: &mut egui::Ui, photo: PhotoId, bu
 fn title_row(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
     let t = Tokens::get(ui.ctx());
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
-    ui.painter().text(pos2(r.left() + 24.0, r.center().y + 2.0), Align2::LEFT_CENTER, crate::i18n::tr("Portrait"), t.semibold(15.0), t.text);
+    ui.painter().text(
+        pos2(r.left() + 24.0, r.center().y + 2.0),
+        Align2::LEFT_CENTER,
+        crate::i18n::tr("Portrait"),
+        Tokens::role(ui, craft::theme::TypeRole::Heading),
+        t.text,
+    );
     let on = d.section_enabled(SWITCH);
     let eye = egui::Rect::from_center_size(pos2(r.right() - 34.0, r.center().y + 2.0), vec2(26.0, 26.0));
     let resp = ui.interact(eye, egui::Id::unique("portrait-switch"), Sense::click());

@@ -187,7 +187,7 @@ fn index_read(s: &mut Session) {
 fn first_pixels(s: &mut Session, ids: &[PhotoId]) -> HashMap<[u8; 3], PhotoId> {
     let mut m = HashMap::new();
     for id in ids {
-        let (rgb, _, _) = crate::cmd::face_detect::render_rgb(s, *id, crate::people_parsing::PARSE_EDGE).unwrap();
+        let (rgb, _, _) = crate::cmd::parsing::render_rgb(s, *id, crate::people_parsing::PARSE_EDGE).unwrap();
         assert!(m.insert([rgb[0], rgb[1], rgb[2]], *id).is_none(), "two photos render alike");
     }
     m
@@ -403,7 +403,7 @@ fn the_photo_on_screen_being_made_and_a_request_go_first() {
     edit_open(&mut s, ids[0]);
     {
         // the loupe waits for its render: nothing starts
-        let _hold = crate::prep::TestHold::new();
+        let _hold = crate::prep::TestHold::new(&s.prep.foreground);
         let st = pump(&mut s, json!({"pace": "normal"}));
         assert_eq!(st["state"], "paused", "{st}");
         assert!(st["working"].is_null(), "{st}");
