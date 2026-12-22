@@ -16,7 +16,7 @@ In the Edit and Masking panels the label column is one fixed width, left-aligned
 
 ## Hooks in official files
 
-`widgets.rs` (`slider` fixed column, `label_width`, `LABEL_FONT` (now `pub(crate)`), `mod label_column`, `paint_track`, `paint_thumb`, `slider_columns`, `shared_column_width`, `sliderThumb:` id), `theme.rs` (`slider_row_h` 30), `panels/edit.rs` (noise reduction divider; `show` fixes the label column from the common labels), `panels/masking.rs` (`show` fixes it from `LOCAL`), `tests.rs`, `tests/temp_slider.rs` (thumb by id), `tests/dialog_fit.rs` (Export dialog 60 shorter), `docs/parity-checklist.md`
+`widgets.rs` (`slider` fixed column, `label_width`, `LABEL_FONT` (now `pub(crate)`), `mod label_column`, `paint_track`, `paint_thumb`, `slider_columns`, `shared_column_width`, `sliderThumb:` id), `theme.rs` (`slider_row_h` 30), `panels/edit.rs` (noise reduction divider; `show` fixes the label column from the common labels), `panels/masking.rs` (`show` fixes it from `LOCAL`), `tests.rs`, `tests/temp_slider.rs` (thumb by id), `tests/dialog_fit.rs` (Export dialog 60 shorter), `fork/parity-checklist.md`
 
 ## Tests
 

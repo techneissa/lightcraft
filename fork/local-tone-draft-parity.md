@@ -14,7 +14,7 @@ Process V3 Shadows / Highlights: Shadows +100 reaches the lower midtones, Highli
 
 ## Hooks in official files
 
-`pipeline/src/finish.rs` (`shadows_highlights_delta`, `FinishParams::tone_v3`), `pipeline/src/local.rs` (`plane_sigmas` without the Draft cap), `gpu/src/params.rs` (`TONE_V3`), `gpu/src/wgsl/finish.wgsl` (V3 weights and shoulder), `develop/src/settings.rs` (V3 doc line), `pipeline/src/tests_tone.rs`, `docs/process-versions.md`, `docs/parity-checklist.md`, `docs/gaps.md`
+`pipeline/src/finish.rs` (`shadows_highlights_delta`, `FinishParams::tone_v3`), `pipeline/src/local.rs` (`plane_sigmas` without the Draft cap), `gpu/src/params.rs` (`TONE_V3`), `gpu/src/wgsl/finish.wgsl` (V3 weights and shoulder), `develop/src/settings.rs` (V3 doc line), `pipeline/src/tests_tone.rs`, `docs/process-versions.md`, `fork/parity-checklist.md`, `docs/gaps.md`
 
 ## Tests
 

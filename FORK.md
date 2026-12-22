@@ -25,6 +25,8 @@ local folder: [fork/where-things-are.md](fork/where-things-are.md).
 
 Known failures (on this Mac, and on Fork CI only): [fork/known-failures.md](fork/known-failures.md).
 
+An official update, step by step: [fork/merging.md](fork/merging.md).
+
 Merge decisions (where the fork's version stays; read before every upstream merge): [fork/merge-decisions.md](fork/merge-decisions.md).
 
 ## Add a feature
@@ -42,15 +44,16 @@ parallel branches made each other conflict about six times in one evening).
    `cargo xtask ci` or `ci --quick`; the full suite runs on GitHub (Fork CI).
 4. Write `fork/<slug>.md` with the headings What it does / Branch / Own files / Hooks in official files / Tests
    / When upstream merges (the last only for a feature that took an upstream PR early). Under the title, a line
-   `List: <one-line summary>.` (end it with the branch name) is the feature's line in the list. For the official docs, two
+   `List: <one-line summary>.` (end it with the branch name) is the feature's line in the list. For What's New and the tracker, two
    optional headings in the same file: `## What's New entry` (a `### Title` block) and `## Parity rows` (table
    rows `| LR-… |`).
-5. Do **not** edit `fork/features.md`, `.github/README.md`, `fork/tests.sh`, `docs/whats-new.md`, the parity summary or `FORK.md`
-   in the branch. Leave `docs/parity-checklist.md` and `docs/gaps.md` alone too, except to change one existing
-   row in place (a row you edit, not a row you add, and not the "Last reviewed" line).
+5. Do **not** edit `fork/features.md`, `.github/README.md`, `fork/tests.sh`, `fork/whats-new.md`, `fork/parity-checklist.md` or `FORK.md`
+   in the branch, and never official's language files, `docs/whats-new.md` or `docs/parity-checklist.md`: Fork CI fails on
+   it. Translations go in `crates/ui-egui/locales/fork/<code>.json`. Leave `docs/gaps.md` alone too, except to change one
+   existing row in place.
 6. Merge: `git switch custom && git merge --no-ff feat/<name>`, or the PR's merge button. Whoever merges then runs
-   `python3 fork/sync-docs.py` once, commits `docs: sync fork notes` on `custom` and pushes it: the script copies the
-   What's New entries and parity rows into the official docs and refreshes the parity summary. For a feature you can see in the app, also add one short line under the right group of
+   `python3 -I fork/sync-docs.py` once, commits `docs: sync fork notes` on `custom` and pushes it: the script copies the
+   What's New entries and parity rows into the fork's two files and refreshes the parity summary. For a feature you can see in the app, also add one short line under the right group of
    "What I added" in `.github/README.md` (the page GitHub shows for this fork) in the same commit. Then
    `git push mine custom feat/<name>` and run Update LightCraft to install it.
 
@@ -61,7 +64,7 @@ Why this works, and what to do when two PRs still clash: [fork/merging.md](fork/
 One line each, in [fork/features.md](fork/features.md) (older) and in each newer `fork/<slug>.md` (its `List:`
 line). Print them all: `fork/features.sh`.
 
-Every feature also has an entry in `docs/whats-new.md` and a row in `docs/parity-checklist.md`; a feature's own
+Every feature also has an entry in `fork/whats-new.md` and a row in `fork/parity-checklist.md`; a feature's own
 text for them lives in its `fork/<slug>.md` until `fork/sync-docs.py` copies it.
 
 Every feature's tests, by hand only: `fork/tests.sh`. No merge or batch runs it (techneissa, 2026-11-03: it repeated the tests each lane had run; Fork CI tests `custom` after the push).

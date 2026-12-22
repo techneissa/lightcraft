@@ -72,7 +72,7 @@ the worker, 18 ms on the UI thread to commit the one undo step.
   `crates/engine/src/tests.rs` and `crates/ui-egui/src/tests.rs`, `crates/ui-egui/src/panels/person.rs` (the Apply
   Portrait Preset menu), `crates/ui-egui/src/panels/presets.rs` (the row's tag),
   `crates/ui-egui/src/app/frame.rs` (the per-frame pump), `crates/ui-egui/src/settings_sync/rules.rs` (presets synced
-  with `to_lcpreset_synced`), `docs/parity-checklist.md` (the `LR-EDIT-PORTRAIT-PRESETS` row).
+  with `to_lcpreset_synced`), `fork/parity-checklist.md` (the `LR-EDIT-PORTRAIT-PRESETS` row).
 - Fork files: `crates/ui-egui/src/panels/portrait/presets.rs` (the section), `crates/ui-egui/src/panels/portrait.rs`
   (`apply_preset_menu`, `pump`, `preset_tag`), `crates/ui-egui/src/panels/portrait/overlay.rs` (`title_case`
   shared), `crates/retouch/README.md` (what a preset carries).

@@ -14,7 +14,7 @@ Sharpening Radius (`detail.sharpenRadius`) works in process V3 (its own pixel-sc
 
 ## Hooks in official files
 
-`pipeline/src/local.rs` (`sharpen_sigma`, `PlaneSigmas::sharpen`, `Planes::sharpen`), `pipeline/src/finish.rs` (`vignette_dark_factor`, `sharpen_gain`, `sharpen_mix`, the V3 sharpening branch, `sharpen_mask_weight(…, v3)` shared with the ⌥-drag preview), `pipeline/src/visualize.rs` (`sharpen_plane` reads the V3 band), `gpu/src/render.rs` (the same call), `pipeline/src/lib.rs` (`Prepared::sharpen_blur`; the mask preview call takes the process), `gpu/src/render.rs` (second plane in the `tex` buffer), `gpu/src/params.rs` (`HAS_SHARP`, `SHARP_OFF`), `gpu/src/wgsl/finish.wgsl`, `docs/slider-strength.md`, `docs/process-versions.md`, `docs/whats-new.md`, `docs/parity-checklist.md`
+`pipeline/src/local.rs` (`sharpen_sigma`, `PlaneSigmas::sharpen`, `Planes::sharpen`), `pipeline/src/finish.rs` (`vignette_dark_factor`, `sharpen_gain`, `sharpen_mix`, the V3 sharpening branch, `sharpen_mask_weight(…, v3)` shared with the ⌥-drag preview), `pipeline/src/visualize.rs` (`sharpen_plane` reads the V3 band), `gpu/src/render.rs` (the same call), `pipeline/src/lib.rs` (`Prepared::sharpen_blur`; the mask preview call takes the process), `gpu/src/render.rs` (second plane in the `tex` buffer), `gpu/src/params.rs` (`HAS_SHARP`, `SHARP_OFF`), `gpu/src/wgsl/finish.wgsl`, `docs/slider-strength.md`, `docs/process-versions.md`, `fork/whats-new.md`, `fork/parity-checklist.md`
 
 ## Tests
 

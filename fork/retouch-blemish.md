@@ -111,7 +111,7 @@ In fork files:
   `crates/engine/src/retouch_input.rs`: `spots: None` for YuNet's faces and the spots in the store's byte count.
 - `crates/retouch/README.md`: `Face::spots` in the input contract.
 - `crates/ui-egui/src/tests/portrait.rs`: a test of the Blemishes section.
-- `docs/parity-checklist.md`: the `LR-EDIT-PORTRAIT` row says Blemishes works.
+- `fork/parity-checklist.md`: the `LR-EDIT-PORTRAIT` row says Blemishes works.
 
 ## Tests
 

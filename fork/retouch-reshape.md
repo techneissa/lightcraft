@@ -86,7 +86,7 @@ face sits a few pixels off what it covers; spots do not follow a reshape made af
 - `crates/pipeline/src/upright.rs`: `analysis_plane` leaves the reshape out.
 - `crates/catalog/src/fork_format.rs`, `journal.rs`, `tests_fork_format.rs`, `tests_format_version.rs`: fork catalog
   format 6 (the `reshape` sliders are new saved fields).
-- `docs/parity-checklist.md`: the LR-EDIT-PORTRAIT row, in place.
+- `fork/parity-checklist.md`: the LR-EDIT-PORTRAIT row, in place.
 
 In fork files: `crates/pipeline/src/retouch_step.rs` (`FrameKeyMap` leaves the reshape out; `active` is off when
 Face Reshape is the only setting; module docs),

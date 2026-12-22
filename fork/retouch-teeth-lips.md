@@ -51,7 +51,7 @@ List: the Portrait tab's Teeth and Lips section: Teeth Whitening, Lip Color (a p
 ## Hooks in official files
 
 - `crates/ui-egui/src/tests.rs`: `mod portrait_teeth_lips;`. `crates/pipeline/src/lib.rs`: `mod tests_retouch_teeth_lips;`.
-- `docs/parity-checklist.md`: the LR-EDIT-PORTRAIT row says Teeth and Lips works, and the LR-EDIT-PORTRAIT-TEETH-LIPS row.
+- `fork/parity-checklist.md`: the LR-EDIT-PORTRAIT row says Teeth and Lips works, and the LR-EDIT-PORTRAIT-TEETH-LIPS row.
 - Fork files: `crates/retouch/tests/foundation.rs` and `crates/engine/src/retouch_input/tests.rs` used the stub's
   `retouch.teethLips.amount`; they now use `retouch.teethLips.teethWhitening`.
 

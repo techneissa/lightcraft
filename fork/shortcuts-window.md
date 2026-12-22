@@ -25,7 +25,7 @@ Reworks the window of `shortcut-editing` and `shortcut-when` to match PhotoCraft
 
 ## Hooks in official files
 
-`dialogs.rs` (the window gets its own id, is resizable with a minimum and maximum, opens at the remembered size, saves the size when dragged, is not wrapped in the dialog's scroll area), `state/settings.rs` (`shortcuts_window_size`), `keybinds.rs` (`State::selected`), `keybinds/capture.rs` (`Capture::inline`, `open_inline`: no box while the window records), `tests/shortcut_editing.rs`, `tests/dialog_fit.rs` (the shortcuts list no longer uses the dialog list-shrink; it shrinks with the window), `tests.rs` (module line), `docs/control-protocol.md`, `docs/parity-checklist.md` (LR-PREF-SHORTCUTS, in place)
+`dialogs.rs` (the window gets its own id, is resizable with a minimum and maximum, opens at the remembered size, saves the size when dragged, is not wrapped in the dialog's scroll area), `state/settings.rs` (`shortcuts_window_size`), `keybinds.rs` (`State::selected`), `keybinds/capture.rs` (`Capture::inline`, `open_inline`: no box while the window records), `tests/shortcut_editing.rs`, `tests/dialog_fit.rs` (the shortcuts list no longer uses the dialog list-shrink; it shrinks with the window), `tests.rs` (module line), `docs/control-protocol.md`, `fork/parity-checklist.md` (LR-PREF-SHORTCUTS, in place)
 
 ## Tests
 

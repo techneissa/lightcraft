@@ -89,7 +89,7 @@ Unsplash photos from Wikimedia Commons):
   `run`, whose error fails the export). `crates/engine/src/media/session.rs`: `render_now` and `render_export` load the
   picture on their own thread (`backdrop_now`; a missing one fails `render_export`). `crates/engine/Cargo.toml`: `sha2`
   is a dependency (it was a dev-dependency).
-- `crates/ui-egui/locales/*.json`: the section's strings and the two activity labels.
+- `crates/ui-egui/locales/fork/*.json`: the section's strings and the two activity labels.
 - `crates/heif-depth/`: the official `crates/heif` as it was before the official code moved HEIF decoding to the
   shared `craft-heif` (official update of 2026-11-16), kept as the fork crate `lightcraft-heif-depth` only for
   `decode_depth`, because `craft-heif` skips auxiliary images. Remove it, and read the depth through `craft-heif`,

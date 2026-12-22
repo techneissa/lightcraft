@@ -14,7 +14,7 @@ Process V3: Contrast, Whites and Blacks clearly visible on camera-look raws and 
 
 ## Hooks in official files
 
-`pipeline/src/tone.rs` (`SliderModel`, `Sliders`, `toe`, `soft_clip`, `*_with` constructors), `pipeline/src/finish.rs` (`base_tone`), `pipeline/src/local.rs` (one match arm), `pipeline/src/lib.rs` (`mod`), `develop/src/settings.rs` (`Process::V3`, `LATEST`), `docs/process-versions.md`, `docs/whats-new.md`, `docs/parity-checklist.md`, `docs/gaps.md`
+`pipeline/src/tone.rs` (`SliderModel`, `Sliders`, `toe`, `soft_clip`, `*_with` constructors), `pipeline/src/finish.rs` (`base_tone`), `pipeline/src/local.rs` (one match arm), `pipeline/src/lib.rs` (`mod`), `develop/src/settings.rs` (`Process::V3`, `LATEST`), `docs/process-versions.md`, `fork/whats-new.md`, `fork/parity-checklist.md`, `docs/gaps.md`
 
 ## Tests
 

@@ -14,7 +14,7 @@ Right-click menu presets and backup: three presets in one compact dropdown besid
 
 ## Hooks in official files
 
-`photo_menu.rs` (modules, the commands' arms, `file_command`), `photo_menu/editor.rs` (the row's call, `list_height`), `state/settings.rs` (`photo_menu_presets`), `menus/ui_commands.rs`, `icons.rs` (`TrayOut`, `TrayIn`), `photo_menu/tests.rs`, `docs/control-protocol.md`, `docs/parity-checklist.md`, `docs/whats-new.md`
+`photo_menu.rs` (modules, the commands' arms, `file_command`), `photo_menu/editor.rs` (the row's call, `list_height`), `state/settings.rs` (`photo_menu_presets`), `menus/ui_commands.rs`, `icons.rs` (`TrayOut`, `TrayIn`), `photo_menu/tests.rs`, `docs/control-protocol.md`, `fork/parity-checklist.md`, `fork/whats-new.md`
 
 ## Tests
 

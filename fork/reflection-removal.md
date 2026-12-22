@@ -34,8 +34,8 @@ Licences (checked 2026-11-02):
 - `Cargo.toml` and `Cargo.lock` (the workspace member), `crates/engine/Cargo.toml` (the dependency), `xtask/src/layers.rs` (the crate's layer), `NOTICE`.
 - `crates/develop/src/settings.rs` (`Reflection` settings, absent from the file while default), `crates/develop/src/controls.rs` (the `reflection.*` controls and the rule that keeps Left < Right and Top < Bottom).
 - `crates/engine/src/lib.rs` (`pub mod reflections;`) and `crates/engine/src/media/render.rs` (`RenderJob::run` applies the correction to the source before the pipeline, so view, thumbnails and export agree).
-- `crates/ui-egui/src/lib.rs` (`pub mod reflections;` and four state fields), `app.rs` (their start values), `menus/ui_commands.rs`, `menus/run.rs` and `menus.rs` (the commands, their dispatch and `ui_enabled`), `panels/right/crop.rs` (one call at the end of `remove`), `icons.rs` (`Icon::Reflection`), `crates/ui-egui/locales/*.json` (20 messages; fi, id, sv and vi were added here because they shipped after the PR), `tests/masking.rs` (two tests).
-- `README.md`, `docs/gaps.md` (row 12) and `docs/parity-checklist.md` (the LR-REM-REFLECT row, ⬜ → 🟡), both edited in place.
+- `crates/ui-egui/src/lib.rs` (`pub mod reflections;` and four state fields), `app.rs` (their start values), `menus/ui_commands.rs`, `menus/run.rs` and `menus.rs` (the commands, their dispatch and `ui_enabled`), `panels/right/crop.rs` (one call at the end of `remove`), `icons.rs` (`Icon::Reflection`), `crates/ui-egui/locales/fork/*.json` (20 messages; fi, id, sv and vi were added here because they shipped after the PR), `tests/masking.rs` (two tests).
+- `README.md`, `docs/gaps.md` (row 12) and `fork/parity-checklist.md` (the LR-REM-REFLECT row, ⬜ → 🟡), both edited in place.
 - When official splits or moves one of these files again (it did before this merge: `media.rs`, `menus.rs`, `lib.rs` and `panels/right.rs` became folders), move the hook with the code.
 
 ## Tests

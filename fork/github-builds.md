@@ -43,7 +43,7 @@ craft-fonts commit, Rust install and cache as `ci.yml`; it reads the packages an
   38 to 50 minutes (#386). A group with a shard now fails (step `sharded`) when the runner split nothing, and
   `python3 -I fork/coverage.py` shows that a change to the split still tests everything once.
   The number of jobs is `GROUPS` in `fork/affected.py` and the matrix in `fork-ci.yml`; a test keeps them equal.
-  Group 1 also runs the one-off steps: format, clippy `-D warnings --all-targets` on the tested
+  Group 1 also runs the one-off steps: `fork/official-files.py --check` ([merging.md](merging.md)), format, clippy `-D warnings --all-targets` on the tested
   crates, `cargo xtask layers` and `assets`, `parity` when the tracker docs, a command or control crate
   (`lightcraft-engine`, `-develop`, `-ui-egui`, `-cli`) or a deleted or renamed file is in the change, `wasm` when a
   tested crate is in the web build. Every test run passes the features the whole workspace turns on (for example

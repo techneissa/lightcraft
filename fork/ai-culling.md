@@ -100,7 +100,7 @@ folder and prints every face.
 - `crates/pipeline/src/cull.rs`: `pub mod eyes`
 - `crates/engine/src/parse_ahead.rs` (`Known::read_when_loaded`: waits for the index), `tests/parse_ahead.rs` (`library`,
   `settle`, `open`, `fake_parse` made `pub(super)` for `tests/cull_parse.rs`), `tests.rs` (module)
-- `crates/ui-egui/locales/*.json`: the dialogs' new strings (English text where not translated yet), the replaced ones removed
+- `crates/ui-egui/locales/fork/*.json`: the dialogs' new strings (English text where not translated yet), the replaced ones removed
 - `crates/parsing/src/lib.rs` (`pub mod mesher`), `parser.rs` (`Engine`, `load_mesh_net`, `eye_angle` made
   `pub(crate)`), `face.rs` (`Job::mesh_crop`, `landmarks_of`, shared with `face::run`; a NaN presence drops the points)
 - `crates/engine/src/cmd/cull.rs`: `photo.analyze` runs `cull_run`, its help text; `cmd.rs` (`pub mod cull`,
@@ -109,7 +109,7 @@ folder and prints every face.
   `app/frame.rs` (stop on another library), `state/dialog.rs` (`Dialog::CullSuggest`), `dialogs.rs` (title, button,
   body, the Cull dialog's text), `dialogs/cull.rs` (`cull_suggest_body`), `dialogs/confirm.rs`,
   `tests/dialog_copy.rs`
-- `docs/parity-checklist.md` (LR-LIB-CULL, LR-FILT-CULL, LR-IMP-CULL-AT-IMPORT), `docs/target-app-parity.md`
+- `fork/parity-checklist.md` (LR-LIB-CULL, LR-FILT-CULL, LR-IMP-CULL-AT-IMPORT), `docs/target-app-parity.md`
 
 ## Tests
 

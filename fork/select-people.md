@@ -111,7 +111,7 @@ Mac only, like every fork feature.
   tile and the line under the tiles, the Edge slider for a Select People part),
   `crates/ui-egui/src/panels/detail.rs` (the picker drawn after the Portrait one).
 - `apps/lightcraft-cli/src/main.rs`: `snapshot` sets up the people-parsing models as the app does.
-- `docs/parity-checklist.md`: the LR-MASK-PEOPLE row, changed in place.
+- `fork/parity-checklist.md`: the LR-MASK-PEOPLE row, changed in place.
 - Fork files of other features: `crates/engine/src/cmd/parsing.rs` (`hints_for`, the faces as parse hints, shared
   so both make the same parse cache key), `crates/engine/src/people_parsing.rs` (`set_runner` also under
   `test-hooks`), `crates/engine/src/tests/decontaminate.rs` (`MaskShape::people(..)`),

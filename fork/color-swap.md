@@ -33,7 +33,7 @@ List: Recolor, an Edit panel section that replaces one colour with another acros
 - catalog: `fork_format.rs`, `journal.rs`, `tests_format_version.rs` (format 26), `fork/catalog-format.md`.
 - engine: `cmd.rs`, `cmd/mask_recolor.rs` (`color_at`).
 - ui-egui: `panels/edit.rs` (the section), `panels/edit_sections.rs` and its tests (`EditSection::ColorSwap`), `panels/detail.rs` (the overlay, the eyedroppers, ⌥ over the photo, the area's arm), `panels/detail/masks.rs` (`moved_shape`, `radial_body_contains` shared), `space_hand.rs`, `state.rs` (`color_swap`, `color_swap_peek`, `color_swap_before`), `settings_sync/rules.rs` (`colorSwap` left out), `menus/ui_commands.rs` (`section.colorSwap`), `control_help.rs`.
-- `docs/feature-names.md`, `docs/parity-checklist.md`, `docs/whats-new.md`.
+- `docs/feature-names.md`, `fork/parity-checklist.md`, `fork/whats-new.md`.
 
 ## Tests
 

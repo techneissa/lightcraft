@@ -91,7 +91,7 @@ History is in the PRs: #288 (the feature), #294 (⌥ overlay), #299 (several lig
 - engine: (more) `portrait_presets.rs`, `people_parsing.rs` (models folder), `media/session.rs` and `media/source.rs` (field and its key), `export/prepare.rs` (`RenderWork::relight`), `files/load.rs` and `smart.rs` (`relight: None`).
 - ui-egui: `panels/edit.rs`, `edit_sections.rs` and `edit_sections/tests.rs` (`EditSection::Relight`), `menus/ui_commands.rs` (`section.relight`), `panels/detail.rs` (handles, `claim_scroll`, `relight_alt`),
 - ui-egui: (more) `state.rs` (`relight_look`), `settings_sync/rules.rs` (`relightLook`), `headless.rs`, `Cargo.toml`.
-- `fork/section-arrange.md` (eight sections) and `docs/parity-checklist.md` (the row cites `relight.setGel`).
+- `fork/section-arrange.md` (eight sections) and `fork/parity-checklist.md` (the row cites `relight.setGel`).
 
 ## Known limits
 

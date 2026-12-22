@@ -34,7 +34,7 @@ Not yet: photo and page text, typography, guides, spreads as one PDF page, Blurb
 - `crates/engine/src/cmd.rs`: `mod book;` and `book::specs()`. `crates/engine/src/print/compose.rs`: `render` is `pub(crate)`.
 - `crates/ui-egui/src/state/view.rs` (`ViewMode::Book`), `state.rs` (`UiState::book`), `docking.rs` (the view in the centre panel), `panels.rs` (`pub mod book;`), `keybinds/when/keys.rs` (the `view` value `book`), `shortcuts.rs` (← → Page Up / Down), `app.rs` (`after_command`: a library source or folder leaves the view), `app/frame.rs` (`show_prompt`; the full-screen branch draws the preview, and `preview::sync` before it), `panels/left.rs` (`mod books;` and one call to `books_block`), `panels/right.rs` (the pool in place of the tools), `panels/photo_menu.rs` and `panels/photo_menu/items.rs` (Add to Book), `export_task.rs` (`mod book_task;`, the finished-export message and the row's final count), `menus.rs` (the exports are enabled with a photo; `book.preview` with a book that has pages, `book.previewPage` while it is open), `menus/ui_commands.rs` (`dialog.book`, `view.book`, `book.preview`, `book.previewPage`, `app.bookPdf`, `app.bookJpeg`), `menus/run.rs` (one call to `book_task::command`).
 - `crates/engine/src/tests.rs`, `crates/ui-egui/src/tests.rs`: `mod book;` (`book_view;`, `book_preview;`).
-- `docs/whats-new.md`, `docs/parity-checklist.md` (LRC-BOOK rows), `docs/gaps.md` (gap 16). Slice 3 changed the `### Book` entry of `docs/whats-new.md` and the LRC-BOOK-VIEWS row in place.
+- `fork/whats-new.md`, `fork/parity-checklist.md` (LRC-BOOK rows), `docs/gaps.md` (gap 16). Slice 3 changed the `### Book` entry of `fork/whats-new.md` and the LRC-BOOK-VIEWS row in place.
 
 ## Tests
 
