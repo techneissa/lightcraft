@@ -242,6 +242,7 @@ macro_rules! controls {
                 "reflection.bottom" => v.max((s.reflection.top+1.0).min(100.0)),
                 _ => v,
             };
+            crate::color_swap::note_move(s, id, v);
             match id {
                 $( $id => { s.$($field).+ = v as _; true } )*
                 _ => indexed_set(s, id, v) || crate::retouch::set(s, id, v) || crate::relight::set(s, id, v),

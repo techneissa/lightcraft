@@ -54,6 +54,7 @@ fn set(s: &mut Session, c: &str, mid: u32, ch: Change) -> Result<Value> {
     masks_edit(s, c, "Recolor", |masks, _| {
         let i = find(masks, mid, c)?;
         let a = &mut masks[i].adjust;
+        let before = *a;
         if let Some([r, g, b]) = ch.to {
             (a.recolor_r, a.recolor_g, a.recolor_b) = (r, g, b);
             if ch.amount.is_none() && a.recolor <= 0.0 {
@@ -71,6 +72,7 @@ fn set(s: &mut Session, c: &str, mid: u32, ch: Change) -> Result<Value> {
             let [r, g, b] = from.map_or([0.0; 3], |f| if f.iter().all(|v| *v <= 0.0) { [1.0 / 255.0; 3] } else { f });
             (a.recolor_from_r, a.recolor_from_g, a.recolor_from_b) = (r, g, b);
         }
+        a.settle_recolor_rule(&before);
         let from = lightcraft_pipeline::recolor::source_rgb(a).map(to_hex);
         out = json!({"color": to_hex([a.recolor_r, a.recolor_g, a.recolor_b]), "amount": a.recolor, "range": a.recolor_range, "from": from});
         Ok(())

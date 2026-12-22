@@ -52,8 +52,14 @@ impl KeepColorStage {
             return KeepColorStage::default();
         }
         let kc = s.keep_color.sanitized();
-        let params =
-            MatchParams { range: kc.range, hue_range: kc.hue_range, sat_range: kc.sat_range, lum_range: kc.lum_range, softness: kc.softness };
+        let params = MatchParams {
+            range: kc.range,
+            hue_range: kc.hue_range,
+            sat_range: kc.sat_range,
+            lum_range: kc.lum_range,
+            softness: kc.softness,
+            rule: kc.rule,
+        };
         let matchers: Vec<ColorMatch> = kc.colors.iter().take(MAX_COLORS).map(|&c| ColorMatch::from_srgb(c, params)).collect();
         if matchers.is_empty() {
             return KeepColorStage::default();

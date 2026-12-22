@@ -1,11 +1,13 @@
 // Recolor (fork, issue #460): `lightcraft_pipeline::color_swap`, step by step. An entry's words are in the parameter
-// block from `b` (`SwapK::words`: From L, C, hue cos, hue sin, saturation; the hue, saturation and lightness
-// half-widths; where the fade starts; the To colour in OkLab; Intensity; Keep Lightness; how neutral the To colour is;
-// whether it has an area, then the area: centre, cosine and sine, semi-axes, feather (`AreaK`, issue #481)).
+// block from `b` (`SwapK::words`): the matcher's key (`ColorMatch::words`), then from `SW_TO` on the To colour in OkLab;
+// Intensity; Keep Lightness; how neutral the To colour is; whether it has an area, then the area: centre, cosine and
+// sine, semi-axes, feather (`AreaK`, issue #481).
+const SW_TO: u32 = MATCH_WORDS;
 
 // `AreaK::weight` at `p` (long-edge units): the radial mask's falloff (`masks::radial_falloff`); 1 with no area.
 fn swap_area(b: u32, p: vec2<f32>) -> f32 {
-    return area_weight(pf(b + 15u), pf(b + 16u), pf(b + 17u), pf(b + 18u), pf(b + 19u), pf(b + 20u), pf(b + 21u), pf(b + 22u), p);
+    let a = b + SW_TO + 6u;
+    return area_weight(pf(a), pf(a + 1u), pf(a + 2u), pf(a + 3u), pf(a + 4u), pf(a + 5u), pf(a + 6u), pf(a + 7u), p);
 }
 
 // `SwapK::membership` for a pixel of OkLab `lab`: the weight of the whole change and of a change of hue alone.
@@ -14,16 +16,12 @@ fn swap_member(b: u32, lab: vec3<f32>, p: vec2<f32>) -> vec2<f32> {
     if (a <= 0.0) {
         return vec2<f32>(0.0);
     }
-    return match_member(
-        lab,
-        pf(b), pf(b + 1u), pf(b + 2u), pf(b + 3u), pf(b + 4u),
-        pf(b + 5u), pf(b + 6u), pf(b + 7u), pf(b + 8u),
-    ) * a;
+    return match_member(lab, match_key(b)) * a;
 }
 
 // `SwapK::apply` (`recolor::shade` with this membership).
 fn swap_one(b: u32, lab: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
-    let k0 = min(pf(b + 12u), 1.0);
+    let k0 = min(pf(b + SW_TO + 3u), 1.0);
     if (k0 <= 0.0) {
         return lab;
     }
@@ -41,12 +39,12 @@ fn swap_one(b: u32, lab: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     let hr = ok_hue(pf(b + 2u), pf(b + 3u));
     let c = length(lab.yz);
     let h = ok_hue(lab.y, lab.z);
-    let tl = vec3<f32>(pf(b + 9u), pf(b + 10u), pf(b + 11u));
+    let tl = vec3<f32>(pf(b + SW_TO), pf(b + SW_TO + 1u), pf(b + SW_TO + 2u));
     let lt = tl.x;
     let ct = length(tl.yz);
     let ht = ok_hue(tl.y, tl.z);
     var l1 = lab.x;
-    if (pf(b + 13u) == 0.0) {
+    if (pf(b + SW_TO + 4u) == 0.0) {
         l1 = recolor_lightness(lab.x, rl, lt);
     }
     let coloured = rc_smooth(RC_GREY0, RC_GREY1, rc);
@@ -58,14 +56,14 @@ fn swap_one(b: u32, lab: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     let nlab = vec3<f32>(l1, c1 * cos(h1), c1 * sin(h1));
     // (to a neutral To colour a hue-only change takes the new chroma too: `SwapK::neutral`, `recolor::shade`)
     let own = vec3<f32>(l1, c * cos(h1), c * sin(h1));
-    let turned = own + (nlab - own) * pf(b + 14u);
+    let turned = own + (nlab - own) * pf(b + SW_TO + 5u);
     return lab + (nlab - lab) * k + (turned - lab) * k_hue;
 }
 
 // `SwapK::view` of display colour `d`.
 fn swap_view(b: u32, d: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
     let w = swap_member(b, oklab(d), p).y;
-    return range_view_color(d, w, vec3<f32>(pf(b + 9u), pf(b + 10u), pf(b + 11u)));
+    return range_view_color(d, w, vec3<f32>(pf(b + SW_TO), pf(b + SW_TO + 1u), pf(b + SW_TO + 2u)));
 }
 
 // `ColorSwaps::apply_at` for output pixel `(x, y)`: the entries in order, then the range view of the one being viewed.

@@ -760,16 +760,17 @@ fn cases() -> Vec<(&'static str, Edit)> {
         }),
         ("color swap", |s| {
             // issue #460: a wide swap of a mid colour, then a second that takes what the first made, lightness following,
-            // inside an oval
+            // inside an oval, matched as an edit saved before issue #574
             use lightcraft_develop::ColorSwap;
             s.color_swaps = vec![
-                ColorSwap { from: Some([0.62, 0.45, 0.32]), to: Some([0.2, 0.45, 0.85]), range: 75.0, ..Default::default() },
+                ColorSwap { from: Some([0.62, 0.45, 0.32]), to: Some([0.2, 0.45, 0.85]), range: 90.0, hue_range: 80.0, ..Default::default() },
                 ColorSwap {
                     from: Some([0.2, 0.45, 0.85]),
                     to: Some([0.85, 0.2, 0.25]),
                     keep_lightness: false,
                     softness: 80.0,
                     intensity: 80.0,
+                    rule: 0,
                     // issue #481: limited to a turned oval, so the chain splits along its feathered edge
                     area: Some(lightcraft_develop::SwapArea {
                         center: lightcraft_geom::Point::new(0.4, 0.55),
@@ -782,14 +783,14 @@ fn cases() -> Vec<(&'static str, Edit)> {
                     ..Default::default()
                 },
                 // to a neutral colour: the edge pixels take its chroma too (`SwapK::neutral`)
-                ColorSwap { from: Some([0.85, 0.2, 0.25]), to: Some([0.93, 0.93, 0.93]), range: 70.0, ..Default::default() },
+                ColorSwap { from: Some([0.85, 0.2, 0.25]), to: Some([0.93, 0.93, 0.93]), range: 100.0, ..Default::default() },
             ];
         }),
         ("keep color", |s| {
             // issue #492: keep two colours inside a radial oval, with B&W mix, sepia tint, Amount and Boost
             s.keep_color = lightcraft_develop::KeepColor {
                 colors: vec![[0.62, 0.45, 0.32], [0.2, 0.45, 0.85]],
-                range: 65.0,
+                range: 85.0,
                 hue_range: 60.0,
                 sat_range: 55.0,
                 lum_range: 70.0,
@@ -807,11 +808,13 @@ fn cases() -> Vec<(&'static str, Edit)> {
                     feather: 50.0,
                     invert: true,
                 }),
+                rule: lightcraft_develop::color_swap::MATCH_RULE,
                 view: false,
             };
         }),
         ("masks (recolor)", |s| {
-            // issue #83: a coloured area to purple over a grey-ish one to white, overlapping
+            // issue #83: a coloured area to purple over a grey-ish one to white, overlapping; the first matched as today, the
+            // others as saved before issue #574
             let part = |shape| vec![MaskComponent { name: None, op: MaskOp::Add, invert: false, shape }];
             s.masks = vec![
                 Mask {
@@ -829,6 +832,8 @@ fn cases() -> Vec<(&'static str, Edit)> {
                         recolor_r: 0.48,
                         recolor_g: 0.25,
                         recolor_b: 0.69,
+                        recolor_range: 80.0,
+                        recolor_rule: 1.0,
                         ..Default::default()
                     },
                     ..Default::default()
@@ -992,8 +997,14 @@ fn cases() -> Vec<(&'static str, Edit)> {
                         invert: false,
                         shape: MaskShape::ColorRange {
                             samples: vec![[0.6, -0.05, -0.08], [0.5, 0.08, 0.04]],
-                            refine: 60.0,
-                            tuning: Some(lightcraft_develop::ColorRangeTuning { hue_range: 65.0, sat_range: 40.0, lum_range: 70.0, softness: 35.0 }),
+                            refine: 85.0,
+                            tuning: Some(lightcraft_develop::ColorRangeTuning {
+                                hue_range: 65.0,
+                                sat_range: 40.0,
+                                lum_range: 70.0,
+                                softness: 35.0,
+                                ..Default::default()
+                            }),
                         },
                     }],
                     adjust: lightcraft_develop::LocalAdjustments { exposure: 0.4, saturation: -50.0, ..Default::default() },

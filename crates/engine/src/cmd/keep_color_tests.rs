@@ -103,3 +103,53 @@ fn copy_and_paste_carry_keep_color() {
     assert_eq!((pasted.amount, pasted.boost, pasted.tint_amount), (75.0, 30.0, 50.0));
     assert!(pasted.tint_color.is_some());
 }
+
+/// Issue #574: an edit saved before today's colour matching keeps it (no `rule`) through a copy, a move of another slider
+/// and a merge onto a photo with today's, until one of its colours or ranges changes; a new edit has today's.
+#[test]
+fn an_older_edit_keeps_its_matching_until_a_colour_or_range_changes() {
+    let mut s = Session::with_demo();
+    let ids: Vec<_> = s.visible_cloned().into_iter().take(2).collect();
+    let on = |s: &mut Session, i: usize| s.selection = crate::Selection { ids: vec![ids[i]], active: Some(ids[i]) };
+    let rules = |s: &Session| {
+        let d = develop(s);
+        let lightcraft_develop::MaskShape::ColorRange { tuning: Some(t), .. } = d.masks[0].components[0].shape else { panic!("a color range") };
+        [d.keep_color.rule, d.color_swaps[0].rule, t.rule, d.masks[0].adjust.recolor_rule as u8]
+    };
+    let mask = json!({"id": 1, "components": [{"op": "add", "invert": false, "shape": {"kind": "colorRange", "samples": [[0.5, 0.1, 0.05]], "refine": 60.0,
+        "tuning": {"hueRange": 50.0, "satRange": 50.0, "lumRange": 50.0, "softness": 50.0}}}], "adjust": {"recolor": 100.0, "recolor_r": 0.5}});
+    let mut old = serde_json::to_value(DevelopSettings::default()).unwrap();
+    old["fork_keep_color"] =
+        json!({"colors": [[0.5, 0.2, 0.7]], "range": 80.0, "hue_range": 50.0, "sat_range": 50.0, "lum_range": 50.0, "softness": 50.0});
+    old["fork_color_swaps"] = json!([{"on": true, "from": [0.5, 0.2, 0.7], "to": [0.2, 0.6, 0.3], "range": 80.0}]);
+    old["masks"] = json!([mask]);
+    let old: DevelopSettings = serde_json::from_value(old).unwrap();
+    on(&mut s, 0);
+    s.set_develop(ids[0], old, "Older edit").unwrap();
+    s.execute("keepColor.set", &json!({"amount": 70})).unwrap();
+    s.execute("develop.set", &json!({"control": "colorSwap.0.intensity", "value": 70})).unwrap();
+    s.execute("mask.recolor", &json!({"id": 1, "amount": 70})).unwrap();
+    assert_eq!(rules(&s), [0; 4], "no colour or range has changed");
+    // pasted onto a photo with today's matching, it still is the older edit
+    s.execute("develop.copy", &json!({"groups": ["keepColor", "colorSwap", "masks"]})).unwrap();
+    on(&mut s, 1);
+    s.execute("keepColor.addColor", &json!({"color": "#cc3020"})).unwrap();
+    assert_eq!(develop(&s).keep_color.rule, 1, "a new pick has today's");
+    s.execute("develop.paste", &json!({})).unwrap();
+    assert_eq!(rules(&s), [0; 4], "a paste keeps the look");
+    // a range moved by the slider's control, by a command, and by a new shape
+    let id = develop(&s).masks[0].id;
+    let mut shape = serde_json::to_value(&develop(&s).masks[0].components[0].shape).unwrap();
+    s.execute("mask.update", &json!({"id": id, "shape": shape})).unwrap();
+    assert_eq!(rules(&s), [0; 4], "the same shape again");
+    shape["refine"] = json!(70.0);
+    s.execute("mask.update", &json!({"id": id, "shape": shape})).unwrap();
+    s.execute("develop.set", &json!({"control": "keepColor.range", "value": 90})).unwrap();
+    s.execute("develop.set", &json!({"control": "colorSwap.0.lumRange", "value": 90})).unwrap();
+    s.execute("mask.recolor", &json!({"id": id, "range": 30})).unwrap();
+    assert_eq!(rules(&s), [1; 4]);
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(rules(&s), [1, 1, 1, 0], "undo brings the older matching back");
+    let saved = serde_json::to_value(&*develop(&s)).unwrap();
+    assert_eq!(serde_json::from_value::<DevelopSettings>(saved).unwrap(), *develop(&s));
+}

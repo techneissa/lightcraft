@@ -1,7 +1,8 @@
 //! The fork's own settings types, kept out of official's `settings.rs`: the fields and variants that hold them stay there
 //! (saved data).
 
-use super::{ColorGrading, MaskShape, is_false};
+use super::{ColorGrading, LocalAdjustments, MaskShape, is_false};
+use crate::color_swap::MATCH_RULE;
 use lightcraft_geom::Point;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -51,6 +52,9 @@ pub struct ColorRangeTuning {
     pub lum_range: f64,
     #[serde(default = "default_fifty")]
     pub softness: f64,
+    /// Which colour matching the mask uses ([`MATCH_RULE`]; 0: as saved before it).
+    #[serde(default, skip_serializing_if = "crate::color_swap::is_old_rule")]
+    pub rule: u8,
 }
 
 fn default_fifty() -> f64 {
@@ -59,7 +63,7 @@ fn default_fifty() -> f64 {
 
 impl Default for ColorRangeTuning {
     fn default() -> Self {
-        Self { hue_range: 50.0, sat_range: 50.0, lum_range: 50.0, softness: 50.0 }
+        Self { hue_range: 50.0, sat_range: 50.0, lum_range: 50.0, softness: 50.0, rule: MATCH_RULE }
     }
 }
 
@@ -67,7 +71,7 @@ impl ColorRangeTuning {
     /// Clamped to 0..=100 (non-finite values default to 50).
     pub fn sanitized(self) -> Self {
         let f = |v: f64| if v.is_finite() { v.clamp(0.0, 100.0) } else { 50.0 };
-        Self { hue_range: f(self.hue_range), sat_range: f(self.sat_range), lum_range: f(self.lum_range), softness: f(self.softness) }
+        Self { hue_range: f(self.hue_range), sat_range: f(self.sat_range), lum_range: f(self.lum_range), softness: f(self.softness), rule: self.rule }
     }
 }
 
@@ -108,6 +112,20 @@ impl ObjectBox {
 }
 
 impl MaskShape {
+    /// After an edit of the shape `before`: a Color Range on the shared matcher whose colours or ranges changed takes
+    /// today's matching ([`MATCH_RULE`]); unchanged, it keeps the one it had.
+    pub fn settle_color_rule(&mut self, before: &MaskShape) {
+        let MaskShape::ColorRange { samples, refine, tuning: Some(t) } = self else { return };
+        let old = match before {
+            MaskShape::ColorRange { samples: s0, refine: r0, tuning: Some(t0) } if s0 == samples && r0 == refine => Some(t0),
+            _ => None,
+        };
+        t.rule = match old {
+            Some(t0) if (ColorRangeTuning { rule: t.rule, ..*t0 }) == *t => t0.rule,
+            _ => MATCH_RULE,
+        };
+    }
+
     /// Create an automatic Subject mask shape with default empty segmentation.
     pub fn subject() -> Self {
         MaskShape::Subject { seg: None, detail: Vec::new(), edge: 0.0 }
@@ -294,6 +312,18 @@ impl Default for Reflection {
 impl ColorGrading {
     pub fn is_default(&self) -> bool {
         *self == ColorGrading::default()
+    }
+}
+
+impl LocalAdjustments {
+    /// After an edit of `before`: a Recolor whose colours or Range changed, or that was off, takes today's matching
+    /// ([`MATCH_RULE`]).
+    pub fn settle_recolor_rule(&mut self, before: &LocalAdjustments) {
+        let reach =
+            |a: &LocalAdjustments| [a.recolor_r, a.recolor_g, a.recolor_b, a.recolor_range, a.recolor_from_r, a.recolor_from_g, a.recolor_from_b];
+        if reach(self) != reach(before) || (before.recolor <= 0.0 && self.recolor > 0.0) {
+            self.recolor_rule = f64::from(MATCH_RULE);
+        }
     }
 }
 

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
-use crate::color_swap::SwapArea;
+use crate::color_swap::{MATCH_RULE, SwapArea, is_old_rule, read_rule};
 use crate::settings::BwMix;
 
 /// The settings' JSON key.
@@ -51,6 +51,9 @@ pub struct KeepColor {
     /// Optional oval area the kept colour is limited to (`None`: whole photo).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<SwapArea>,
+    /// Which colour matching it uses ([`MATCH_RULE`]; 0: as saved before it).
+    #[serde(skip_serializing_if = "is_old_rule")]
+    pub rule: u8,
     /// Not saved: draws the kept-colour range view (⌥ over sliders or photo, `Overlay::KeepColorRange`).
     #[serde(skip)]
     pub view: bool,
@@ -71,6 +74,7 @@ impl Default for KeepColor {
             tint_color: None,
             tint_amount: 0.0,
             area: None,
+            rule: MATCH_RULE,
             view: false,
         }
     }
@@ -81,12 +85,33 @@ impl KeepColor {
     pub fn is_default(&self) -> bool {
         let mut a = self.clone();
         a.view = false;
+        a.rule = MATCH_RULE;
         a == Self::default()
     }
 
     /// True when Keep Color has at least one colour picked and can affect pixels (or is in ⌥ view).
     pub fn is_active(&self) -> bool {
         !self.colors.is_empty() && (self.view || (self.amount.is_finite() && self.amount > 0.0) || (self.boost.is_finite() && self.boost > 0.0))
+    }
+
+    /// After an edit of `before`: a changed colour or range takes today's matching ([`MATCH_RULE`]).
+    pub fn settle_rule(&mut self, before: &KeepColor) {
+        let ranges = |k: &KeepColor| [k.range, k.hue_range, k.sat_range, k.lum_range, k.softness];
+        if self.colors != before.colors || ranges(self) != ranges(before) {
+            self.rule = MATCH_RULE;
+        }
+    }
+
+    /// The rule after `block` (a partial Keep Color that may not name one) was merged onto `before`: a whole block without
+    /// a rule was saved before there was one and keeps the old matching; a part of one is an edit ([`Self::settle_rule`]).
+    pub(crate) fn settle_merged(&mut self, before: &KeepColor, block: Option<&Value>) {
+        let Some(o) = block.and_then(Value::as_object).filter(|o| !o.contains_key("rule")) else { return };
+        if ["colors", "range", "hue_range", "sat_range", "lum_range", "softness"].iter().all(|k| o.contains_key(*k)) {
+            self.rule = 0;
+        } else {
+            self.rule = before.rule;
+            self.settle_rule(before);
+        }
     }
 
     /// Clamps every number and colour channel into range (non-finite values take their defaults).
@@ -117,6 +142,7 @@ impl KeepColor {
             tint_color: self.tint_color.map(rgb),
             tint_amount: pct(self.tint_amount, d.tint_amount),
             area: self.area.map(|a| a.sanitized()),
+            rule: self.rule,
             view: self.view,
         }
     }
@@ -146,6 +172,7 @@ impl KeepColor {
             tint_color: obj.get("tint_color").and_then(parse_rgb),
             tint_amount: num("tint_amount", d.tint_amount),
             area: obj.get("area").and_then(SwapArea::from_value),
+            rule: read_rule(obj.get("rule")),
             view: false,
         }
         .sanitized()
@@ -174,6 +201,7 @@ pub(crate) fn state_for_merge(out: &mut Value, s: &crate::DevelopSettings) {
     } else if let Some(Value::Object(obj)) = root.get_mut(KEY) {
         obj.entry("tint_color").or_insert(Value::Null);
         obj.entry("area").or_insert(Value::Null);
+        obj.entry("rule").or_insert(Value::from(s.keep_color.rule));
     } else {
         let mut obj = Map::new();
         obj.insert("tint_color".into(), Value::Null);

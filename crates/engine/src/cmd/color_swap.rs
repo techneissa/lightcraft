@@ -6,7 +6,7 @@
 
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::DevelopSettings;
-use lightcraft_develop::color_swap::{ColorSwap, MAX_NAME, MAX_SWAPS, SwapArea};
+use lightcraft_develop::color_swap::{ColorSwap, MATCH_RULE, MAX_NAME, MAX_SWAPS, SwapArea};
 use lightcraft_pipeline::colorops::ColorInput;
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::{Value, json};
@@ -168,6 +168,7 @@ fn change(e: &mut ColorSwap, p: &Value, c: &str) -> Result<()> {
         ("softness", percent(p, "softness", c)?),
     ];
     let area = area(p, e.area, c)?;
+    let before = e.clone();
     if let Some(a) = area {
         e.area = a;
     }
@@ -191,6 +192,7 @@ fn change(e: &mut ColorSwap, p: &Value, c: &str) -> Result<()> {
             *slot = v;
         }
     }
+    e.settle_rule(&before);
     Ok(())
 }
 
@@ -293,6 +295,7 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         e.to = Some(rgb);
     }
+    e.rule = MATCH_RULE;
     s.set_develop(active, d, "Pick Photo Recolor Color")?;
     Ok(json!({"index": i, "color": to_hex(rgb)}))
 }

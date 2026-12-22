@@ -26,6 +26,34 @@ pub const MAX_SWAPS: usize = 8;
 /// The longest name an entry keeps (characters).
 pub const MAX_NAME: usize = 60;
 
+/// The number of today's colour matching (issue #574, `lightcraft_pipeline::color_match`): Range stays within the picked
+/// colour's own family and leaves neutrals out. Every user of the matcher stores its own (`rule`, left out while 0): 0 is
+/// the matching of an edit saved before it, kept until one of its colours or range sliders changes.
+pub const MATCH_RULE: u8 = 1;
+
+/// The stored matching rule of `v` (absent or unreadable: 0, the old one).
+pub(crate) fn read_rule(v: Option<&Value>) -> u8 {
+    v.and_then(Value::as_f64).map_or(0, |r| if r >= f64::from(MATCH_RULE) { MATCH_RULE } else { 0 })
+}
+
+pub(crate) fn is_old_rule(rule: &u8) -> bool {
+    *rule == 0
+}
+
+/// Before control `id` is set to `v`: a range slider that moves takes its entry to [`MATCH_RULE`].
+pub(crate) fn note_move(s: &mut crate::DevelopSettings, id: &str, v: f64) {
+    let ranges = ["range", "hueRange", "satRange", "lumRange", "softness"];
+    let Some((family, field)) = id.split_once('.').and_then(|(f, _)| Some((f, id.rsplit('.').next()?))) else { return };
+    if !matches!(family, "colorSwap" | "keepColor") || !ranges.contains(&field) || crate::controls::get(s, id).is_none_or(|now| now == v) {
+        return;
+    }
+    if family == "keepColor" {
+        s.keep_color.rule = MATCH_RULE;
+    } else if let Some(e) = id.split('.').nth(1).and_then(|i| i.parse::<usize>().ok()).and_then(|i| s.color_swaps.get_mut(i)) {
+        e.rule = MATCH_RULE;
+    }
+}
+
 /// One colour swap.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ColorSwap {
@@ -56,6 +84,9 @@ pub struct ColorSwap {
     /// The part of the photo the entry works in (issue #481); `None`: the whole photo.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<SwapArea>,
+    /// Which colour matching the entry uses ([`MATCH_RULE`]; 0: as saved before it).
+    #[serde(skip_serializing_if = "is_old_rule")]
+    pub rule: u8,
     /// Not saved: the entry's range is drawn instead of its change (the Option-hover view, `Overlay::ColorSwapRange`).
     #[serde(skip)]
     pub view: bool,
@@ -76,6 +107,7 @@ impl Default for ColorSwap {
             softness: 50.0,
             keep_lightness: true,
             area: None,
+            rule: MATCH_RULE,
             view: false,
         }
     }
@@ -85,6 +117,14 @@ impl ColorSwap {
     /// Whether the entry changes the photo: on, both colours chosen, some Intensity.
     pub fn is_active(&self) -> bool {
         self.on && self.from.is_some() && self.to.is_some() && self.intensity.is_finite() && self.intensity > 0.0
+    }
+
+    /// After an edit of the entry `before`: a changed colour or range takes today's matching ([`MATCH_RULE`]).
+    pub fn settle_rule(&mut self, before: &ColorSwap) {
+        let reach = |e: &ColorSwap| (e.from, e.to, [e.range, e.hue_range, e.sat_range, e.lum_range, e.softness]);
+        if reach(self) != reach(before) {
+            self.rule = MATCH_RULE;
+        }
     }
 
     /// The entry with every number in its range (a number out of range is clamped, a NaN reads as the default; a colour channel the same, a NaN as 0) and the
@@ -106,6 +146,7 @@ impl ColorSwap {
             softness: num(self.softness, d.softness),
             keep_lightness: self.keep_lightness,
             area: self.area.map(|a| a.sanitized()),
+            rule: self.rule,
             view: self.view,
         }
     }
@@ -189,6 +230,7 @@ impl ColorSwap {
             softness: num("softness", d.softness),
             keep_lightness: flag("keep_lightness", d.keep_lightness),
             area: v.get("area").and_then(SwapArea::from_value),
+            rule: read_rule(v.get("rule")),
             view: false,
         }
     }

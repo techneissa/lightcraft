@@ -10,10 +10,10 @@ use lightcraft_develop::ControlSpec;
 
 /// The line saying what `spec`'s control does; `None` when it has none.
 pub fn control_help(spec: &ControlSpec) -> Option<&'static str> {
-    // Two mask sliders share the id `refine`: Refine Edges (the mask's) and Refine (a colour range's).
+    // Two mask sliders share the id `refine`: Refine Edges (the mask's) and a colour range's Range (once Refine).
     if spec.id == "refine" {
-        return Some(if spec.label == "Refine" {
-            "widens or narrows the range of colors picked."
+        return Some(if matches!(spec.label, "Refine" | "Range") {
+            "first reaches every light, dark, pale and strong version of the picked colors, then from about 70 their neighboring colors. White, gray and black stay out."
         } else {
             "snaps the mask edges to the edges in the photo."
         });
@@ -161,17 +161,21 @@ fn develop(id: &str) -> Option<&'static str> {
         "pointColor.hueRange" => "widens or narrows the range of hues picked.",
         "pointColor.satRange" => "widens or narrows the range of saturations picked.",
         "pointColor.lumRange" => "widens or narrows the range of brightness picked.",
-        "colorSwap.range" => "widens or narrows how far from the color to replace a color still gets swapped.",
+        "colorSwap.range" => {
+            "first reaches every light, dark, pale and strong version of the color to replace, then from about 70 its neighboring colors. White, gray and black stay out."
+        }
         "colorSwap.intensity" => "sets how much of the swap is applied: 0 changes nothing, 100 replaces the color fully.",
-        "colorSwap.hueRange" => "widens or narrows the hues that get swapped.",
+        "colorSwap.hueRange" => "widens or narrows the hues that get swapped; high values reach into the neighboring colors.",
         "colorSwap.satRange" => "widens or narrows the saturations that get swapped.",
         "colorSwap.lumRange" => "widens or narrows the lightness that gets swapped, so shadows and highlights of the color follow.",
         "colorSwap.softness" => "makes the edge of the range fade out more gradually or end more crisply.",
         "colorSwap.keepLightness" => "each pixel keeps its own lightness, so folds and shading stay; off, the new color's lightness is used.",
-        "keepColor.range" => "widens or narrows how far from the picked colors a pixel stays in color.",
+        "keepColor.range" => {
+            "first keeps every light, dark, pale and strong version of the picked colors, then from about 70 their neighboring colors. White, gray and black stay out."
+        }
         "keepColor.amount" => "sets how black and white the rest of the photo turns: 100 is full grey, lower keeps some color.",
         "keepColor.boost" => "adds saturation to the kept colors only.",
-        "keepColor.hueRange" => "widens or narrows the hues that stay in color.",
+        "keepColor.hueRange" => "widens or narrows the hues that stay in color; high values reach into the neighboring colors.",
         "keepColor.satRange" => "widens or narrows the saturations that stay in color.",
         "keepColor.lumRange" => "widens or narrows the lightness that stays in color, so light and shadow follow.",
         "keepColor.softness" => "makes the edge between color and grey fade out more gradually or end more crisply.",

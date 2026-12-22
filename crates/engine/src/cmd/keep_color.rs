@@ -3,6 +3,7 @@
 //! and `keepColor.get` reach every control (and all scalar sliders are also `develop.set` controls under `keepColor.*`).
 
 use lightcraft_catalog::PhotoId;
+use lightcraft_develop::color_swap::MATCH_RULE;
 use lightcraft_develop::keep_color::{KeepColor, MAX_COLORS};
 use lightcraft_develop::{DevelopSettings, SwapArea};
 use lightcraft_pipeline::colorops::ColorInput;
@@ -170,6 +171,7 @@ fn apply_changes(kc: &mut KeepColor, p: &Value, c: &str) -> Result<()> {
             bw_updates.push((k.as_str(), n.clamp(-100.0, 100.0)));
         }
     }
+    let before = kc.clone();
     if let Some(list) = colors {
         kc.colors = list;
     }
@@ -216,6 +218,7 @@ fn apply_changes(kc: &mut KeepColor, p: &Value, c: &str) -> Result<()> {
             _ => {}
         }
     }
+    kc.settle_rule(&before);
     Ok(())
 }
 
@@ -255,6 +258,7 @@ fn pick(s: &mut Session, p: &Value) -> Result<Value> {
     } else {
         d.keep_color.colors = vec![rgb];
     }
+    d.keep_color.rule = MATCH_RULE;
     let colors: Vec<String> = d.keep_color.colors.iter().copied().map(to_hex).collect();
     s.set_develop(active, d, "Pick Keep Color")?;
     Ok(json!({"color": to_hex(rgb), "colors": colors}))
@@ -281,6 +285,7 @@ fn add_color(s: &mut Session, p: &Value) -> Result<Value> {
     let v = p.get("color").ok_or_else(|| bad(c, "`color` is required (\"#rrggbb\")"))?;
     let rgb = parse_color_str(v, "color", c)?;
     d.keep_color.colors.push(rgb);
+    d.keep_color.rule = MATCH_RULE;
     let out = state_json(&d.keep_color);
     s.set_develop(id, d, "Add Keep Color")?;
     Ok(out)
