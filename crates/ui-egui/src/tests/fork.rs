@@ -28,6 +28,8 @@ mod delete_local_rejected;
 mod delete_permanently;
 #[path = "denoise_auto.rs"]
 mod denoise_auto;
+#[path = "dialog_settings_width.rs"]
+mod dialog_settings_width;
 #[path = "dropdown_search_menus.rs"]
 mod dropdown_search_menus;
 #[path = "edit_all.rs"]

@@ -464,7 +464,14 @@ fn results(ui: &mut egui::Ui, found: &[Section], words: &str, open_first: bool, 
         if real && ui.is_enabled() && focus_first && place == 0 {
             focus::request(ui.ctx(), FocusTarget::Id(id));
         }
-        let row = Button::new(section.title()).id(id).detail(detail).align(craft::ui::primitives::HAlign::Start).sizing(Sizing::FillWidth).show(ui);
+        // (its lines wrap: at their own width they would widen the window)
+        let row = Button::new(section.title())
+            .id(id)
+            .detail(detail)
+            .wrap_detail(true)
+            .align(craft::ui::primitives::HAlign::Start)
+            .sizing(Sizing::FillWidth)
+            .show(ui);
         if real {
             crate::widgets::register_response(format!("settingsFound:{}:{}", section.tab, section.name), row.response.rect, &row.response);
             if ui.is_enabled() && row.clicked() {
