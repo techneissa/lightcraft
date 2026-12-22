@@ -78,7 +78,7 @@ fn shared_matcher_takes_surface_in_light_and_shade_and_widths_widen() {
     let (w, h) = (200usize, 80usize);
     let lit_red = [0.55f32, 0.06, 0.05];
     let shade_red = lit_red.map(|v| v * 0.25); // 2 EV darker
-    let near_orange = [0.55f32, 0.20, 0.04]; // near hue
+    let near_orange = [0.55f32, 0.16, 0.04]; // near hue
     let muted_red = [0.35f32, 0.19, 0.18]; // same hue/lightness, much lower saturation
     let deep_red = lit_red.map(|v| v * 0.04); // very dark shade
     let img = Rgb32f::from_fn(w, h, |x, y| {

@@ -11,7 +11,9 @@
 //! - **Membership**: only pixels of the main colour change. A pixel's weight falls smoothly with its hue distance
 //!   from the main hue and with its saturation (chroma over lightness) relative to the main colour's, so grey dust,
 //!   a white lining, black rubber or a blue star inside the mask keep their colour. The Range setting widens or
-//!   narrows that window. A grey area (a black shirt) has no main hue: all of it changes.
+//!   narrows that window: narrower in hue and saturation, wider mostly in saturation, the hue at most to the main
+//!   colour's own family ([`crate::color_match::family_reach`], issue #574; a neutral pixel is held to the matcher's
+//!   chroma limits). A grey area (a black shirt) has no main hue: all of it changes.
 //! - **Lightness** keeps its proportion to the main colour's below it (a fold half as light stays half as light),
 //!   and above it the room left up to white is shared out so nothing passes white. A target as light as the main
 //!   colour leaves lightness exactly as it was.
@@ -42,6 +44,9 @@ pub const DARK_FADE: [f32; 2] = [0.04, 0.2];
 pub const LIGHT_FADE: [f32; 2] = [0.86, 0.99];
 /// Smallest reference lightness (an all-black area still has a defined proportion).
 pub const MIN_REF_L: f32 = 0.02;
+/// The matcher's rule of a Recolor saved before issue #574 is `recolor_rule` 0: Range then widens the hue without a limit, and
+/// [`MIN_CHROMA`] is the only chroma limit.
+///
 /// Hue half-width (radians) of the membership window at Range 0, from the main colour's spread: `spread × k + c`,
 /// clamped.
 pub const HUE_WINDOW: [f32; 4] = [1.5, 0.22, 0.28, 0.9];
@@ -56,9 +61,9 @@ pub const MIN_CHROMA: [f32; 2] = [0.01, 0.025];
 /// clearly coloured pixel either belongs or keeps its colour).
 pub const HUE_ONLY_CHROMA: [f32; 4] = [0.015, 0.03, 0.04, 0.08];
 /// Number of terms a mask's recolor carries in the per-mask term block ([`crate::finish::mask_terms`]): strength,
-/// target OkLab (3), main lightness, chroma, the cosine and sine of its hue, the hue window and the saturation
-/// floor.
-pub const TERMS: usize = 10;
+/// target OkLab (3), main lightness, chroma, the cosine and sine of its hue, and the window
+/// ([`Window::terms`]).
+pub const TERMS: usize = 15;
 
 /// The main colour of a masked area before recoloring.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -73,20 +78,51 @@ pub struct Reference {
     pub spread: f32,
 }
 
-/// The membership window: hue half-width (radians) and saturation floor (a share of the main colour's).
+/// The membership window: hue half-width (radians) towards a smaller and a larger hue, saturation floor (a share of the
+/// main colour's), the half-width of a change of hue alone, and the chroma a pixel needs (none of it at the first value,
+/// all from the second) with what that gains in the darkest tones ([`crate::color_match::DARK_L`]).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Window {
-    pub hue: f32,
+    pub hue: [f32; 2],
     pub sat: f32,
+    pub loose: f32,
+    pub chroma: [f32; 2],
+    pub dark: f32,
 }
 
 impl Window {
-    /// The window of reference `r` at Range `range` (−100..100; 0 = the default, each 50 doubles or halves it).
+    /// The window of reference `r` at Range `range` (−100..100; 0 = the default). Each 50 doubles or halves the
+    /// saturation's; the hue's halves, and widens up to its family's edge.
     pub fn new(r: &Reference, range: f64) -> Window {
+        let old = Self::old(r, range);
+        let base = Self::old(r, 0.0).hue[0];
+        let past = if range.is_finite() { (range / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        // (the weight ends at twice the half-width and 0.1)
+        let hue = crate::color_match::family_reach(hue(r.h[0], r.h[1])).map(|family| {
+            let widest = ((family - 0.1) / 2.0).max(base);
+            if past > 0.0 { base + (widest - base) * past } else { old.hue[0] }
+        });
+        let (chroma, dark) = crate::color_match::pixel_gate(r.l, r.c);
+        Window { hue, sat: old.sat, loose: old.hue[0].min(base), chroma, dark }
+    }
+
+    /// The window of `r` for a Recolor saved with matching `rule` ([`lightcraft_develop::color_swap::MATCH_RULE`]).
+    pub fn for_rule(r: &Reference, range: f64, rule: f64) -> Window {
+        if rule >= f64::from(lightcraft_develop::color_swap::MATCH_RULE) { Self::new(r, range) } else { Self::old(r, range) }
+    }
+
+    /// The window as before issue #574: each 50 of Range doubles or halves all of it.
+    fn old(r: &Reference, range: f64) -> Window {
         let f = if range.is_finite() { 2f32.powf((range.clamp(-100.0, 100.0) / 50.0) as f32) } else { 1.0 };
         let [k, c, lo, hi] = HUE_WINDOW;
         let base = (r.spread.max(0.0) * k + c).clamp(lo, hi);
-        Window { hue: (base * f).min(std::f32::consts::PI), sat: SAT_FLOOR / f }
+        let hue = (base * f).min(std::f32::consts::PI);
+        Window { hue: [hue; 2], sat: SAT_FLOOR / f, loose: hue, chroma: MIN_CHROMA, dark: 0.0 }
+    }
+
+    /// The window's numbers in the term block ([`TERMS`]), as `recolor_one` in `fork_finish.wgsl` reads them.
+    fn terms(&self) -> [f32; 7] {
+        [self.hue[0], self.hue[1], self.sat, self.loose, self.chroma[0], self.chroma[1], self.dark]
     }
 }
 
@@ -189,14 +225,16 @@ pub fn chroma_ratio(c: f32, rc: f32) -> f32 {
 /// pixel.
 pub fn membership(l: f32, c: f32, h: f32, r: &Reference, w: &Window) -> [f32; 2] {
     let coloured = smooth(GREY_CHROMA[0], GREY_CHROMA[1], r.c);
-    let dh = wrap(h - hue(r.h[0], r.h[1])).abs();
-    let by_hue = 1.0 - smooth(w.hue, w.hue * 2.0 + 0.1, dh);
+    let turn = wrap(h - hue(r.h[0], r.h[1]));
+    let (dh, wh) = (turn.abs(), w.hue[usize::from(turn >= 0.0)]);
+    let by_hue = 1.0 - smooth(wh, wh * 2.0 + 0.1, dh);
     let q = saturation(c, l) / saturation(r.c, r.l).max(1e-4);
-    let by_sat = smooth(w.sat * 0.6, w.sat * 2.5, q) * smooth(MIN_CHROMA[0], MIN_CHROMA[1], c);
+    let gain = w.dark * crate::color_match::darkness(l);
+    let by_sat = smooth(w.sat * 0.6, w.sat * 2.5, q) * smooth(w.chroma[0] + gain, w.chroma[1] + gain, c);
     let full = 1.0 + (by_hue * by_sat - 1.0) * coloured;
     // a weak colour's hue is unreliable: a wider hue window, for the hue alone
     let [c0, c1, c2, c3] = HUE_ONLY_CHROMA;
-    let loose = 1.0 - smooth(w.hue * 2.0, w.hue * 3.2 + 0.1, dh);
+    let loose = 1.0 - smooth(w.loose * 2.0, w.loose * 3.2 + 0.1, dh);
     let weak = smooth(c0, c1, c) * (1.0 - smooth(c2, c3, c));
     [full, full.max(loose * weak * coloured)]
 }
@@ -266,19 +304,19 @@ pub fn terms(j: &LocalAdjustments, amount: f32, r: Option<&Reference>) -> [f32; 
     let (Some(r), true) = (r, is_on(j) && amount > 0.0) else { return [0.0; TERMS] };
     let k = ((j.recolor / 100.0) as f32).clamp(0.0, 1.0) * amount;
     let t = target_lab(j);
-    let w = Window::new(r, j.recolor_range);
-    [k, t[0], t[1], t[2], r.l, r.c, r.h[0], r.h[1], w.hue, w.sat]
+    let [down, up, sat, loose, c0, c1, dark] = Window::for_rule(r, j.recolor_range, j.recolor_rule).terms();
+    [k, t[0], t[1], t[2], r.l, r.c, r.h[0], r.h[1], down, up, sat, loose, c0, c1, dark]
 }
 
 /// Recolors `lab` with the terms `t` ([`terms`]) at mask alpha `alpha`.
 #[inline]
 pub fn apply_terms(lab: [f32; 3], t: &[f32], alpha: f32) -> [f32; 3] {
-    let &[k, tl, ta, tb, rl, rc, hc, hs, wh, ws] = t else { return lab };
+    let &[k, tl, ta, tb, rl, rc, hc, hs, down, up, sat, loose, c0, c1, dark] = t else { return lab };
     if k.is_nan() || k <= 0.0 || alpha.is_nan() || alpha <= 0.0 {
         return lab;
     }
     let r = Reference { l: rl, c: rc, h: [hc, hs], spread: 0.0 };
-    apply(lab, [tl, ta, tb], &r, &Window { hue: wh, sat: ws }, k * alpha)
+    apply(lab, [tl, ta, tb], &r, &Window { hue: [down, up], sat, loose, chroma: [c0, c1], dark }, k * alpha)
 }
 
 /// Recolors every pixel of `img` (sRGB-encoded 0..1, row-major RGB) under `alpha` (0..1 per pixel) to `target`

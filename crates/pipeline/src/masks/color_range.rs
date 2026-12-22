@@ -123,31 +123,34 @@ pub fn alpha(d: f32, tol: f32) -> f32 {
 /// Shared-matcher keys ([`ColorMatch`]) for `samples` (OkLab through [`tonemap_for_select`]), at most
 /// [`MAX_COLOR_RANGE_SAMPLES`](lightcraft_develop::MAX_COLOR_RANGE_SAMPLES). Non-finite samples are skipped.
 /// Lightness and hue are the tone-mapped sample's; saturation is its scene colour's (the tone map undone), as a
-/// pixel's is ([`scene_sat`]).
+/// pixel's is ([`scene_colour`]).
 pub fn matchers(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> Vec<ColorMatch> {
     let t = tuning.sanitized();
-    let params = MatchParams { range, hue_range: t.hue_range, sat_range: t.sat_range, lum_range: t.lum_range, softness: t.softness };
+    let params = MatchParams { range, hue_range: t.hue_range, sat_range: t.sat_range, lum_range: t.lum_range, softness: t.softness, rule: t.rule };
     samples
         .iter()
         .take(lightcraft_develop::MAX_COLOR_RANGE_SAMPLES)
         .filter(|s| s.iter().all(|v| v.is_finite()))
         .map(|s| {
             let s = s.map(|v| v as f32);
-            ColorMatch { sat: scene_sat(untonemap(s)), ..ColorMatch::from_oklab(s, params) }
+            let [sat, c] = scene_colour(untonemap(s));
+            ColorMatch::with_scene(s, sat, c, params)
         })
         .collect()
 }
 
-/// The saturation (chroma over lightness, [`ColorMatch`]'s measure) of an exposed linear Rec.2020 colour `c`, taken
+/// The saturation (chroma over lightness, [`ColorMatch`]'s measure) of an exposed linear Rec.2020 colour `c`, and its
+/// chroma at a lightness of at most 1 (the matcher's chroma limits are those of a finished picture), taken
 /// before the selection tone map: shading scales a surface's linear RGB, which leaves this put, while the tone map
 /// drains a lit side above 1.0 of it (as the chroma ratio of [`pixel`], issue #279).
 #[inline]
-pub fn scene_sat(c: [f32; 3]) -> f32 {
+pub fn scene_colour(c: [f32; 3]) -> [f32; 2] {
     let lab = oklab_from_2020(c);
-    lab[1].hypot(lab[2]) / lab[0].max(0.05)
+    let sat = lab[1].hypot(lab[2]) / lab[0].max(0.05);
+    [sat, sat * lab[0].clamp(0.0, 1.0)]
 }
 
-/// GPU words (9 floats per sample) for the shared matcher ([`matchers`]).
+/// GPU words ([`MATCH_WORDS`] floats per sample) for the shared matcher ([`matchers`]).
 pub fn match_keys(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> Vec<[f32; MATCH_WORDS]> {
     matchers(samples, range, tuning).into_iter().map(|m| m.words()).collect()
 }
@@ -178,8 +181,8 @@ pub(in crate::masks) fn fill(
             for (x, v) in row.iter_mut().enumerate() {
                 let Some(c) = img.data.get(y * w + x) else { continue };
                 let c = c.map(|v| v * gain);
-                let (lch, sat) = (lab_to_lch(oklab_from_2020(tonemap_for_select(c))), scene_sat(c));
-                *v = ms.iter().map(|m| m.membership_sat(lch, sat)[0]).fold(0.0f32, f32::max);
+                let (lch, [sat, scene_c]) = (lab_to_lch(oklab_from_2020(tonemap_for_select(c))), scene_colour(c));
+                *v = ms.iter().map(|m| m.membership_sat(lch, sat, scene_c)[0]).fold(0.0f32, f32::max);
             }
         });
     } else {

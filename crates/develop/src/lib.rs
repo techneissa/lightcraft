@@ -190,6 +190,7 @@ impl DevelopSettings {
         {
             out.wb.scale = WbScale::Legacy;
         }
+        out.keep_color.settle_merged(&self.keep_color, partial.get(keep_color::KEY));
         out.keep_in_range(self);
         Ok(out)
     }

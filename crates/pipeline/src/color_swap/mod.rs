@@ -11,9 +11,10 @@
 //! or less strongly (OkLab scales with the cube root of light), so a shirt's shadows and highlights are as much "the
 //! shirt" as its middle, which is what lets a swap work in light and shadow. The three terms join as one distance, and
 //! the weight is 1 up to [`SwapK::edge`] (a share of the distance) and falls to 0 at the distance 1 with a smoothstep:
-//! no step anywhere in the colour space, so no banding in a gradient and no halo at an edge. Range scales all three
-//! half-widths, the per-term ranges scale one each (from a quarter to four times, [`WIDTH_SPREAD`]), and Edge
-//! Softness moves where the fade starts (even at 0 the fade is a fifth of the distance, so an edge never turns hard).
+//! no step anywhere in the colour space, so no banding in a gradient and no halo at an edge. Range widens saturation and
+//! lightness most and the hue up to its family's edge, neutrals stay out ([`crate::color_match`]), the per-term ranges
+//! change one width each, and Edge Softness moves where the fade starts (even at 0 the fade is a fifth of the distance, so
+//! an edge never turns hard).
 //!
 //! **What changes**: [`crate::recolor::shade`], the part of mask Recolor that keeps shading: the pixel's chroma
 //! relative to the From colour's becomes relative to the To colour's, its hue offset from the From hue (a little)
@@ -39,7 +40,7 @@ use crate::recolor::wrap;
 use crate::recolor::{self, Reference, Style, srgb_to_oklab};
 
 /// Words per entry in the GPU parameter block ([`SwapK::words`]).
-pub const SWAP_WORDS: usize = 24;
+pub const SWAP_WORDS: usize = MATCH_WORDS + 14;
 
 /// A To colour with less chroma than the first value is neutral (white, grey); from the second it is not.
 pub const NEUTRAL_CHROMA: [f32; 2] = [0.01, 0.03];
@@ -70,7 +71,14 @@ impl SwapK {
         let from = e.from?;
         let matcher = ColorMatch::from_srgb(
             from,
-            MatchParams { range: e.range, hue_range: e.hue_range, sat_range: e.sat_range, lum_range: e.lum_range, softness: e.softness },
+            MatchParams {
+                range: e.range,
+                hue_range: e.hue_range,
+                sat_range: e.sat_range,
+                lum_range: e.lum_range,
+                softness: e.softness,
+                rule: e.rule,
+            },
         );
         let target = srgb_to_oklab(e.to.unwrap_or(VIEW_AMBER));
         Some(SwapK {
@@ -83,17 +91,16 @@ impl SwapK {
         })
     }
 
-    /// The GPU parameter words: matcher (9 words: From L, C, hue cos/sin, saturation, three half-widths, fade start);
-    /// the To colour; Intensity, Keep Lightness, how neutral the To colour is; whether there is an area, and the
-    /// area: centre, cosine and sine, semi-axes, feather ([`AreaK`]); one spare.
+    /// The GPU parameter words: matcher ([`ColorMatch::words`]); the To colour; Intensity, Keep Lightness, how neutral the To colour is; whether there is an area, and the
+    /// area: centre, cosine and sine, semi-axes, feather ([`AreaK`]).
     pub fn words(&self) -> [f32; SWAP_WORDS] {
         let [tl, ta, tb] = self.target;
         let mut w = [0.0; SWAP_WORDS];
         w[..MATCH_WORDS].copy_from_slice(&self.matcher.words());
-        w[MATCH_WORDS..15].copy_from_slice(&[tl, ta, tb, self.k, f32::from(u8::from(self.keep)), self.neutral]);
+        w[MATCH_WORDS..MATCH_WORDS + 6].copy_from_slice(&[tl, ta, tb, self.k, f32::from(u8::from(self.keep)), self.neutral]);
         if let Some(a) = &self.area {
-            w[15] = a.flag();
-            w[16..23].copy_from_slice(&a.words());
+            w[MATCH_WORDS + 6] = a.flag();
+            w[MATCH_WORDS + 7..].copy_from_slice(&a.words());
         }
         w
     }

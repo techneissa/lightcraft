@@ -89,11 +89,13 @@ fn only_the_main_colour_changes_inside_a_mixed_mask() {
     }
     let red = apply(red_gradient()[10], purple, &r, &w, 1.0);
     assert!(hue_dist(lab_to_lch(red)[2], lab_to_lch(purple)[2]) < 0.1, "the red turns purple: {red:?}");
-    // Range: an orange next to the red stays at 0 and changes when widened; narrowed, it stays too
+    // Range: a pale red changes when widened and stays when narrowed; an orange next to the red stays also at 100
+    // (issue #574)
+    let pale = lch_to_lab([0.85, 0.08, red_hue()]);
+    let moved = |p: [f32; 3], range: f64| delta_e(apply(p, purple, &r, &Window::new(&r, range), 1.0), p);
+    assert!(moved(pale, 100.0) > 0.05 && moved(pale, -100.0) < 0.01, "{} {}", moved(pale, 100.0), moved(pale, -100.0));
     let orange = lch_to_lab([0.6, 0.14, red_hue() + 0.7]);
-    assert!(delta_e(apply(orange, purple, &r, &w, 1.0), orange) < 0.01);
-    assert!(delta_e(apply(orange, purple, &r, &Window::new(&r, 100.0), 1.0), orange) > 0.05);
-    assert!(delta_e(apply(orange, purple, &r, &Window::new(&r, -100.0), 1.0), orange) < 0.01);
+    assert!(moved(orange, 0.0) < 0.01 && moved(orange, 100.0) < 0.01, "{}", moved(orange, 100.0));
 }
 
 /// A dark red edge (the shadow at a sole) does not gain chroma above its own relative level; it fades towards grey.
@@ -171,7 +173,7 @@ fn hostile_values_stay_finite() {
     for l in bad {
         for c in bad {
             let r = Reference { l, c, h: [c, l], spread: l };
-            let w = Window { hue: c, sat: l };
+            let w = Window { hue: [c, l], sat: l, loose: c, chroma: [l, c], dark: l };
             let o = apply([0.5, 0.1, 0.1], [l, c, 0.1], &r, &w, 1.0);
             assert!(o.iter().all(|v| v.is_finite()), "{o:?}");
         }
@@ -179,7 +181,7 @@ fn hostile_values_stay_finite() {
     assert!(main_colour(&[], None).is_none());
     assert!(main_colour(&[([f32::NAN, 0.0, 0.0], 1.0), ([0.5, 0.0, 0.0], f32::INFINITY)], None).is_none());
     let w = Window::new(&Reference { l: 0.5, c: 0.1, h: [1.0, 0.0], spread: f32::NAN }, f64::NAN);
-    assert!(w.hue.is_finite() || w.hue.is_nan());
+    assert!(w.sat.is_finite());
     let mut img = vec![[0.5f32, 0.2, 0.2]; 16];
     recolor_srgb(&mut img, &[1.0; 16], [f64::NAN, 2.0, -1.0], 1.0, f64::INFINITY, Some([f64::NAN; 3]));
     assert!(img.iter().flatten().all(|v| v.is_finite()));

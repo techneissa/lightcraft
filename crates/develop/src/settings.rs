@@ -1569,6 +1569,9 @@ pub struct LocalAdjustments {
     pub recolor_from_g: f64,
     #[serde(skip_serializing_if = "is_zero")]
     pub recolor_from_b: f64,
+    /// Which colour matching Recolor uses (fork, [`MATCH_RULE`](crate::color_swap::MATCH_RULE); 0: as saved before it).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub recolor_rule: f64,
     /// Local colour grading inside the mask (shadows / midtones / highlights / global wheels, blending, balance),
     /// applied only inside the mask and scaled by its alpha and Amount. Omitted while default, so edits without
     /// mask colour grading keep their JSON (and hash).
@@ -1619,6 +1622,7 @@ impl Default for LocalAdjustments {
             recolor_from_r: 0.0,
             recolor_from_g: 0.0,
             recolor_from_b: 0.0,
+            recolor_rule: 0.0,
             grading: ColorGrading::default(),
             grading_off: false,
             fork_added: [0.0; 3],
