@@ -555,6 +555,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 masks_edit(s, "mask.update", "Edit Mask", |masks, _| {
                     let i = find(masks, mid, "mask.update")?;
                     let c = masks[i].components.get_mut(comp).ok_or_else(|| bad("mask.update", "no such component"))?;
+                    shape.settle_color_rule(&c.shape);
                     c.shape = shape;
                     Ok(())
                 })
@@ -597,7 +598,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     let k = comp
                         .or_else(|| masks[i].components.iter().position(|x| matches!(x.shape, MaskShape::ColorRange { .. })))
                         .ok_or_else(|| bad(c, "the mask has no colour range"))?;
-                    let Some(MaskShape::ColorRange { samples, .. }) = masks[i].components.get_mut(k).map(|x| &mut x.shape) else {
+                    let Some(MaskShape::ColorRange { samples, tuning, .. }) = masks[i].components.get_mut(k).map(|x| &mut x.shape) else {
                         return Err(bad(c, "not a colour range component"));
                     };
                     if !add {
@@ -606,6 +607,9 @@ pub fn specs() -> Vec<CommandSpec> {
                     let room = PICKED_COLORS.saturating_sub(samples.len());
                     samples.extend(labs.into_iter().take(room));
                     out = samples.clone();
+                    if let Some(t) = tuning {
+                        t.rule = lightcraft_develop::color_swap::MATCH_RULE;
+                    }
                     Ok(())
                 })?;
                 Ok(json!({"samples": out}))
@@ -879,7 +883,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     let i = find(masks, mid, "mask.adjust")?;
                     let mut v = serde_json::to_value(masks[i].adjust).unwrap_or_default();
                     lightcraft_develop::presets::deep_merge(&mut v, &vals);
-                    let a: LocalAdjustments = serde_json::from_value(v).map_err(|e| bad("mask.adjust", e.to_string()))?;
+                    let mut a: LocalAdjustments = serde_json::from_value(v).map_err(|e| bad("mask.adjust", e.to_string()))?;
+                    if vals.get("recolor_rule").is_none() {
+                        a.settle_recolor_rule(&masks[i].adjust);
+                    }
                     masks[i].adjust = clamp_local(a);
                     Ok(())
                 })
@@ -1476,6 +1483,7 @@ pub(crate) fn clamp_local(mut a: LocalAdjustments) -> LocalAdjustments {
         c(v, 0.0, 1.0);
     }
     c(&mut a.recolor_range, -100.0, 100.0);
+    c(&mut a.recolor_rule, 0.0, 1.0);
     for w in [&mut a.grading.shadows, &mut a.grading.midtones, &mut a.grading.highlights, &mut a.grading.global] {
         c(&mut w.hue, 0.0, 360.0);
         c(&mut w.sat, 0.0, 100.0);

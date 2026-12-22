@@ -120,15 +120,14 @@ impl Gpu {
 
 /// The shader constants of the shared colour matcher, Recolor and Keep Color.
 pub(super) fn color_match_constants() -> String {
-    use lightcraft_pipeline::color_match::{FROM_COLOURED, MATCH_WORDS, PIXEL_COLOURED, VIEW_DIM, VIEW_GLOW, WEAK_CHROMA};
+    use lightcraft_pipeline::color_match::{DARK_L, MATCH_WORDS, VIEW_DIM, VIEW_GLOW, WEAK_CHROMA};
     use lightcraft_pipeline::color_swap::SWAP_WORDS;
     use lightcraft_pipeline::keep_color::BOOST_SCALE;
     let mut s = String::new();
     s += &format!(
         "const MATCH_WORDS: u32 = {MATCH_WORDS}u;\nconst SWAP_WORDS: u32 = {SWAP_WORDS}u;\nconst KC_BOOST_SCALE: f32 = {BOOST_SCALE:?};\nconst CM_DIM: f32 = {VIEW_DIM:?};\nconst CM_GLOW: f32 = {VIEW_GLOW:?};\n"
     );
-    s += &format!("const CM_FROM0: f32 = {:?};\nconst CM_FROM1: f32 = {:?};\n", FROM_COLOURED[0], FROM_COLOURED[1]);
-    s += &format!("const CM_PIX0: f32 = {:?};\nconst CM_PIX1: f32 = {:?};\n", PIXEL_COLOURED[0], PIXEL_COLOURED[1]);
+    s += &format!("const CM_DARK0: f32 = {:?};\nconst CM_DARK1: f32 = {:?};\n", DARK_L[0], DARK_L[1]);
     let [w0, w1, w2, w3] = WEAK_CHROMA;
     s += &format!("const CM_WEAK0: f32 = {w0:?};\nconst CM_WEAK1: f32 = {w1:?};\nconst CM_WEAK2: f32 = {w2:?};\nconst CM_WEAK3: f32 = {w3:?};\n");
     s
@@ -136,9 +135,7 @@ pub(super) fn color_match_constants() -> String {
 
 /// The shader constants of the masks' Recolor and grading.
 pub(super) fn recolor_constants() -> String {
-    use lightcraft_pipeline::recolor::{
-        DARK_FADE, GREY_CHROMA, HUE_ONLY_CHROMA, LIGHT_FADE, MAX_CHROMA_RATIO, MAX_HUE_OFFSET, MIN_CHROMA, MIN_REF_L,
-    };
+    use lightcraft_pipeline::recolor::{DARK_FADE, GREY_CHROMA, HUE_ONLY_CHROMA, LIGHT_FADE, MAX_CHROMA_RATIO, MAX_HUE_OFFSET, MIN_REF_L};
     let r = lightcraft_pipeline::finish::MASK_RECOLOR;
     let g = lightcraft_pipeline::finish::MASK_GRADING;
     let mut s = String::new();
@@ -146,7 +143,6 @@ pub(super) fn recolor_constants() -> String {
         "const MASK_RECOLOR: u32 = {r}u;\nconst MASK_GRADING: u32 = {g}u;\nconst RC_GREY0: f32 = {:?};\nconst RC_GREY1: f32 = {:?};\n",
         GREY_CHROMA[0], GREY_CHROMA[1]
     );
-    s += &format!("const RC_MIN_C0: f32 = {:?};\nconst RC_MIN_C1: f32 = {:?};\n", MIN_CHROMA[0], MIN_CHROMA[1]);
     let [h0, h1, h2, h3] = HUE_ONLY_CHROMA;
     s += &format!("const RC_HUE_C0: f32 = {h0:?};\nconst RC_HUE_C1: f32 = {h1:?};\nconst RC_HUE_C2: f32 = {h2:?};\nconst RC_HUE_C3: f32 = {h3:?};\n");
     s += &format!("const RC_DARK0: f32 = {:?};\nconst RC_DARK1: f32 = {:?};\n", DARK_FADE[0], DARK_FADE[1]);

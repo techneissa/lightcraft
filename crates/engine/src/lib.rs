@@ -2669,6 +2669,10 @@ impl Session {
                     o.remove("optics");
                 }
             }
+            // (fork, issue #574: kept colours go over with the matching they were picked for)
+            if let Some(k) = o.get_mut(lightcraft_develop::keep_color::KEY).and_then(Value::as_object_mut).filter(|k| k.contains_key("colors")) {
+                k.insert("rule".into(), new.keep_color.rule.into());
+            }
             // The channel mixer is one matrix, so it goes over whole. The delta is leaf-wise: a pick or
             // a swap on the active photo would send only the coefficients that changed there, and a
             // photo whose mixer was different would keep its others, a matrix neither photo had.

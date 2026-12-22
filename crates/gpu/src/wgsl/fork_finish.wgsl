@@ -33,8 +33,8 @@ fn rc_smooth(e0: f32, e1: f32, x: f32) -> f32 {
     return t * t * (3.0 - 2.0 * t);
 }
 
-// `lightcraft_pipeline::recolor::apply_terms`: terms at `t` (strength, target OkLab, main L, C, hue cos, sin, hue
-// window, saturation floor).
+// `lightcraft_pipeline::recolor::apply_terms`: terms at `t` (strength, target OkLab, main L, C, hue cos, sin, then
+// the window, `Window::terms`: hue towards a smaller and a larger one, saturation floor, hue alone, chroma limits (2), dark).
 fn recolor_one(lab: vec3<f32>, t: u32, alpha: f32) -> vec3<f32> {
     let k0 = min(aux[t] * alpha, 1.0);
     if (k0 <= 0.0) {
@@ -43,18 +43,21 @@ fn recolor_one(lab: vec3<f32>, t: u32, alpha: f32) -> vec3<f32> {
     let rl = aux[t + 4u];
     let rc = aux[t + 5u];
     let hr = ok_hue(aux[t + 6u], aux[t + 7u]);
-    let win_h = aux[t + 8u];
-    let win_s = aux[t + 9u];
+    let win_s = aux[t + 10u];
+    let win_l = aux[t + 11u];
     let c = length(lab.yz);
     let h = ok_hue(lab.y, lab.z);
     // membership in the main colour
     let coloured = rc_smooth(RC_GREY0, RC_GREY1, rc);
-    let dh = abs(wrap_angle(h - hr));
+    let turn = wrap_angle(h - hr);
+    let dh = abs(turn);
+    let win_h = select(aux[t + 8u], aux[t + 9u], turn >= 0.0);
+    let gain = aux[t + 14u] * cm_darkness(lab.x);
     let by_hue = 1.0 - rc_smooth(win_h, win_h * 2.0 + 0.1, dh);
     let q = (c / max(lab.x, 0.05)) / max(rc / max(rl, 0.05), 1e-4);
-    let by_sat = rc_smooth(win_s * 0.6, win_s * 2.5, q) * rc_smooth(RC_MIN_C0, RC_MIN_C1, c);
+    let by_sat = rc_smooth(win_s * 0.6, win_s * 2.5, q) * rc_smooth(aux[t + 12u] + gain, aux[t + 13u] + gain, c);
     let full = 1.0 + (by_hue * by_sat - 1.0) * coloured;
-    let loose = 1.0 - rc_smooth(win_h * 2.0, win_h * 3.2 + 0.1, dh);
+    let loose = 1.0 - rc_smooth(win_l * 2.0, win_l * 3.2 + 0.1, dh);
     let weak = rc_smooth(RC_HUE_C0, RC_HUE_C1, c) * (1.0 - rc_smooth(RC_HUE_C2, RC_HUE_C3, c));
     let hue_w = max(full, loose * weak * coloured);
     let k = k0 * full;

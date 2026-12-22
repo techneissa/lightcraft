@@ -131,6 +131,7 @@ pub(in crate::masks) fn shape(h: &mut Words, shape: &MaskShape) {
             if let Some(t) = tuning {
                 h.word(1);
                 [t.hue_range, t.sat_range, t.lum_range, t.softness].iter().for_each(|v| h.f(*v));
+                h.word(u64::from(t.rule));
             } else {
                 h.word(0);
             }

@@ -256,6 +256,7 @@ pub(super) fn color_range_shape(samples: Vec<[f64; 3]>, p: &Value) -> MaskShape 
         sat_range: f64_or(p, "satRange", 50.0),
         lum_range: f64_or(p, "lumRange", 50.0),
         softness: f64_or(p, "softness", 50.0),
+        ..Default::default()
     }
     .sanitized();
     MaskShape::ColorRange { samples, refine, tuning: Some(tuning) }

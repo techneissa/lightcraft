@@ -37,11 +37,7 @@ fn keep_color_stage(d0: vec3<f32>, x: u32, y: u32) -> vec3<f32> {
     if (a > 0.0) {
         for (var k = 0u; k < n; k++) {
             let b = F_KC_M + k * MATCH_WORDS;
-            let mw = match_member(
-                lab,
-                pf(b), pf(b + 1u), pf(b + 2u), pf(b + 3u), pf(b + 4u),
-                pf(b + 5u), pf(b + 6u), pf(b + 7u), pf(b + 8u),
-            ).x;
+            let mw = match_member(lab, match_key(b)).x;
             w = max(w, mw);
         }
         w = w * a;
