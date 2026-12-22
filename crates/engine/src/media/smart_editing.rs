@@ -18,7 +18,7 @@
 
 use std::path::PathBuf;
 
-use super::{Arc, DecodedSource, LoadOptions, MediaCache, Photo, PhotoId, ReducedLoader, Rgb32f, Source, SourceLevel, SourceRef};
+use crate::media::{Arc, DecodedSource, LoadOptions, MediaCache, Photo, PhotoId, ReducedLoader, Rgb32f, Source, SourceLevel, SourceRef};
 use crate::smart::LocalWant;
 
 /// The setting's state in [`MediaCache`].
@@ -108,13 +108,13 @@ impl MediaCache {
 
     /// Whether a source kept in memory for `p` must not be used now: it was read from a smart preview, and the setting
     /// is off or the photo's colour has become one the proxy can't show.
-    pub(super) fn smart_source_vetoed(&self, r: &SourceRef, p: &Photo, level: SourceLevel, wanted: LoadOptions) -> bool {
+    pub(in crate::media) fn smart_source_vetoed(&self, r: &SourceRef, p: &Photo, level: SourceLevel, wanted: LoadOptions) -> bool {
         r.is_edit_proxy() && self.smart_proxy(p, level, wanted).is_none()
     }
 
     /// `r` (the original's source) with the photo's smart preview preferred, when the setting is on and `cached` (a job
     /// that must have the original passes `false`: exports, [`crate::Session::original_job`]).
-    pub(super) fn choose_smart(&self, p: &Photo, level: SourceLevel, cached: bool, wanted: LoadOptions, r: SourceRef) -> SourceRef {
+    pub(in crate::media) fn choose_smart(&self, p: &Photo, level: SourceLevel, cached: bool, wanted: LoadOptions, r: SourceRef) -> SourceRef {
         let SourceRef::File { max_edge, .. } = &r else { return r };
         if !cached {
             return r;
@@ -166,7 +166,7 @@ impl SourceRef {
 }
 
 /// Load the preferred proxy (resized to `max_edge`), else the original.
-pub(super) fn load_preferred(proxy: &Proxy, options: LoadOptions, max_edge: usize, otherwise: &SourceRef) -> Result<DecodedSource, String> {
+pub(in crate::media) fn load_preferred(proxy: &Proxy, options: LoadOptions, max_edge: usize, otherwise: &SourceRef) -> Result<DecodedSource, String> {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = proxy.current() {
         match crate::smart::load_for_editing(path) {
@@ -194,7 +194,7 @@ fn fit(d: DecodedSource, max_edge: usize) -> DecodedSource {
 impl crate::Session {
     /// `job` made to read the original: the output jobs (export, Edit In, contact sheet, print, slideshow) and the ones
     /// that need the photo's pixels (Find Dust Spots) never take a smart preview's.
-    pub fn original_job(&mut self, job: &mut super::RenderJob) {
+    pub fn original_job(&mut self, job: &mut crate::media::RenderJob) {
         if !job.source.is_edit_proxy() {
             return;
         }
