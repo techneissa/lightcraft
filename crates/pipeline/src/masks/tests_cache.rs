@@ -1,7 +1,7 @@
 //! The mask alpha cache, brush parts stamped inside their bounding boxes and extended stroke by
 //! stroke, and masks held for their bounds.
 
-use super::*;
+use crate::masks::*;
 use crate::{Quality, RenderRequest, SourceInfo, StageCache, render, render_cached};
 use lightcraft_develop::{DevelopSettings, MaskComponent};
 
@@ -372,9 +372,9 @@ fn mask_planes_are_the_asked_masks_alphas_and_reuse_the_render() {
     let cache = StageCache::default();
     render_cached(&src, &info, &s, &req, &cache);
     let all = PlanesAsk { want: MaskWant::All, known: None };
-    let before = super::mask_evaluations();
+    let before = crate::masks::mask_evaluations();
     let out = crate::mask_planes(&src, &info, &s, &req, Some(&cache), &all);
-    assert_eq!(super::mask_evaluations() - before, 0, "the render's alphas are reused");
+    assert_eq!(crate::masks::mask_evaluations() - before, 0, "the render's alphas are reused");
     let planes = out.planes.expect("planes");
     assert_eq!(planes.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![1, 2], "visible masks only");
     let (full, half) = (&planes[0].1, &planes[1].1);

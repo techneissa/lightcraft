@@ -11,8 +11,8 @@ use lightcraft_geom::Point;
 use lightcraft_pipeline::find::shape::{Mask, components, trace_outline};
 use serde_json::json;
 
-use super::LightcraftApp;
-use super::geometry::CanvasMap;
+use super::super::LightcraftApp;
+use super::super::geometry::CanvasMap;
 
 /// Most separate pieces of one outline drawn.
 const MAX_PIECES: usize = 8;
@@ -38,7 +38,7 @@ fn trace(area: &lightcraft_develop::SpotArea) -> Vec<Vec<Point>> {
 }
 
 /// Draw `spot`'s outline when it is a shaped spot; false for a stroke spot (its circles are drawn as before).
-pub(super) fn outline(ctx: &egui::Context, p: &Painter, map: &CanvasMap, spot: &Spot, sel: bool) -> bool {
+pub(in crate::panels::detail) fn outline(ctx: &egui::Context, p: &Painter, map: &CanvasMap, spot: &Spot, sel: bool) -> bool {
     if spot.area.is_none() {
         return false;
     }
@@ -55,7 +55,7 @@ pub(super) fn outline(ctx: &egui::Context, p: &Painter, map: &CanvasMap, spot: &
 
 /// In Object mode, the end of a click or stroke on the photo (`points`, spot coordinates): the object under it is
 /// selected and removed. False when not in Object mode (the brush makes a spot as before).
-pub(super) fn commit(app: &mut LightcraftApp, ctx: &egui::Context, points: &[Point], click: bool) -> bool {
+pub(in crate::panels::detail) fn commit(app: &mut LightcraftApp, ctx: &egui::Context, points: &[Point], click: bool) -> bool {
     if !crate::panels::right::remove_object::object_mode(app) {
         return false;
     }

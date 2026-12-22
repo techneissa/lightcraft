@@ -16,7 +16,9 @@ use lightcraft_raster::Rgb32f;
 use crate::ctx::{Buf, groups1, groups2};
 use crate::render::{Cx, Host, Prep, gaussian_at, map};
 
+#[path = "masks/bands.rs"]
 pub(crate) mod bands;
+#[path = "masks/cut.rs"]
 pub(crate) mod cut;
 
 /// The alphas of the last render's masks and the brush parts they were built from, on the device: the

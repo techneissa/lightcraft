@@ -2,7 +2,7 @@
 //! render to the next.
 //!
 //! The alpha does not include the mask's Amount: that scales its effect terms in the finish stage
-//! ([`super::Evaluated::amount`]), so no effect slider, Amount included, changes it. What the alpha
+//! ([`crate::masks::Evaluated::amount`]), so no effect slider, Amount included, changes it. What the alpha
 //! depends on is in [`alpha_key`].
 
 use std::cell::Cell;
@@ -11,9 +11,9 @@ use std::sync::Arc;
 use lightcraft_develop::{Mask, MaskShape};
 use lightcraft_raster::Plane;
 
-use super::Mattes;
-use super::brush::BrushCache;
 use crate::for_rows;
+use crate::masks::Mattes;
+use crate::masks::brush::BrushCache;
 
 thread_local! {
     static EVALUATIONS: Cell<usize> = const { Cell::new(0) };
@@ -153,7 +153,7 @@ impl MaskAlpha {
 }
 
 /// `f(a, b)` for each value `a` of `p` and the value `b` at the same place in `q` (same size), row-parallel.
-pub(super) fn zip_rows(p: &mut Plane, q: &Plane, f: impl Fn(&mut f32, f32) + Sync + Send) {
+pub(in crate::masks) fn zip_rows(p: &mut Plane, q: &Plane, f: impl Fn(&mut f32, f32) + Sync + Send) {
     let w = p.width;
     for_rows(&mut p.data, w, |y, row| {
         let Some(src) = q.data.get(y * w..y * w + row.len()) else { return };
@@ -164,7 +164,7 @@ pub(super) fn zip_rows(p: &mut Plane, q: &Plane, f: impl Fn(&mut f32, f32) + Syn
 }
 
 /// `f` on each value of `p`, row-parallel.
-pub(super) fn map_rows(p: &mut Plane, f: impl Fn(&mut f32) + Sync + Send) {
+pub(in crate::masks) fn map_rows(p: &mut Plane, f: impl Fn(&mut f32) + Sync + Send) {
     let w = p.width;
     for_rows(&mut p.data, w, |_, row| row.iter_mut().for_each(&f));
 }
@@ -193,7 +193,7 @@ pub struct AlphaCache {
     slots: Vec<(u64, Arc<MaskAlpha>)>,
     /// The frame (`AlphaKeys::geo`) each of `slots` was evaluated for, by its key.
     frames: Vec<(u64, u64)>,
-    pub(super) brushes: BrushCache,
+    pub(in crate::masks) brushes: BrushCache,
     /// The picture a stored selection's edges follow ([`guide_plane`]), and what it is made from.
     guide: Option<Guide>,
 }
@@ -239,14 +239,14 @@ impl AlphaCache {
     }
 
     /// The guide's plane for a `w × h` evaluation, made on first need (`None`: no guide, or one of another size).
-    pub(super) fn guide(&mut self, w: usize, h: usize) -> Option<Arc<Plane>> {
+    pub(in crate::masks) fn guide(&mut self, w: usize, h: usize) -> Option<Arc<Plane>> {
         let g = self.guide.as_mut().filter(|g| (g.sampled.width, g.sampled.height) == (w, h))?;
         Some(g.plane.get_or_insert_with(|| Arc::new(guide_plane(&g.sampled))).clone())
     }
 
     /// The alphas held for a render with `mattes` (none when the mattes changed), taken out of the
     /// cache: hand back the ones the render used with [`Self::keep`].
-    pub(super) fn take(&mut self, mattes: Option<&Arc<Mattes>>) -> Vec<(u64, Arc<MaskAlpha>)> {
+    pub(in crate::masks) fn take(&mut self, mattes: Option<&Arc<Mattes>>) -> Vec<(u64, Arc<MaskAlpha>)> {
         let same = match (&self.mattes, mattes) {
             (None, None) => true,
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -260,7 +260,13 @@ impl AlphaCache {
     /// recent first) of other frames, up to [`KEPT_ALPHAS`] and [`KEPT_ALPHA_BYTES`]: a pan back to an earlier window, or a
     /// zoom back to an earlier scale, finds its masks (issue #175). Of this frame only what the render used is kept (an
     /// edited mask's earlier alpha goes).
-    pub(super) fn keep(&mut self, mattes: Option<&Arc<Mattes>>, geo: u64, used: Vec<(u64, Arc<MaskAlpha>)>, rest: Vec<(u64, Arc<MaskAlpha>)>) {
+    pub(in crate::masks) fn keep(
+        &mut self,
+        mattes: Option<&Arc<Mattes>>,
+        geo: u64,
+        used: Vec<(u64, Arc<MaskAlpha>)>,
+        rest: Vec<(u64, Arc<MaskAlpha>)>,
+    ) {
         self.mattes = mattes.cloned();
         let frame_of = |k: u64| self.frames.iter().find(|(q, _)| *q == k).map(|(_, g)| *g);
         let mut frames: Vec<(u64, u64)> = used.iter().map(|(k, _)| (*k, geo)).collect();
@@ -356,7 +362,7 @@ pub fn reads_depth(m: &Mask) -> bool {
 pub fn alpha_key(m: &Mask, keys: AlphaKeys, ev: f32) -> u64 {
     use std::hash::Hasher;
     let (image, exposure) = reads(m);
-    let mut h = super::key::Words::new();
+    let mut h = crate::masks::key::Words::new();
     h.write_u64(keys.geo);
     h.write_u64(if image { keys.image } else { 0 });
     h.write_u64(u64::from(image));
@@ -370,7 +376,7 @@ pub fn alpha_key(m: &Mask, keys: AlphaKeys, ev: f32) -> u64 {
     for c in &m.components {
         // (an op by its place in the enum: `MaskOp` has no `Hash`)
         h.write_u64(u64::from(c.invert) | (c.op as u64) << 1);
-        super::key::shape(&mut h, &c.shape);
+        crate::masks::key::shape(&mut h, &c.shape);
     }
     h.finish()
 }

@@ -336,7 +336,7 @@ fn source_files(dir: &Path, out: &mut Vec<PathBuf>) {
             if name != "tests" {
                 source_files(&path, out);
             }
-        } else if name.ends_with(".rs") && name != "tests.rs" && !name.starts_with("tests_") {
+        } else if name.ends_with(".rs") && name != "tests.rs" && !name.starts_with("tests_") && !crate::tests::is_replaced(&path) {
             out.push(path);
         }
     }

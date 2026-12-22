@@ -21,8 +21,11 @@ use super::flush;
 use crate::LightcraftApp;
 use crate::widgets::register;
 
+#[path = "preview/cache.rs"]
 mod cache;
+#[path = "preview/draw.rs"]
 mod draw;
+#[path = "preview/motion.rs"]
 mod motion;
 
 pub use cache::Cache;

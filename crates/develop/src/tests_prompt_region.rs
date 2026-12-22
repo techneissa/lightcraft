@@ -2,7 +2,7 @@
 
 use serde_json::json;
 
-use super::*;
+use crate::*;
 
 fn with_prompt(region: Option<[f64; 4]>) -> DevelopSettings {
     let mut d = DevelopSettings::default();

@@ -27,12 +27,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::Serialize;
 use serde_json::Value;
 
+mod fork;
+pub use fork::BatchSummary;
+use fork::{MAX_FINISHED, Row};
+
 /// The longest label or detail kept, in characters (a file name can be anything).
 const MAX_TEXT: usize = 200;
-/// Reasons kept per batch for its summary (the first ones; `failed` says how many there were).
-const MAX_REASONS: usize = 20;
-/// Summaries of finished batches kept for the frontends ([`Activity::finished`]).
-const MAX_FINISHED: usize = 20;
 /// The most tasks waiting in line, in all lanes.
 pub const MAX_WAITING: usize = 100;
 
@@ -119,30 +119,6 @@ struct Inner {
     finished: Mutex<VecDeque<BatchSummary>>,
 }
 
-/// What a batch did, kept when its row goes (`activity.list` → `finished`; the desktop app shows it once as a
-/// message: "AI Denoise: 198 done, 2 failed").
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BatchSummary {
-    /// The batch row's id.
-    pub id: u64,
-    /// Increases with every summary: a frontend shows the ones above the last `seq` it saw.
-    pub seq: u64,
-    pub kind: &'static str,
-    pub label: String,
-    /// Items (photos) finished, failed ones included.
-    pub done: u64,
-    pub failed: u64,
-    /// Items the batch had when it ended (more than `done` when it was cancelled or stopped early).
-    pub total: u64,
-    pub cancelled: bool,
-    /// Why items failed: the first few, each a name and a reason.
-    pub reasons: Vec<String>,
-    pub seconds: f64,
-    /// The job says how it went itself (an export's own message): frontends don't repeat it.
-    pub reported: bool,
-}
-
 /// How a task can be cancelled.
 pub enum Cancel {
     /// Not at all (no ✕): the face scan, AI Denoise.
@@ -223,15 +199,6 @@ pub struct TaskInfo {
     pub lane: Option<Lane>,
 }
 
-/// What sets one row of the activity list apart from another of its kind.
-#[derive(Default)]
-struct Row {
-    lane: Option<Lane>,
-    parent: Option<u64>,
-    batch: bool,
-    background: bool,
-}
-
 struct Entry {
     lane: Option<Lane>,
     id: u64,
@@ -304,66 +271,6 @@ impl Entry {
         self.mark_first(done);
     }
 
-    fn mark_first(&self, done: u64) {
-        if done > 0 {
-            let mut first = lock(&self.first);
-            if first.is_none() {
-                *first = Some((web_time::Instant::now(), done));
-            }
-        }
-    }
-
-    /// One more item finished (`why`: it failed, and why). A total that was short grows with it.
-    fn item(&self, why: Option<&str>) {
-        let done = self.done.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-        let _ = self.total.try_update(Ordering::Relaxed, Ordering::Relaxed, |t| (t > 0 && t < done).then_some(done));
-        self.mark_first(done);
-        if let Some(why) = why {
-            self.count_failed(why);
-        }
-    }
-
-    fn count_failed(&self, why: &str) {
-        self.failed.fetch_add(1, Ordering::Relaxed);
-        let mut r = lock(&self.reasons);
-        if r.len() < MAX_REASONS {
-            r.push(capped(why));
-        }
-    }
-
-    /// Time left: the time per item measured since the first one was done (or since the start, while only the first
-    /// ones are), times the items left.
-    fn eta_ms(&self, done: u64, total: u64) -> Option<u64> {
-        if total == 0 || done == 0 || done >= total {
-            return None;
-        }
-        let left = (total - done) as f64;
-        let (at, first_done) = (*lock(&self.first))?;
-        let per_item = if done > first_done {
-            at.elapsed().as_secs_f64() / (done - first_done) as f64
-        } else {
-            self.started.elapsed().as_secs_f64() / done as f64
-        };
-        let ms = per_item * left * 1000.0;
-        ms.is_finite().then(|| ms.clamp(0.0, 1e15) as u64)
-    }
-
-    fn summary(&self, seq: u64) -> BatchSummary {
-        BatchSummary {
-            id: self.id,
-            seq,
-            kind: self.kind,
-            label: lock(&self.label).clone(),
-            done: self.done.load(Ordering::Relaxed),
-            failed: self.failed.load(Ordering::Relaxed),
-            total: self.total.load(Ordering::Relaxed),
-            cancelled: self.is_cancelled(),
-            reasons: lock(&self.reasons).clone(),
-            seconds: self.started.elapsed().as_secs_f64(),
-            reported: self.reported.load(Ordering::Relaxed),
-        }
-    }
-
     fn detail(&self, text: &str) {
         *lock(&self.detail) = capped(text);
     }
@@ -413,39 +320,6 @@ impl Activity {
     /// translates it).
     pub fn start(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
         self.register(kind, label, cancel, Row { lane: Lane::of(kind), ..Row::default() })
-    }
-
-    /// Register short work that needs no row of its own: the app's preparation of photos (previews, faces, the
-    /// full-size view…), AI model work for the photo being edited and its model loading, short checks. It is listed
-    /// like any other (`activity.list` marks it `background`), but the desktop app shows it as the ring in the top
-    /// bar and not as a row in the activity stack. A job a person starts over many files and waits for uses
-    /// [`Activity::start`].
-    pub fn start_background(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, Row { lane: Lane::of(kind), background: true, ..Row::default() })
-    }
-
-    /// Register a batch: one row for a job over many photos, counting them ([`TaskGuard::item_done`],
-    /// [`TaskGuard::item_failed`]) with the time left, and leaving a [`BatchSummary`] when it ends.
-    pub fn start_batch(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, Row { lane: Lane::of(kind), batch: true, ..Row::default() })
-    }
-
-    /// [`Activity::start_batch`] for work the app starts by itself over many photos ([`Activity::start_background`]):
-    /// shown in the ring, its photos counted (fork: AI masks found again on pasted photos, `fork/adaptive-masks.md`).
-    pub fn start_background_batch(&self, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        self.register(kind, label, cancel, Row { lane: Lane::of(kind), batch: true, background: true, ..Row::default() })
-    }
-
-    /// Register a row under row `parent` (one photo of a batch), background when its parent is. A `parent` that has
-    /// ended meanwhile makes it a row of its own.
-    pub fn start_child(&self, parent: u64, kind: &'static str, label: &str, cancel: Cancel) -> TaskGuard {
-        let found = lock(&self.inner.tasks).iter().find(|e| e.id == parent).map(|e| e.background);
-        self.register(
-            kind,
-            label,
-            cancel,
-            Row { lane: Lane::of(kind), parent: found.map(|_| parent), background: found.unwrap_or(false), ..Row::default() },
-        )
     }
 
     /// The opening scan shares the file writer but does not occupy a user build slot. The app starts it by itself, so it
@@ -557,11 +431,6 @@ impl Activity {
     /// ends, fails or panics stops counting.
     pub fn any_of(&self, kinds: &[&str]) -> bool {
         lock(&self.inner.tasks).iter().any(|e| kinds.contains(&e.kind))
-    }
-
-    /// Summaries of the batches that ended lately, oldest first (at most [`MAX_FINISHED`]).
-    pub fn finished(&self) -> Vec<BatchSummary> {
-        lock(&self.inner.finished).iter().cloned().collect()
     }
 
     /// Tasks that quitting would cut short: cancellable ones not already stopping.
@@ -683,45 +552,6 @@ impl TaskGuard {
         self.entry.is_cancelled()
     }
 
-    /// A batch: one item (photo) finished. `done` counts up by one; a total that was short grows with it.
-    pub fn item_done(&self) {
-        self.entry.item(None);
-    }
-
-    /// A batch: one item failed (`why`: its name and the reason, kept for the summary). Counted in `done` too.
-    pub fn item_failed(&self, why: &str) {
-        self.entry.item(Some(why));
-    }
-
-    /// Items done so far (as [`TaskInfo::done`]).
-    pub fn done(&self) -> u64 {
-        self.entry.done.load(Ordering::Relaxed)
-    }
-
-    /// A batch whose progress is set with [`TaskGuard::progress`] (done counts every item): one of them failed.
-    pub fn count_failed(&self, why: &str) {
-        self.entry.count_failed(why);
-    }
-
-    /// The job says how it went itself (an export's message): its summary is marked `reported`.
-    pub fn reports_itself(&self) {
-        self.entry.reported.store(true, Ordering::Relaxed);
-    }
-
-    /// A row under this one (one photo of the batch), sharing its cancel flag: cancelling the batch stops it too.
-    pub fn child(&self, kind: &'static str, label: &str) -> TaskGuard {
-        let cancel = match &self.entry.cancel {
-            Some(flag) => Cancel::Flag(flag.clone()),
-            None => Cancel::No,
-        };
-        self.activity.register(
-            kind,
-            label,
-            cancel,
-            Row { lane: Lane::of(kind), parent: Some(self.entry.id), background: self.entry.background, ..Row::default() },
-        )
-    }
-
     /// For progress from another thread; it does not keep the row.
     pub fn handle(&self) -> TaskHandle {
         TaskHandle { entry: self.entry.clone() }
@@ -758,6 +588,11 @@ pub struct TaskHandle {
 }
 
 impl TaskHandle {
+    /// The row's id (the parent of rows a worker starts with [`Activity::start_child`]).
+    pub fn id(&self) -> u64 {
+        self.entry.id
+    }
+
     pub fn progress(&self, done: u64, total: u64) {
         self.entry.progress(done, total);
     }
@@ -768,21 +603,6 @@ impl TaskHandle {
 
     pub fn is_cancelled(&self) -> bool {
         self.entry.is_cancelled()
-    }
-
-    /// [`TaskGuard::item_done`] from another thread.
-    pub fn item_done(&self) {
-        self.entry.item(None);
-    }
-
-    /// [`TaskGuard::item_failed`] from another thread.
-    pub fn item_failed(&self, why: &str) {
-        self.entry.item(Some(why));
-    }
-
-    /// The row's id (the parent of rows a worker starts with [`Activity::start_child`]).
-    pub fn id(&self) -> u64 {
-        self.entry.id
     }
 
     /// Activity accepted a cancel for this row, even if its worker was already stopping.
@@ -803,6 +623,8 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    mod fork;
 
     #[test]
     fn guard_drop_removes_the_row() {
@@ -954,88 +776,6 @@ mod tests {
         g2.handle().set_cancellable(false);
         assert!(a.cancel(g2.id()).is_err());
         assert_eq!(a.cancel_all(), 0, "{:?}", a.list());
-    }
-
-    /// a batch counts photos done and failed, estimates the time left from the time per photo,
-    /// folds its photos' rows under it, and leaves a summary when it ends.
-    #[test]
-    fn a_batch_counts_estimates_and_leaves_a_summary() {
-        let a = Activity::default();
-        let flag = Arc::new(AtomicBool::new(false));
-        let b = a.start_batch("denoise", "AI Denoise", Cancel::Flag(flag.clone()));
-        b.progress(0, 4);
-        let t = a.list()[0].clone();
-        assert!(t.batch && t.eta_ms.is_none() && t.failed == 0, "{t:?}");
-        let child = b.child("denoise", "AI Denoise");
-        assert_eq!(a.list()[1].parent, Some(b.id()));
-        assert!(a.list()[1].cancellable, "a child shares the batch's cancel");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        b.item_done();
-        std::thread::sleep(std::time::Duration::from_millis(20));
-        b.handle().item_failed("IMG_2.CR3: the file is damaged");
-        let t = a.list()[0].clone();
-        assert_eq!((t.done, t.failed, t.total), (2, 1, 4));
-        let eta = t.eta_ms.expect("an estimate once photos are done");
-        assert!((5..60_000).contains(&eta), "{eta}");
-        a.cancel(b.id()).unwrap();
-        assert!(child.is_cancelled(), "cancelling the batch stops its photos");
-        drop(child);
-        drop(b);
-        assert!(a.list().is_empty());
-        let f = a.finished();
-        assert_eq!(f.len(), 1);
-        assert_eq!((f[0].done, f[0].failed, f[0].total, f[0].cancelled), (2, 1, 4, true));
-        assert_eq!(f[0].reasons, vec!["IMG_2.CR3: the file is damaged".to_string()]);
-        // a batch that did nothing leaves nothing; summaries are numbered
-        drop(a.start_batch("export", "Exporting", Cancel::Yes));
-        let e = a.start_batch("export", "Exporting", Cancel::Yes);
-        e.progress(0, 1);
-        e.item_done();
-        e.item_done(); // more than the total said: it grows
-        assert_eq!((a.list()[0].done, a.list()[0].total), (2, 2));
-        drop(e);
-        let f = a.finished();
-        assert_eq!(f.len(), 2);
-        assert!(f[1].seq > f[0].seq);
-        assert_eq!(f[1].done, 2);
-    }
-
-    #[test]
-    fn a_child_of_a_batch_that_ended_is_a_row_of_its_own() {
-        let a = Activity::default();
-        let b = a.start_batch("ai", "Updating AI masks", Cancel::No);
-        let id = b.id();
-        drop(b);
-        let c = a.start_child(id, "ai", "Analyzing photo for AI masks", Cancel::No);
-        assert_eq!(a.list()[0].parent, None);
-        drop(c);
-        // the estimate is never absurd: total unknown, all done
-        let b = a.start_batch("export", "E", Cancel::Yes);
-        b.item_done();
-        assert_eq!(a.list()[0].eta_ms, None, "total unknown");
-        b.progress(1, 1);
-        assert_eq!(a.list()[0].eta_ms, None, "all done");
-        drop(b);
-        // summaries are capped, and so are their reasons
-        for _ in 0..(MAX_FINISHED + 5) {
-            let g = a.start_batch("export", "E", Cancel::Yes);
-            g.item_failed(&"x".repeat(500));
-        }
-        assert_eq!(a.finished().len(), MAX_FINISHED);
-        assert_eq!(a.finished()[0].reasons[0].chars().count(), MAX_TEXT);
-    }
-
-    #[test]
-    fn a_background_task_is_flagged_and_a_task_a_person_started_is_not() {
-        let a = Activity::default();
-        let _prep = a.start_background("previews", "Preparing photos in the background", Cancel::Yes);
-        let _export = a.start("export", "Exporting", Cancel::Yes);
-        let flags: Vec<(&str, bool)> = a.list().iter().map(|t| (t.kind, t.background)).collect();
-        assert_eq!(flags, vec![("previews", true), ("export", false)]);
-        // a photo of a background batch is background too
-        let parent = a.list()[0].id;
-        let _kid = a.start_child(parent, "previews", "Preparing photos in the background", Cancel::No);
-        assert!(a.list()[2].background && a.list()[2].parent == Some(parent));
     }
 
     #[test]

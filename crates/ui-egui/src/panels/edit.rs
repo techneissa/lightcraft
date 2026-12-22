@@ -23,24 +23,23 @@ use crate::widgets::{
 };
 use craft::theme::TypeRole;
 
-mod area_rows;
+mod fork;
+pub(crate) use color_swap::{Side as ColorSwapSide, hover as color_swap_hover, overlay as color_swap_overlay, pick_target as color_swap_pick_target};
+pub(crate) use fork::fix_label_column;
+use fork::{color_swap, favorites, keep_color, local_profile_note, menu_level, profile_search, relight, slider_group_divider};
+pub(crate) use keep_color::{hover as keep_color_hover, overlay as keep_color_overlay, pick_target as keep_color_pick_target};
+pub(crate) use relight::{light_tint, paint_light, topmost};
+
 mod color_controls;
-mod color_swap;
 pub(crate) use color_controls::frame_begin as color_frame_begin;
 mod curve;
-mod favorites;
 mod grading;
 mod hdr_flow;
 mod histogram;
-mod keep_color;
 mod lens_blur;
 mod lens_profile_picker;
 mod light_controls;
-mod menu_level;
 mod mixer;
-mod profile_search;
-/// Fork (issue #288): the Relight section.
-mod relight;
 mod sliders;
 mod value_keys;
 pub(crate) use value_keys::{slider_command, take_horizontal};
@@ -66,7 +65,6 @@ pub(crate) fn guard_value_nudge(app: &LightcraftApp, ctx: &egui::Context) {
     value_keys::guard(app, ctx);
 }
 
-pub(crate) use color_swap::{Side as ColorSwapSide, hover as color_swap_hover, overlay as color_swap_overlay, pick_target as color_swap_pick_target};
 use curve::curve_editor;
 use grading::grading;
 pub(crate) use grading::{GRADING_TABS, GRADING_WHEELS, WheelCfg, interactive_wheel, wheel_pointer_frame_end};
@@ -74,11 +72,9 @@ pub(crate) use grading::{GRADING_TABS, GRADING_WHEELS, WheelCfg, interactive_whe
 pub(crate) use grading::{WheelGrab, WheelLock, WheelMods, wheel_pick};
 pub(crate) use histogram::histogram;
 use histogram::soft_proofing;
-pub(crate) use keep_color::{hover as keep_color_hover, overlay as keep_color_overlay, pick_target as keep_color_pick_target};
 use lens_blur::lens_blur;
 use mixer::mixer;
 pub(crate) use mixer::{MIXER_ADJUST, MIXER_GROUPS, MIXER_TABS, drop_hidden_mixer_tool};
-pub(crate) use relight::{light_tint, paint_light, topmost};
 use sliders::{REL_TEMP, REL_TINT, hdr_row, header_buttons, profile_menu, quick_develop, reset_tip, section};
 pub use sliders::{apply_slider_out, sub_title};
 pub(crate) use sliders::{control, control_override, end_hidden_drag, reload_preview_only};
@@ -236,17 +232,6 @@ fn choice_widths(ui: &egui::Ui, width: f32, labels: [&str; 3]) -> [f32; 3] {
     // the mark and its gap take less than a control's height
     let mark = craft::ui::runtime::env::Env::of(ui).tokens.size.control.md;
     if rest >= mark { texts.map(|text| text + rest) } else { [width / 3.0; 3] }
-}
-
-/// One label column, as wide as the common labels (Light, Color, Effects), open section or not (issues #21, #29);
-/// longer labels (Noise Reduction, HDR) shrink and wrap inside it. The Portrait tab uses the same column, so its
-/// sliders line up with Edit's and keep one length whichever sections are open.
-pub(crate) fn fix_label_column(ui: &egui::Ui) {
-    crate::widgets::label_column::fix(ui, "edit", || {
-        let common =
-            |c: &&controls::ControlSpec| matches!(c.section, Section::Light | Section::Color | Section::Effects) && !c.id.starts_with("hdr.");
-        controls::CONTROLS.iter().filter(common).chain([&REL_TEMP, &REL_TINT]).map(|c| c.label).collect()
-    });
 }
 
 /// The camera photo `id` was taken with, maker and model ([`lightcraft_catalog::Meta::camera_name`]), on its own line
@@ -765,36 +750,6 @@ fn show_sections(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     if reset_clicked {
         let _ = app.run("develop.reset", json!({}));
     }
-}
-
-/// The note under the Profile picker for a local profile the photo cannot use, in the app's language.
-fn local_profile_note(note: &lightcraft_pipeline::ColourNote) -> String {
-    use lightcraft_pipeline::LocalUnavailable;
-    let profile = note.profile.as_str();
-    match note.why {
-        LocalUnavailable::Missing => crate::i18n::tr_format!(
-            "Edited with the profile '{profile}', which isn't available on this computer. This picture uses Camera Matching.",
-            profile = profile
-        ),
-        LocalUnavailable::Invalid => {
-            crate::i18n::tr_format!(
-                "Edited with the profile '{profile}', whose file can't be used. This picture uses Camera Matching.",
-                profile = profile
-            )
-        }
-        LocalUnavailable::OtherCamera => crate::i18n::tr_format!(
-            "Edited with the profile '{profile}', which is made for another camera. This picture uses Camera Matching.",
-            profile = profile
-        ),
-    }
-}
-
-/// A thin horizontal line between two groups of slider rows.
-fn slider_group_divider(ui: &mut egui::Ui) {
-    let t = Tokens::get(ui.ctx());
-    let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 7.0), egui::Sense::hover());
-    let y = r.center().y.round() + 0.5;
-    ui.painter().line_segment([egui::pos2(r.left() + 24.0, y), egui::pos2(r.right() - 22.0, y)], egui::Stroke::new(1.0, t.divider));
 }
 
 /// Optics ▸ Lens Profile: pick the photo's profile from the lens database by hand, for a lens its file doesn't name or

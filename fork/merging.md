@@ -33,6 +33,12 @@ files differ from official's, or when a new `mod` line or list entry of the fork
 cases are in [official-files.txt](official-files.txt), which only shrinks. A translation the fork lacks is left out, never
 filled with the English text: English shows by itself.
 
+The fork's own functions, types and tests sit in a child module of the official file they belong to, behind one
+`mod fork;`: `render.rs` has `render/fork.rs` (or `render/fork/<topic>.rs`). A hook a note places in `foo.rs` is there or in
+`foo/fork…`; `git grep <name>` finds it. The names come back into the official file as a list (`use fork::{…}`), never as
+`fork::*`: a name official adds later then stops the build instead of hiding ours. Three crates' `lib.rs` list the names
+too, so a new module there takes its `mod` line in `fork.rs` and its name in that list.
+
 ## Feature branches without clashes
 
 Two branches that each add a feature touch no common file, so GitHub's merge button never reports a conflict

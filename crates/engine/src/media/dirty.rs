@@ -78,14 +78,14 @@ impl Kept {
 
 /// The images a job made of one render that the next job starts from ([`Patch::finish`]): the image converted for the
 /// display (before any fit), its sRGB twin, and the fit made on the host.
-pub(super) struct Made {
+pub(in crate::media) struct Made {
     pub srgb: Option<Arc<Rgba8>>,
     pub converted: Option<Arc<Rgba8>>,
     pub fit: Option<Arc<Rgba8>>,
 }
 
 /// The job's work on one render, between the readback and the result.
-pub(super) struct Patch {
+pub(in crate::media) struct Patch {
     note: Option<FrameNote>,
     from: Option<Arc<Kept>>,
     /// Rectangles of the render that changed, when `from` holds the earlier render's images.
@@ -114,14 +114,14 @@ fn keep(_: &lightcraft_pipeline::StageCache, _: u64, _: Kept) {}
 
 impl Patch {
     /// Forget what an earlier render on this thread said (before a render).
-    pub(super) fn clear() {
+    pub(in crate::media) fn clear() {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = lightcraft_gpu::take_frame_note();
     }
 
     /// What the render just made on this thread says, and the kept images of the render it started from, when `raw` (its
     /// readback) has that render's size and `display` is the one they were converted for.
-    pub(super) fn after_render(stages: Option<&lightcraft_pipeline::StageCache>, raw: &Rgba8, display: Option<u64>) -> Patch {
+    pub(in crate::media) fn after_render(stages: Option<&lightcraft_pipeline::StageCache>, raw: &Rgba8, display: Option<u64>) -> Patch {
         #[cfg(not(target_arch = "wasm32"))]
         let note = lightcraft_gpu::take_frame_note();
         #[cfg(target_arch = "wasm32")]
@@ -134,7 +134,12 @@ impl Patch {
 
     /// `raw` converted for `display` (in place) and, with `full_srgb`, its sRGB twin, from the kept images where nothing
     /// changed: what `display::finish_render` makes of the whole image. `None` when there is nothing to start from.
-    pub(super) fn convert(&self, raw: &mut Rgba8, display: &crate::display::Display, full_srgb: bool) -> Option<(Option<Rgba8>, Option<Histogram>)> {
+    pub(in crate::media) fn convert(
+        &self,
+        raw: &mut Rgba8,
+        display: &crate::display::Display,
+        full_srgb: bool,
+    ) -> Option<(Option<Rgba8>, Option<Histogram>)> {
         let (from, rects) = (self.from.as_ref()?, self.rects.as_ref()?);
         if full_srgb && from.srgb.is_none() {
             return None;
@@ -161,7 +166,7 @@ impl Patch {
 
     /// `img` fitted to `max` as `fit_for_display` does, from the kept fitted image where nothing changed; with the
     /// rectangles of the fitted image that changed. `None` when there is nothing to start from.
-    pub(super) fn fit(&self, img: &Rgba8, max: (usize, usize)) -> Option<(Rgba8, Vec<Rect>)> {
+    pub(in crate::media) fn fit(&self, img: &Rgba8, max: (usize, usize)) -> Option<(Rgba8, Vec<Rect>)> {
         let (from, rects) = (self.from.as_ref()?, self.rects.as_ref()?);
         let fitted = from.fit.as_ref().filter(|_| !from.device_fit)?;
         let size = fit_size(img.width, img.height, max.0.max(1), max.1.max(1));
@@ -180,14 +185,14 @@ impl Patch {
 
     /// Whether this job keeps what it makes for the next one ([`Self::finish`]): the render is numbered and the view's
     /// stages hold it. Only then is a copy of the picture worth making.
-    pub(super) fn keeps(&self, stages: Option<&lightcraft_pipeline::StageCache>) -> bool {
+    pub(in crate::media) fn keeps(&self, stages: Option<&lightcraft_pipeline::StageCache>) -> bool {
         self.note.is_some() && stages.is_some()
     }
 
     /// Keep what this job made of the render (`made`, when [`Self::keeps`]: the images the next job starts from) for
     /// the next job, and say which picture the result is: `rects` (in the result's pixels) where it differs from the
     /// last one. `fitted`: whether the picture was fitted (`Some(true)` on the device), `size`: the render's size.
-    pub(super) fn finish(
+    pub(in crate::media) fn finish(
         self,
         stages: Option<&lightcraft_pipeline::StageCache>,
         (display, size, fitted): (Option<u64>, (usize, usize), Option<bool>),
@@ -210,7 +215,7 @@ impl Patch {
     }
 
     /// The render's changed rectangles when the job started from the kept images.
-    pub(super) fn rects(&self) -> Option<&[Rect]> {
+    pub(in crate::media) fn rects(&self) -> Option<&[Rect]> {
         self.rects.as_deref()
     }
 }
@@ -256,7 +261,7 @@ fn outputs_reading(w: &[(usize, Vec<f32>)], lo: usize, hi: usize) -> (usize, usi
 /// The rectangles of the fit of `src` into `out` (`fit_for_display`'s Lanczos fit, already its size) that read the
 /// source rectangles `changed`, made again in `out` with the same taps in the same order as the whole fit; returned.
 /// `None` when the whole fit would run its passes the other way round (a far wider than tall change of shape).
-pub(super) fn fit_rects(src: &Rgba8, out: &mut Rgba8, changed: &[Rect]) -> Option<Vec<Rect>> {
+pub(in crate::media) fn fit_rects(src: &Rgba8, out: &mut Rgba8, changed: &[Rect]) -> Option<Vec<Rect>> {
     let (sw, sh, w, h) = (src.width, src.height, out.width, out.height);
     // (`resample::resize` goes down first when the across-first intermediate would be far larger)
     if w.saturating_mul(sh) > sw.saturating_mul(h).saturating_mul(4) {
@@ -306,7 +311,7 @@ pub(super) fn fit_rects(src: &Rgba8, out: &mut Rgba8, changed: &[Rect]) -> Optio
 }
 
 /// The rectangles of a fit of a `sw × sh` image into `w × h` (as [`fit_rects`] makes them) that read `changed`.
-pub(super) fn fitted_rects((sw, sh): (usize, usize), (w, h): (usize, usize), changed: &[Rect]) -> Vec<Rect> {
+pub(in crate::media) fn fitted_rects((sw, sh): (usize, usize), (w, h): (usize, usize), changed: &[Rect]) -> Vec<Rect> {
     let (wx, wy) = (weights(sw, w, Filter::Lanczos3), weights(sh, h, Filter::Lanczos3));
     changed
         .iter()

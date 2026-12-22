@@ -6,7 +6,7 @@ use std::sync::Arc;
 use lightcraft_catalog::PhotoId;
 use lightcraft_engine::media::QuickSource;
 
-use super::{Renderer, Slot};
+use super::super::{Renderer, Slot};
 
 /// What a view of the loupe shows of a photo, for the magnifier.
 pub struct ViewPixels {

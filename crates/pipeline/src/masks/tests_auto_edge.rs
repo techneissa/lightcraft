@@ -1,7 +1,7 @@
 //! Auto Mask brush on synthetic edges (issue #280): how much paint leaks onto the far side of an
 //! edge, and how much of the near side, inside the brush, is left unpainted.
 
-use super::super::*;
+use crate::masks::*;
 use lightcraft_develop::DevelopSettings;
 
 const W: usize = 400;

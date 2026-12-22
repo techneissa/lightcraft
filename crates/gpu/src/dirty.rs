@@ -12,7 +12,9 @@
 //! start from the image the kept linear stage was made from, or for what stage 1 leaves out: masks that read the
 //! image, red eye, LaMa spots and the camera's local tone map (the linear stage on the CPU).
 
+#[path = "dirty/cut.rs"]
 pub(crate) mod cut;
+#[path = "dirty/masks.rs"]
 pub(crate) mod masks;
 
 use std::cell::{Cell, RefCell};

@@ -6,7 +6,7 @@ use egui::{Pos2, Sense, pos2, vec2};
 use lightcraft_develop::{ColorGrading, ControlSpec, Mask, Section, Track, Wheel};
 use serde_json::json;
 
-use super::edit::{GRADING_TABS, GRADING_WHEELS, WheelCfg, apply_slider_out, interactive_wheel};
+use super::super::edit::{GRADING_TABS, GRADING_WHEELS, WheelCfg, apply_slider_out, interactive_wheel};
 use crate::LightcraftApp;
 use crate::i18n::{tr, tr_format};
 use crate::widgets::{icon_button, section_header, slider};

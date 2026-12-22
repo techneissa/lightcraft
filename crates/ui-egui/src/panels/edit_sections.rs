@@ -21,8 +21,10 @@ use serde_json::{Value, json};
 
 use crate::LightcraftApp;
 
+#[path = "edit_sections/drag.rs"]
 pub mod drag;
 #[cfg(test)]
+#[path = "edit_sections/tests.rs"]
 mod tests;
 
 /// A top-level section of the Edit panel.

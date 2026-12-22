@@ -1,6 +1,6 @@
 //! T6: the tone of a macOS Colour photo fitted to its camera JPEG.
-use super::super::*;
 use super::{BaseReference, fit_base_tone};
+use crate::camera_preview::*;
 use lightcraft_geom::Orientation;
 
 /// A linear base `w` × `h` with a spread of brightness and colour, and the camera JPEG of it (linear values): the base

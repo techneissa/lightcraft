@@ -14,8 +14,8 @@ use std::sync::Arc;
 use lightcraft_pipeline::{LinKeys, Plan};
 use lightcraft_raster::Rgb32f;
 
-use super::{Cx, Entry, GpuStages, resize};
 use crate::ctx::Buf;
+use crate::render::{Cx, Entry, GpuStages, resize};
 
 thread_local! {
     static RESAMPLED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -34,12 +34,12 @@ pub fn linear_stages_made() -> usize {
 }
 
 /// Count one linear stage made ([`linear_stages_made`]).
-pub(super) fn note_linear() {
+pub(in crate::render) fn note_linear() {
     LINEAR.with(|c| c.set(c.get().wrapping_add(1)));
 }
 
 /// A full render's linear image of the whole frame a draft is made from, and its size.
-pub(super) struct Larger {
+pub(in crate::render) struct Larger {
     lin: Arc<Buf>,
     size: (usize, usize),
 }
@@ -47,7 +47,7 @@ pub(super) struct Larger {
 /// For a draft: the keys of the linear image it takes, set on `plan` (a full render's at this size, or one made from
 /// a full render's at a larger size for drafts), and the larger image to make it from (`None`: it has its own, or
 /// takes the one at this size, or there is none to take). `cached`: the view's stages at this size.
-pub(super) fn adopt(stages: Option<&GpuStages>, src: &Arc<Rgb32f>, plan: &mut Plan<'_>, cached: Option<&Entry>) -> Option<Larger> {
+pub(in crate::render) fn adopt(stages: Option<&GpuStages>, src: &Arc<Rgb32f>, plan: &mut Plan<'_>, cached: Option<&Entry>) -> Option<Larger> {
     if !plan.draft {
         return None;
     }
@@ -80,7 +80,7 @@ pub(super) fn adopt(stages: Option<&GpuStages>, src: &Arc<Rgb32f>, plan: &mut Pl
 }
 
 /// The draft's linear image: `from` resampled to the plan's size.
-pub(super) fn resample(cx: &mut Cx<'_>, from: &Larger, plan: &Plan<'_>) -> Arc<Buf> {
+pub(in crate::render) fn resample(cx: &mut Cx<'_>, from: &Larger, plan: &Plan<'_>) -> Arc<Buf> {
     RESAMPLED.with(|c| c.set(c.get().wrapping_add(1)));
     // (bilinear taps widened by the ratio: no weight below zero, so no ringing around the spots and highlights)
     Arc::new(resize(cx, &from.lin, from.size, (plan.w, plan.h), 3, lightcraft_raster::resample::Filter::Bilinear))
@@ -88,7 +88,7 @@ pub(super) fn resample(cx: &mut Cx<'_>, from: &Larger, plan: &Plan<'_>) -> Arc<B
 
 /// Which entry the stage cache drops when it holds too many: the oldest made for drafts alone (no full render's
 /// image), else the oldest. `entries` are oldest first; the last was just added and is never dropped for another.
-pub(super) fn to_drop(entries: &[Entry]) -> usize {
+pub(in crate::render) fn to_drop(entries: &[Entry]) -> usize {
     let older = entries.len().saturating_sub(1);
     entries.iter().take(older).position(|e| !e.full).unwrap_or(0)
 }

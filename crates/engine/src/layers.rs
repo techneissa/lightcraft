@@ -148,7 +148,7 @@ pub fn prepare(s: &mut Session, p: &Value) -> Result<LayersPlan, String> {
     let base = ids
         .first()
         .and_then(from_photo)
-        .or_else(|| super::cmd::str_param(p, "dir").map(PathBuf::from))
+        .or_else(|| crate::cmd::str_param(p, "dir").map(PathBuf::from))
         .ok_or("a generated demo photo has no folder: give `dir`")?;
     let dir = free_folder(&base, &name)?.to_string_lossy().to_string();
     let items = prepare_batch(s, &ids, &opts)?;

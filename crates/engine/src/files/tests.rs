@@ -2451,7 +2451,9 @@ fn v5_extends_a_dng_tone_curve_past_white_in_stops() {
 /// wasm32, so this reads the sources instead.
 #[test]
 fn raw_loaders_read_the_clock_through_web_time() {
-    for (file, src) in [("load.rs", include_str!("load.rs")), ("preview.rs", include_str!("preview.rs"))] {
+    for (file, src) in
+        [("load.rs", include_str!("load.rs")), ("load/fork.rs", include_str!("load/fork.rs")), ("preview.rs", include_str!("preview.rs"))]
+    {
         assert!(!src.contains("std::time::Instant"), "{file}: use web_time::Instant, std's panics on wasm32");
     }
 }

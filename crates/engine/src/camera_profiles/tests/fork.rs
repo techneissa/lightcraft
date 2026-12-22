@@ -1,56 +1,7 @@
+//! The fork's tests of `camera_profiles.rs`: local profiles.
+
+use super::super::fork::{KEYS_PER_ID, MAX_NAME, forget_registry};
 use super::*;
-
-fn profile() -> CameraProfile {
-    let table = HsvTable { hue_divisions: 4, sat_divisions: 2, val_divisions: 1, data: vec![[5.0, 1.2, 1.0]; 8], srgb_value: false };
-    CameraProfile::new("ILCE-7M4", 12, 3456, Mat3([[1.6, -0.5, -0.1], [-0.2, 1.3, -0.1], [-0.1, -0.2, 1.3]]), Some(table))
-}
-
-#[test]
-fn profiles_round_trip_and_reject_bad_files() {
-    let dir = std::env::temp_dir().join(format!("lc-camera-profiles-{}", std::process::id()));
-    let path = save(&profile(), &dir).unwrap();
-    assert_eq!(path.file_name().unwrap(), "ILCE-7M4.json");
-    assert_eq!(load(&path).unwrap(), profile());
-    let bad = |p: CameraProfile| {
-        let path = dir.join("bad.json");
-        std::fs::write(&path, serde_json::to_vec(&p).unwrap()).unwrap();
-        load(&path).is_err()
-    };
-    let mut p = profile();
-    p.matrix[0][0] = f64::NAN;
-    assert!(bad(p), "non-finite matrix");
-    let mut p = profile();
-    p.matrix = [[0.0; 3]; 3];
-    assert!(bad(p), "singular matrix");
-    let mut p = profile();
-    if let Some(t) = p.hue_sat.as_mut() {
-        t.data.truncate(3);
-    }
-    assert!(bad(p), "table data doesn't match its shape");
-    let mut p = profile();
-    p.version = 99;
-    assert!(bad(p), "unknown version");
-    let mut p = profile();
-    // #3973's refused fit: blue led by red and blue together, an orange turns magenta
-    p.matrix[2] = [2.97, -4.50, 2.57];
-    assert!(bad(p), "a matrix the fit would refuse");
-    std::fs::write(dir.join("junk.json"), b"{not json").unwrap();
-    assert!(load(&dir.join("junk.json")).is_err());
-    assert!(load(&dir.join("missing.json")).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn bundled_profiles_are_valid_and_named_after_their_model() {
-    assert!(!BUNDLED.is_empty());
-    for (model, json) in BUNDLED {
-        let p = parse(json.as_bytes(), model).unwrap();
-        assert_eq!(p.model, *model);
-        assert!(p.files >= 5 && p.hue_sat.is_some(), "{model}: {} photos", p.files);
-        assert_eq!(bundled(model), Some(p));
-    }
-    assert!(bundled("No Such Camera").is_none());
-}
 
 fn temp(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("lc-local-profiles-{tag}-{}", std::process::id()));
@@ -128,24 +79,6 @@ fn camera_matching_reads_only_the_built_in_profiles() {
     assert!(get("ILCE-7M5").is_none(), "a local profile of a camera without a built-in one is no input of Camera Matching");
     assert!(local_profiles_for("ILCE-7M5").iter().any(|p| p.name == "A7 V Chart"), "it is a local profile instead");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// Camera Matching finds the bundled Nikon profiles under the EXIF spellings that differ in case, spacing or
-/// separator (upstream #3861).
-#[test]
-fn bundled_profile_matches_nikon_model_spelling_variants() {
-    for (variant, canonical) in [
-        ("Nikon D5300", "NIKON D5300"),
-        (" Nikon  D5300 ", "NIKON D5300"),
-        ("Nikon  Z  6_2", "NIKON Z 6_2"),
-        ("Nikon Z 6-2", "NIKON Z 6_2"),
-        ("Nikon Z 6 2", "NIKON Z 6_2"),
-        ("Nikon Z8", "NIKON Z 8"),
-        ("NIKON Z8", "NIKON Z 8"),
-    ] {
-        let want = bundled(canonical).expect("the bundled profile loads");
-        assert_eq!(get(variant).as_deref(), Some(&want), "{variant:?} finds the bundled {canonical:?} profile");
-    }
 }
 
 /// LT4 (profiles half): the render key every photo carries is the built-in profiles' alone, the same value as
@@ -239,22 +172,6 @@ fn a_named_profile_is_saved_as_a_local_profile() {
     assert_eq!(plain.file_name().unwrap(), "ILCE-7M5.json", "without a name the file is the model's, as before");
     assert!(!std::fs::read_to_string(&plain).unwrap().contains("\"name\""), "no name field for an unnamed profile");
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn file_names_are_safe() {
-    assert_eq!(file_name("ILCE-7M4"), "ILCE-7M4.json");
-    assert_eq!(file_name(" DSC-RX100M3 "), "DSC-RX100M3.json");
-    assert_eq!(file_name("../../etc/passwd"), "______etc_passwd.json");
-    assert_eq!(file_name("Ω 1/2"), "__1_2.json");
-}
-
-#[test]
-fn pool_skips_files_that_cannot_contribute() {
-    let mut pool = Pool::default();
-    assert!(pool.add(b"not a raw file").is_err());
-    assert!(pool.fit(1).is_empty());
-    assert!(pool.files().is_empty());
 }
 
 /// A replacement with the same length and the same modification time (a copy that keeps its time, a coarse clock)

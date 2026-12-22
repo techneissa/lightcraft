@@ -9,7 +9,7 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_engine::media::{QuickSource, RenderJob, RenderResult};
 use lightcraft_preview::Hash128;
 
-use super::{Finished, Look, Renderer, Requested, Slot, render_subject};
+use super::super::{Finished, Look, Renderer, Requested, Slot, render_subject};
 
 /// The longest the loupe waits for a prefetch of its photo that is running (s): one still running after that is held
 /// up (at the memory gate, on a slow drive) or far slower than a render of the loupe's own, which then starts.
@@ -213,7 +213,7 @@ impl Renderer {
     /// one still queued, if any, is replaced by it and never comes back; the ones running for other photos are told to
     /// stop (nobody will show them: their results are dropped), so the workers go to the photo on screen. A running
     /// job stops at its next check (before the read, after the decode); one past those finishes.
-    pub(super) fn note_main_out(&mut self, job: RenderJob) -> RenderJob {
+    pub(in crate::render) fn note_main_out(&mut self, job: RenderJob) -> RenderJob {
         if self.is_queued(Slot::Main) {
             self.main_out.pop();
         }
@@ -234,7 +234,7 @@ impl Renderer {
     }
 
     /// A job of `slot` came back after `ms` on its worker: what the loupe's renders and the prefetches keep track of.
-    pub(super) fn note_back(&mut self, slot: Slot, r: &RenderResult, ms: f64) {
+    pub(in crate::render) fn note_back(&mut self, slot: Slot, r: &RenderResult, ms: f64) {
         match slot {
             Slot::Main => self.main_back(r),
             Slot::Prefetch(_) => self.note_prefetch_time(r, ms),

@@ -1,5 +1,5 @@
-//! The hash of a mask's definition that keys its kept alpha ([`super::alpha_key`]) and its brush parts
-//! ([`super::brush_chain`]): the raw bits of every number, not the text `{:?}` makes of them. A mask of hundreds of strokes of
+//! The hash of a mask's definition that keys its kept alpha ([`crate::masks::alpha_key`]) and its brush parts
+//! ([`crate::masks::brush_chain`]): the raw bits of every number, not the text `{:?}` makes of them. A mask of hundreds of strokes of
 //! hundreds of samples is some megabytes of numbers; formatting them every render cost more than rendering a cache hit.
 //!
 //! The keys live in memory only (no key built here is stored), so the hash may change with the code.
@@ -10,7 +10,7 @@ use lightcraft_develop::{BrushStroke, MaskShape, SegMask};
 use lightcraft_geom::Point;
 
 /// A 64-bit hasher that takes a word at a time (several GB/s over the numbers of a stroke); not for anything stored or hostile.
-pub(super) struct Words(u64);
+pub(in crate::masks) struct Words(u64);
 
 impl Words {
     pub fn new() -> Words {
@@ -93,7 +93,7 @@ impl Hasher for Words {
 }
 
 /// Hash stroke `s` into `h`: every field, point and pressure sample.
-pub(super) fn stroke(h: &mut Words, s: &BrushStroke) {
+pub(in crate::masks) fn stroke(h: &mut Words, s: &BrushStroke) {
     h.word(s.points.len() as u64);
     for p in s.points.iter() {
         h.point(p);
@@ -105,7 +105,7 @@ pub(super) fn stroke(h: &mut Words, s: &BrushStroke) {
 }
 
 /// Hash shape `shape` into `h`. Every variant is named: a new one doesn't compile until it is hashed.
-pub(super) fn shape(h: &mut Words, shape: &MaskShape) {
+pub(in crate::masks) fn shape(h: &mut Words, shape: &MaskShape) {
     match shape {
         MaskShape::Brush { strokes } => {
             h.word(1);

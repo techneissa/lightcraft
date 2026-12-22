@@ -8,11 +8,13 @@
 use egui::{Color32, Pos2, Stroke};
 use serde_json::json;
 
-use super::geometry::CanvasMap;
-use super::{DevelopSettings, LightcraftApp, Rect, register, vec2};
+use super::super::geometry::CanvasMap;
+use super::super::{DevelopSettings, LightcraftApp, Rect, register, vec2};
 use crate::panels::edit::{light_tint, topmost};
 
+#[path = "relight/kinds.rs"]
 mod kinds;
+#[path = "relight/outline.rs"]
 mod outline;
 
 /// How near a press must be to a handle to take it (points).
@@ -68,7 +70,7 @@ struct Scroll {
 
 /// Whether the lights' handles are on the photo now: the Edit panel's Relight section is open, the lights change the
 /// photo (an Amount or Darken Surroundings above 0, the section's eye on) and no tool has the photo.
-pub(super) fn shown(app: &LightcraftApp, d: &DevelopSettings) -> bool {
+pub(in crate::panels::detail) fn shown(app: &LightcraftApp, d: &DevelopSettings) -> bool {
     !cfg!(target_arch = "wasm32")
         && app.ui.section_open(lightcraft_develop::relight::SECTION)
         && lightcraft_pipeline::relight::scene_of(d).is_some()
@@ -78,7 +80,7 @@ pub(super) fn shown(app: &LightcraftApp, d: &DevelopSettings) -> bool {
 /// A drag of a handle (or a run of scrolling) that is going when the handles stop showing (the section closed, the
 /// lights turned off, another panel opened) ends there: its undo step closes and the dragged control is let go (⌥'s
 /// preview would stay).
-pub(super) fn release_if_hidden(app: &mut LightcraftApp, ui: &egui::Ui, d: &DevelopSettings) {
+pub(in crate::panels::detail) fn release_if_hidden(app: &mut LightcraftApp, ui: &egui::Ui, d: &DevelopSettings) {
     let showing = app.ui.right == crate::state::RightPanel::Edit && shown(app, d);
     kinds::release(app, ui, showing);
     let dragging = ui.ctx().data(|m| m.get_temp::<Grab>(grab_id())).is_some();
@@ -119,7 +121,7 @@ fn ring_radius(softness: f64) -> f32 {
 /// before the view takes the scroll; the handle under the pointer is selected first. One notch of a wheel is
 /// [`SCROLL_STEP`] of depth and the rest of a slow scroll is kept between frames. A run of scrolling is one undo step
 /// (it ends after a quiet moment, in [`release_if_hidden`]); a scroll during a drag of a handle moves nothing.
-pub(super) fn claim_scroll(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
+pub(in crate::panels::detail) fn claim_scroll(app: &mut LightcraftApp, ui: &egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) {
     if !resp.hovered() || !shown(app, d) || app.ui.right != crate::state::RightPanel::Edit {
         return;
     }
@@ -209,7 +211,13 @@ fn move_values((x, y): (f64, f64), snap: Option<lightcraft_pipeline::relight::Sn
 
 /// Draw the lights' handles and move them when a drag starts on one. True while the pointer belongs to them (a press,
 /// a click or a drag on a handle or the ring): the loupe's own interactions then wait.
-pub(super) fn overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &egui::Response, map: &CanvasMap, d: &DevelopSettings) -> bool {
+pub(in crate::panels::detail) fn overlay(
+    app: &mut LightcraftApp,
+    ui: &mut egui::Ui,
+    resp: &egui::Response,
+    map: &CanvasMap,
+    d: &DevelopSettings,
+) -> bool {
     let map = map.for_mask(true);
     let Some(photo) = app.session.active() else { return false };
     let sel = app.session.relight_selected(photo);

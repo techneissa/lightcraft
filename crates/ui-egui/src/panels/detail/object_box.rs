@@ -4,7 +4,7 @@
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind};
 use lightcraft_develop::ObjectBox;
 
-use super::geometry::CanvasMap;
+use super::super::geometry::CanvasMap;
 
 /// The box a drag from `a` to `b` on screen draws, in the coordinates `map` speaks (a mask's): the box there around
 /// all four of its corners, since on a straightened or turned photo a box on screen is turned on the photo. `None`: no
@@ -18,7 +18,7 @@ pub(crate) fn drawn_box(map: &CanvasMap, a: Pos2, b: Pos2, exclude: bool) -> Opt
 const MIN_SIDE: f32 = 4.0;
 
 /// The drag on `resp`: the box shows while it is drawn; on release, its two corners on screen.
-pub(super) fn drag(ui: &egui::Ui, resp: &egui::Response) -> Option<(Pos2, Pos2)> {
+pub(in crate::panels::detail) fn drag(ui: &egui::Ui, resp: &egui::Response) -> Option<(Pos2, Pos2)> {
     let key = egui::Id::unique("objectBox");
     if resp.drag_started() {
         let from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());

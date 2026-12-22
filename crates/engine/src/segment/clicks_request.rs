@@ -8,15 +8,15 @@ use std::sync::atomic::AtomicBool;
 use lightcraft_catalog::PhotoId;
 use lightcraft_develop::SegMask;
 
-use super::Click;
 use crate::Session;
+use crate::segment::Click;
 
 /// Clicks on their way to the model.
 pub(crate) struct ClicksRequest {
     /// Set to stop the request (the worker gives up on it).
     pub(crate) cancel: Arc<AtomicBool>,
     #[cfg(feature = "sam")]
-    rx: std::sync::mpsc::Receiver<super::worker::Outcome>,
+    rx: std::sync::mpsc::Receiver<crate::segment::worker::Outcome>,
 }
 
 impl ClicksRequest {
@@ -24,8 +24,14 @@ impl ClicksRequest {
     #[cfg(all(test, feature = "sam"))]
     pub(crate) fn answered(seg: Option<SegMask>) -> ClicksRequest {
         let (tx, rx) = std::sync::mpsc::channel();
-        let _ =
-            tx.send(super::worker::Outcome { id: 0, tag: super::Tag::Wait, result: Ok(seg), superseded: false, notice: None, detail: Vec::new() });
+        let _ = tx.send(crate::segment::worker::Outcome {
+            id: 0,
+            tag: crate::segment::Tag::Wait,
+            result: Ok(seg),
+            superseded: false,
+            notice: None,
+            detail: Vec::new(),
+        });
         ClicksRequest { cancel: Arc::default(), rx }
     }
 
@@ -33,7 +39,7 @@ impl ClicksRequest {
     pub(crate) fn wait(self) -> Result<Option<SegMask>, String> {
         #[cfg(feature = "sam")]
         {
-            match self.rx.recv_timeout(super::WAIT) {
+            match self.rx.recv_timeout(crate::segment::WAIT) {
                 Ok(o) => {
                     if let Some(n) = o.notice {
                         log::warn!("{n}");
@@ -85,7 +91,14 @@ impl Session {
         {
             let (tx, rx) = std::sync::mpsc::channel();
             // (on the photo without its spots: the spot a further click changes would hide the object)
-            let job = self.segment_job_in(id, super::worker::Kind::ObjectClicks(Self::model_clicks(clicks)), super::Tag::Wait, tx, None, true)?;
+            let job = self.segment_job_in(
+                id,
+                crate::segment::worker::Kind::ObjectClicks(Self::model_clicks(clicks)),
+                crate::segment::Tag::Wait,
+                tx,
+                None,
+                true,
+            )?;
             let cancel = job.cancel.clone();
             self.segmenter.worker.submit(job)?;
             Ok(ClicksRequest { cancel, rx })

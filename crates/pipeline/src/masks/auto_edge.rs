@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 
 use lightcraft_raster::{Plane, Rgb32f};
 
-use super::{AUTO_TOL_CHROMA, AUTO_TOL_EV, chromaticity, smooth};
+use crate::masks::{AUTO_TOL_CHROMA, AUTO_TOL_EV, chromaticity, smooth};
 
 /// A pixel's colour as Auto Mask compares it: log2 luminance, then chromaticity `rgb / Y`.
 pub type AutoColor = [f32; 4];

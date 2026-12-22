@@ -16,15 +16,12 @@
 extern crate lightcraft_denoise_core as lightcraft_denoise;
 
 pub mod activity;
-pub mod adaptive;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod agent_settings;
 pub mod aidefringe;
-pub mod animated_gif;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod apple_photos;
 pub mod availability;
-pub mod book;
 pub mod camera_detail;
 pub(crate) mod camera_preview;
 pub mod camera_profiles;
@@ -35,14 +32,12 @@ pub mod contact_sheet;
 pub mod crop_suggest;
 pub mod crs;
 pub mod crs_masks;
-pub mod cull_eyes;
 pub mod demo;
 pub mod denoise;
 pub mod devices;
 pub mod disk_space;
 pub mod display;
 pub mod doc_path;
-pub mod edit_copies;
 mod errors;
 pub mod export;
 pub mod face_download;
@@ -53,23 +48,13 @@ mod faces_arrange;
 mod faces_index;
 #[cfg(not(target_arch = "wasm32"))]
 mod faces_worker;
-pub mod file_trash;
 pub mod files;
-pub mod find_removals;
 #[cfg(not(target_arch = "wasm32"))]
 mod focus_scan;
 pub mod fonts;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod glare_repair;
-mod gpu_run;
 pub mod guard;
-pub mod hair_edges;
-pub mod idle;
 pub mod import;
 mod import_move;
-pub mod lama_fill;
-pub mod layers;
-pub mod learn;
 pub mod lens_profiles;
 pub mod lensfun_download;
 pub mod library;
@@ -82,25 +67,16 @@ mod lightroom_sqlite;
 pub mod locations;
 pub mod logging;
 pub mod look_profiles;
-pub mod macos_colour_job;
 pub mod map;
-/// Fork (issue #329, `fork/mask-presets.md`): masks kept as presets.
-pub mod mask_presets;
 pub mod media;
 pub mod memory;
 pub mod merge;
 mod model_download;
-pub mod model_runtime;
-pub mod model_units;
-pub mod names;
 pub mod open_path;
 pub mod originals;
-pub mod parse_ahead;
 mod pdf;
-pub mod people_parsing;
 #[cfg(not(target_arch = "wasm32"))]
 mod person_suggestions;
-pub mod portrait_presets;
 pub mod prep;
 pub mod preset_import;
 pub mod preset_luminar;
@@ -111,24 +87,11 @@ pub mod print_pdf;
 pub mod profile_refs;
 pub mod proof;
 pub(crate) mod read_file;
-pub mod reflections;
-/// Fork (issue #288, `fork/relight.md`): each photo's Relight field.
-pub mod relight;
-/// Fork (issue #301, `fork/relight.md`): light presets placed round the subject.
-pub mod relight_presets;
 pub mod relocate;
 pub mod rename;
-pub mod rename_job;
-pub mod retouch_background;
-pub mod retouch_input;
 pub mod scope;
 pub mod segment;
-pub mod select_people;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod settings_folder;
-pub mod shared_models;
 pub mod sidecar;
-pub mod sidecar_queue;
 pub mod slide;
 pub mod slide_overlay;
 pub mod slide_template;
@@ -136,8 +99,6 @@ pub mod slide_title;
 pub mod slideshow;
 pub mod slideshow_export;
 pub mod smart;
-pub mod spot_area;
-pub mod spot_source;
 pub mod sync;
 mod sync_same;
 pub mod text;
@@ -162,6 +123,16 @@ pub use media::{OriginalKeys, RenderJob, SourceLevel};
 use serde_json::Value;
 pub use view::{Browse, FilterChip, LibrarySource, Selection, SelectionState, filter_chips};
 pub use {lightcraft_catalog as catalog, lightcraft_develop as develop, lightcraft_gpu as gpu, lightcraft_pipeline as pipeline};
+
+mod fork;
+use fork::modules::gpu_run;
+pub use fork::modules::{
+    adaptive, animated_gif, book, cull_eyes, edit_copies, file_trash, find_removals, hair_edges, idle, lama_fill, layers, learn, macos_colour_job,
+    mask_presets, model_runtime, model_units, names, parse_ahead, people_parsing, portrait_presets, reflections, relight, relight_presets,
+    rename_job, retouch_background, retouch_input, select_people, shared_models, sidecar_queue, spot_area, spot_source,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use fork::modules::{glare_repair, settings_folder};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -1337,24 +1308,7 @@ impl Session {
             });
         }
         if self.depth == 0 {
-            self.reconcile_segmenter();
-            let clear_ai = self.active() != was_active
-                || (had_masks
-                    && matches!(id, "edit.undo" | "edit.reset" | "mask.delete" | "mask.deleteAll" | "mask.component")
-                    && self.active().and_then(|p| self.develop_of(p)).is_some_and(|d| d.masks.is_empty()));
-            if clear_ai {
-                self.segmenter.cancel_all();
-            }
-            // AI mask parts that came from another photo, or wait on the photo just opened, are found on it
-            // (fork, `fork/adaptive-masks.md`)
-            let opened = self.active().filter(|_| self.active() != was_active);
-            self.adaptive_after(log_start, opened);
-            // pasted masks whose brush and gradient parts couldn't follow their AI part: the command says so (issue #355)
-            if let Some(note) = self.adaptive_note()
-                && let Ok(serde_json::Value::Object(o)) = &mut r
-            {
-                o.insert("maskNote".into(), serde_json::Value::String(note));
-            }
+            self.masks_after_command(id, was_active, had_masks, log_start, &mut r);
         }
         if self.depth == 0 && was_active.is_some() && self.active() != was_active {
             self.previous_active = was_active;
@@ -1856,19 +1810,6 @@ impl Session {
         });
     }
 
-    /// A history step that answered the one-time local profile question was undone (`answered` false: the question is
-    /// open again) or redone (`answered` true).
-    fn offer_answered(&mut self, id: Option<&str>, answered: bool) {
-        let Some(id) = id else { return };
-        self.local_profile_asked.retain(|x| x != id);
-        if answered {
-            self.local_profile_asked.push(id.to_owned());
-        }
-        if let Err(e) = self.save_prefs() {
-            log::warn!("local camera profiles: {e}");
-        }
-    }
-
     /// The stem shares of the undo steps `steps` (oldest first) merged into one (issue #4713), or `None` when one step
     /// can't stand for them. The merged step moves each photo once, between its path now and its path before the first
     /// of the steps that moved it. That move must treat the photo's sidecars as the steps did one after the other, each
@@ -2268,21 +2209,6 @@ impl Session {
         let swap = swap.filter(|w| self.sort == w.from && self.custom_order_album() == Some(w.album))?;
         self.sort = swap.to;
         Some(SortSwap { album: swap.album, from: swap.to, to: swap.from })
-    }
-
-    /// The active photo and how many spots it has: what an undo or redo compares to know the selected spot's
-    /// index may point at another spot now.
-    fn active_spots(&self) -> Option<(PhotoId, usize)> {
-        let id = self.active()?;
-        Some((id, self.develop_of(id).map_or(0, |d| d.spots.len())))
-    }
-
-    /// After an undo or redo: the selected spot is forgotten when the active photo's spots were added or removed
-    /// (or another photo became active), since its index may name a different spot now.
-    fn reconcile_spot(&mut self, before: Option<(PhotoId, usize)>) {
-        if self.active_spots() != before {
-            self.active_spot = None;
-        }
     }
 
     /// After an undo or redo that changed one photo (its edit, rating, flag, label, metadata or
@@ -2838,19 +2764,6 @@ impl Session {
         ops
     }
 
-    /// The crop of photo `x` (settings `d`) once Auto Sync carries a turn of the active photo's to it (`old` to `new`): its
-    /// own, at the same angle, with its own ratio, orientation and lock. The active photo's rectangle has another shape on
-    /// a photo of other proportions. A photo with no crop yet is locked to the ratio the crop tool shows for it: the one
-    /// given with the command, else the one the active photo's first crop took in the drag that ends now (issue #568).
-    fn turned_crop(&self, x: PhotoId, d: &DevelopSettings, old: &DevelopSettings, new: &DevelopSettings) -> lightcraft_develop::Crop {
-        let (w, h) = cmd::develop::crop_dims(self, x);
-        let taken = || new.crop.aspect.filter(|_| old.crop == Default::default()).map(|(w, h)| cmd::develop::InitialRatio::Of(w, h));
-        let mut own = DevelopSettings { crop: d.crop, ..Default::default() };
-        cmd::develop::lock_untouched(&mut own, w, h, self.first_crop_ratio.or_else(taken));
-        own.crop.geometry = own.crop.geometry.with_angle(new.crop.geometry.angle, w, h);
-        own.crop
-    }
-
     /// Auto Sync carries an edit of photo `id` labelled `label` to the other selected photos: it is
     /// on, `id` is the active photo of a selection of two or more, and the edit is not a History or
     /// snapshot restore.
@@ -2867,10 +2780,6 @@ impl Session {
         if self.lacks_denoiser_pin(id, settings) {
             settings.enhance.denoise_model = Some(self.denoise_assignment_pin());
         }
-    }
-
-    fn lacks_denoiser_pin(&self, id: PhotoId, settings: &DevelopSettings) -> bool {
-        settings.enhance.needs_denoise_model() && self.catalog.photo(id).is_some_and(|photo| denoise::eligible(photo))
     }
 
     /// Photo `id` kept its own profile in the running command (see [`Session::kept_own_profile`]).
@@ -3575,16 +3484,6 @@ impl Session {
     pub fn visible_shared(&mut self) -> (u64, Arc<[PhotoId]>) {
         self.visible();
         if self.narrow.is_some() { (self.narrowed_gen, self.narrowed.clone()) } else { (self.visible_gen, self.visible.clone()) }
-    }
-
-    /// The photos a Develop slider changes: the active photo, and with Auto Sync on every selected
-    /// photo (the active one first).
-    pub fn slider_targets(&self) -> Vec<PhotoId> {
-        let Some(active) = self.active() else { return Vec::new() };
-        if !self.auto_sync || self.selection.ids.len() < 2 || !self.selection.contains(active) {
-            return vec![active];
-        }
-        std::iter::once(active).chain(self.selection.ids.iter().copied().filter(|x| *x != active)).collect()
     }
 
     /// Targets of photo commands: the explicit `ids` (photo ids) or `id` (a photo id) param, else [`Self::selected`].

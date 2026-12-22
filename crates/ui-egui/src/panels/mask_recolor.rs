@@ -7,7 +7,7 @@ use lightcraft_develop::{ControlSpec, Mask, Section, Track};
 use lightcraft_pipeline::recolor::{parse_hex, source_rgb, to_hex};
 use serde_json::json;
 
-use super::edit::apply_slider_out;
+use super::super::edit::apply_slider_out;
 use crate::LightcraftApp;
 use crate::i18n::tr;
 use crate::icons::Icon;

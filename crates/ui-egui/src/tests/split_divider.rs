@@ -7,7 +7,7 @@ use std::time::Duration;
 use egui::{Event, PointerButton, Pos2, Rect, pos2, vec2};
 use serde_json::json;
 
-use super::before_after::mean_around;
+use super::super::before_after::mean_around;
 use crate::headless::Headless;
 use crate::render::Slot;
 use crate::state::{BeforeAfter, Zoom};

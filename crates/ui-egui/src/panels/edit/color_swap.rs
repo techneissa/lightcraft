@@ -13,8 +13,8 @@ use lightcraft_develop::{DevelopSettings, controls};
 use lightcraft_pipeline::recolor::{parse_hex, to_hex};
 use serde_json::json;
 
+use super::super::sliders::apply_slider_out;
 use super::area_rows;
-use super::sliders::apply_slider_out;
 use crate::LightcraftApp;
 use crate::i18n::tr;
 use crate::icons::{Icon, paint};
@@ -70,7 +70,7 @@ fn display_name(i: usize, e: &ColorSwap) -> String {
     if e.name.trim().is_empty() { crate::i18n::tr_format!("Recolor {n}", n = (i + 1).to_string()) } else { e.name.clone() }
 }
 
-pub(super) fn color_swap(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
+pub(in crate::panels::edit) fn color_swap(app: &mut LightcraftApp, ui: &mut egui::Ui, d: &DevelopSettings) {
     let t = Tokens::get(ui.ctx());
     let n = d.color_swaps.len();
     if app.ui.color_swap >= n && n > 0 {

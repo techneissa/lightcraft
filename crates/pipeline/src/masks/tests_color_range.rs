@@ -1,7 +1,7 @@
 //! Colour Range (issue #279): one click selects a surface in light and shade, and nothing else.
 
-use super::color_range::{median, representatives};
-use super::*;
+use crate::masks::color_range::{median, representatives};
+use crate::masks::*;
 
 /// The selection-space colour of each pixel (as `mask.sampleColor` reads it).
 fn labs(img: &Rgb32f) -> Vec<[f32; 3]> {

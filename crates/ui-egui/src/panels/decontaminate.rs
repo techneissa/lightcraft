@@ -4,15 +4,15 @@ use egui::Ui;
 use lightcraft_develop::{ControlSpec, Mask, Section, Track};
 use serde_json::json;
 
-use super::edit::apply_slider_out;
+use super::super::edit::apply_slider_out;
 use crate::LightcraftApp;
 use crate::widgets::slider;
 
 /// The slider's key (`mask.decontaminate`).
-pub(super) const ID: &str = "decontaminate";
+pub(in crate::panels) const ID: &str = "decontaminate";
 
 /// The slider of mask `m`: it resets to the amount the mask started with (100 for Background, 0 for most kinds).
-pub(super) fn spec_for(m: &Mask) -> ControlSpec {
+pub(in crate::panels) fn spec_for(m: &Mask) -> ControlSpec {
     ControlSpec {
         id: ID,
         label: "Decontaminate",

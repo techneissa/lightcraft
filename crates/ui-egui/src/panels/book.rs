@@ -24,12 +24,19 @@ use crate::LightcraftApp;
 use crate::theme::Tokens;
 use crate::widgets::{register, text_button};
 
+#[path = "book/menu.rs"]
 pub mod menu;
+#[path = "book/pool.rs"]
 mod pool;
+#[path = "book/preview.rs"]
 pub mod preview;
+#[path = "book/settings.rs"]
 mod settings;
+#[path = "book/spread.rs"]
 mod spread;
+#[path = "book/strip.rs"]
 mod strip;
+#[path = "book/thumbs.rs"]
 mod thumbs;
 
 pub use menu::{Prompt, add_photos_to_book, show_prompt};

@@ -3,11 +3,11 @@
 //! Opacity, at the pointer, so the brush changes without a trip to the side panel. A selected Remove
 //! spot is let go as the panel opens, so it shows and sets the next stroke's brush.
 
-use super::LightcraftApp;
+use super::super::LightcraftApp;
 use crate::state::RightPanel;
 
 /// Whether a brush is in use: `Some(false)` the Masking brush, `Some(true)` the Remove tool's.
-pub(super) fn active(app: &LightcraftApp) -> Option<bool> {
+pub(in crate::panels::detail) fn active(app: &LightcraftApp) -> Option<bool> {
     match app.ui.right {
         RightPanel::Masking if app.ui.tool == "brush" => Some(false),
         RightPanel::Remove => Some(true),
@@ -18,11 +18,11 @@ pub(super) fn active(app: &LightcraftApp) -> Option<bool> {
 }
 
 /// The panel's sliders; they scale as the side panel's do (Masking Size 1-100, Remove Size 1-250).
-pub(super) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, remove: bool) {
+pub(in crate::panels::detail) fn show(app: &mut LightcraftApp, ui: &mut egui::Ui, remove: bool) {
     ui.set_min_width(220.0);
     // the side panel copies a selected spot's settings over the brush's every frame, which would undo a change here
     if remove {
-        super::brush::deselect_spot(app, RightPanel::Remove);
+        super::super::brush::deselect_spot(app, RightPanel::Remove);
     }
     let (scale, max, name) = if remove { (1000.0, 250.0, "Opacity") } else { (400.0, 100.0, "Flow") };
     let (size, feather, third) = if remove {

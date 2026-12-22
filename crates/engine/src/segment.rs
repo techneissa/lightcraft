@@ -15,19 +15,10 @@
 //! commands return at once and [`Session::segment_poll`] applies the results; without it (CLI,
 //! MCP, tests) they wait for the worker.
 
-pub(crate) mod adaptive_jobs;
-pub mod birefnet;
-pub(crate) mod clicks_request;
-pub(crate) mod describe_messages;
 #[cfg(feature = "sam")]
 pub(crate) mod download;
-mod engine_choice;
 pub use engine_choice::Engine;
-mod kept;
 pub use kept::MaskModels;
-pub(crate) mod request;
-#[cfg(test)]
-mod tests_boxes;
 #[cfg(feature = "sam")]
 mod worker;
 
@@ -38,6 +29,17 @@ use lightcraft_develop::{MaskShape, ObjectBox, SegMask};
 use lightcraft_geom::Point;
 
 use crate::Session;
+
+mod fork;
+#[cfg(feature = "sam")]
+use fork::activity_label;
+pub use fork::birefnet;
+#[cfg(feature = "sam")]
+use fork::text_kind;
+use fork::{InFlight, within};
+pub(crate) use fork::{NewPart, check_object_prompt};
+pub(crate) use fork::{adaptive_jobs, clicks_request, describe_messages};
+use fork::{engine_choice, kept};
 
 /// Long edge of the image the model sees.
 pub const INPUT_EDGE: usize = 1008;
@@ -100,41 +102,6 @@ pub(crate) enum Tag {
     Subject { photo: PhotoId, mask: u32, comp: usize, point: Point, request: u64 },
 }
 
-impl Tag {
-    /// Whether the request is for mask `mask` on `photo`.
-    fn is_for(&self, photo: PhotoId, mask: u32) -> bool {
-        match self {
-            Tag::Clicks { photo: p, mask: m, .. } | Tag::Detail { photo: p, mask: m, .. } => *p == photo && *m == mask,
-            Tag::NewPrompt { photo: p, mask: Some(m), .. } => *p == photo && *m == mask,
-            Tag::NewConcept { photo: p, mask: Some(m), .. } => *p == photo && *m == mask,
-            _ => false,
-        }
-    }
-}
-
-/// A background job currently queued or running on the SAM 3 worker thread.
-#[cfg_attr(not(feature = "sam"), allow(dead_code))]
-struct InFlight {
-    id: u64,
-    tag: Tag,
-    cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    detail: bool,
-    /// The job's row in the activity stack; it goes when the job leaves `in_flight`.
-    _task: crate::activity::TaskGuard,
-}
-
-/// The activity row's label for a request on the worker.
-#[cfg_attr(not(feature = "sam"), allow(dead_code))]
-fn activity_label(tag: &Tag) -> &'static str {
-    match tag {
-        Tag::Prepare => "Analyzing the photo for AI masks…",
-        Tag::Detail { .. } => "Refining the mask's detail…",
-        Tag::NewConcept { model: birefnet::SelectionModel::BiRefNet, .. } => "Selecting with BiRefNet",
-        Tag::NewConcept { model: birefnet::SelectionModel::Combined, .. } => "Selecting with SAM 3 + BiRefNet",
-        _ => "Selecting with SAM 3",
-    }
-}
-
 /// The model input: 8-bit RGB.
 #[cfg_attr(not(feature = "sam"), allow(dead_code))]
 pub(crate) struct Input {
@@ -181,20 +148,6 @@ pub(crate) struct SubjectFill {
     /// Set when no person or animal was found and the object at this point was asked for: the
     /// clicks' result then fills the component as the subject (a Subject / Background tile's).
     pub at: Option<Point>,
-}
-
-/// Where a selection computed in the background goes once it is found ([`Session::segment_text_later`],
-/// [`Session::segment_concept_later`]).
-#[cfg_attr(not(feature = "sam"), allow(dead_code))]
-pub(crate) struct NewPart {
-    /// The mask it becomes a component of; `None`: a new mask.
-    pub mask: Option<u32>,
-    /// How the component combines (`add`, `subtract`, `intersect`).
-    pub op: String,
-    /// The new mask's name.
-    pub name: Option<String>,
-    /// The new component is inverted.
-    pub invert: bool,
 }
 
 /// What [`Session::segment_poll`] did.
@@ -341,53 +294,12 @@ impl Default for Segmenter {
 }
 
 impl Segmenter {
-    /// Keep the finer grids a worker result came with (fork, issue #240) for the mask its selection makes.
-    #[cfg(feature = "sam")]
-    fn keep_refined(&mut self, o: &worker::Outcome) {
-        self.refined = match (&o.result, o.detail.is_empty()) {
-            (Ok(Some(seg)), false) => Some((seg.clone(), o.detail.clone())),
-            _ => None,
-        };
-    }
-
-    /// Give a new Subject or Background `shape` the finer grids over its edge, when its selection is the refined one
-    /// the worker made last (as made, or turned around for a Background). Fork, issue #240: the grids travel beside
-    /// the selection from the worker to the mask, so the commands' parameters stay as they were.
-    pub(crate) fn attach_refined(&mut self, shape: &mut MaskShape) {
-        let (MaskShape::Subject { seg: Some(seg), detail, .. } | MaskShape::Background { seg: Some(seg), detail, .. }) = shape else { return };
-        if !detail.is_empty() {
-            return;
-        }
-        if let Some(grids) = self.take_refined(seg) {
-            *detail = grids;
-        }
-    }
-
-    /// The finer grids of `seg` when it is the refined selection the worker made last, as made or turned around (the
-    /// grids turned with it); taken, so they go to one mask.
-    pub(crate) fn take_refined(&mut self, seg: &SegMask) -> Option<Vec<SegMask>> {
-        let (made, grids) = self.refined.as_ref()?;
-        let out = if seg.data == made.data && seg.rect == made.rect {
-            grids.clone()
-        } else if made.invert().is_some_and(|inv| inv.data == seg.data && inv.rect == seg.rect) {
-            grids.iter().filter_map(SegMask::invert).collect()
-        } else {
-            return None;
-        };
-        self.refined = None;
-        Some(out)
-    }
     /// Whether this build can compute AI masks at all.
     pub const AVAILABLE: bool = cfg!(feature = "sam");
 
     /// Where SAM 3 runs: the user's choice.
     pub fn run_on(&self) -> RunOn {
         self.run_on
-    }
-
-    /// The engine the user prefers for SAM 3 ([`Session::sam3_engine`]: what runs first).
-    pub fn engine(&self) -> Engine {
-        self.engine
     }
 
     /// Read the choices of where SAM 3 runs from [`Segmenter::settings_file`] (a missing or damaged
@@ -405,22 +317,6 @@ impl Segmenter {
         self.save_settings(run_on, self.engine)?;
         self.run_on = run_on;
         Ok(())
-    }
-
-    /// Keep the preferred engine in [`Segmenter::settings_file`] ([`Session::set_sam3_engine`]).
-    fn set_engine(&mut self, engine: Engine) -> Result<(), String> {
-        self.save_settings(self.run_on, engine)?;
-        self.engine = engine;
-        Ok(())
-    }
-
-    fn save_settings(&self, run_on: RunOn, engine: Engine) -> Result<(), String> {
-        let Some(f) = &self.settings_file else { return Ok(()) };
-        if let Some(parent) = f.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
-        }
-        let st = Settings { run_on: Some(run_on.name().to_string()), engine: Some(engine.name().to_string()) };
-        crate::denoise::write_atomic(f, &serde_json::to_vec_pretty(&st).map_err(|e| e.to_string())?)
     }
 
     /// The configured remote AI worker endpoint, if any.
@@ -441,11 +337,6 @@ impl Segmenter {
             return lightcraft_segment::is_model_dir(dir);
         }
         false
-    }
-
-    /// Whether the SAM 3 model is available to segment, either locally installed or through a configured remote worker.
-    pub fn has_model(&self) -> bool {
-        self.installed() || self.remote_endpoint().is_some()
     }
 
     /// Whether requests are queued or running (loading, analyzing the photo, a click…).
@@ -509,102 +400,12 @@ impl Segmenter {
         false
     }
 
-    /// Immediately cancel all in-flight background AI requests (e.g. when the user deletes
-    /// all masks, switches tools, or presses the Cancel button next to the spinner).
-    pub fn cancel_all(&mut self) -> bool {
-        let had = !self.in_flight.is_empty() || !self.pending.is_empty();
-        for job in self.in_flight.drain(..) {
-            job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        self.pending.clear();
-        #[cfg(feature = "sam")]
-        self.subjects.clear();
-        had
-    }
-
-    /// Where the component a request in flight is for is now (photo, mask, component): one before it may have gone since
-    /// the request was made ([`Session::drop_waiting`]). `None` for a request that makes a new mask or component.
-    fn component_of(&self, tag: &Tag) -> Option<(PhotoId, u32, usize)> {
-        match tag {
-            Tag::Clicks { photo, mask, comp, .. } => {
-                let now = self.pending.iter().find(|q| (q.photo, q.mask, q.sent_as) == (*photo, *mask, *comp));
-                Some((*photo, *mask, now.map_or(*comp, |q| q.comp)))
-            }
-            #[cfg(feature = "sam")]
-            Tag::Subject { photo, mask, comp, request, .. } => {
-                let now = self.subjects.iter().find(|(_, f)| f.request == *request);
-                Some(now.map_or((*photo, *mask, *comp), |(slot, _)| *slot))
-            }
-            #[cfg(not(feature = "sam"))]
-            Tag::Subject { photo, mask, comp, .. } => Some((*photo, *mask, *comp)),
-            Tag::Detail { photo, mask, comp, .. } => Some((*photo, *mask, *comp)),
-            _ => None,
-        }
-    }
-
-    /// Whether an AI request for `mask` on `photo` is in flight or waits to be sent (fork, issue #407).
-    pub fn mask_busy(&self, photo: PhotoId, mask: u32) -> bool {
-        self.in_flight.iter().any(|job| job.tag.is_for(photo, mask)) || self.pending.iter().any(|p| p.photo == photo && p.mask == mask)
-    }
-
-    /// Immediately cancel any in-flight AI requests targeting `mask` on `photo`.
-    pub fn cancel_mask(&mut self, photo: PhotoId, mask: u32) -> bool {
-        let mut cancelled = false;
-        self.in_flight.retain(|job| {
-            let matches_mask = job.tag.is_for(photo, mask);
-            if matches_mask {
-                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                cancelled = true;
-                false
-            } else {
-                true
-            }
-        });
-        let waiting = self.pending.len();
-        self.pending.retain(|p| (p.photo, p.mask) != (photo, mask));
-        #[cfg(feature = "sam")]
-        self.subjects.retain(|k, _| (k.0, k.1) != (photo, mask));
-        cancelled || self.pending.len() < waiting
-    }
-
     /// Whether the model is in memory (it is unloaded after a while without use).
     pub fn loaded(&self) -> bool {
         #[cfg(feature = "sam")]
         return self.worker.loaded();
         #[cfg(not(feature = "sam"))]
         false
-    }
-
-    /// Whether BiRefNet's Core ML version is in its folder (`tools/convert-coreml-birefnet.py`, issue #264).
-    pub fn birefnet_coreml_installed(&self) -> bool {
-        #[cfg(feature = "sam")]
-        return self.birefnet_dir().is_some_and(|d| lightcraft_birefnet::coreml::installed(&d, lightcraft_birefnet::Variant::General));
-        #[cfg(not(feature = "sam"))]
-        false
-    }
-
-    /// Whether SAM 3's Core ML version is beside its folder (`tools/convert-coreml-sam3.py`, issue #268).
-    pub fn sam3_coreml_installed(&self) -> bool {
-        #[cfg(feature = "sam")]
-        return self.dir.as_deref().is_some_and(lightcraft_segment::coreml::installed);
-        #[cfg(not(feature = "sam"))]
-        false
-    }
-
-    /// The engine SAM 3 ran on last (`coreml` or `candle`, issue #268); `None` before its first run.
-    pub fn sam3_backend(&self) -> Option<&'static str> {
-        #[cfg(feature = "sam")]
-        return self.worker.sam3_backend();
-        #[cfg(not(feature = "sam"))]
-        None
-    }
-
-    /// The engine BiRefNet ran on last (`coreml` or `candle`, issue #264); `None` before its first run.
-    pub fn birefnet_backend(&self) -> Option<&'static str> {
-        #[cfg(feature = "sam")]
-        return self.worker.birefnet_backend();
-        #[cfg(not(feature = "sam"))]
-        None
     }
 
     /// The newest clicks waiting for their segmentation.
@@ -764,14 +565,6 @@ pub fn detail_region(seg: &SegMask, aspect: f64) -> Option<[f64; 4]> {
     ((out[2] - out[0]) * (out[3] - out[1]) < 0.8).then_some(out)
 }
 
-/// `region` inside `limit` (both normalized), when that is at most half of `limit`: a zoomed-in pass over more of it would
-/// see the selection no larger than the pass over `limit` did.
-fn within(region: [f64; 4], limit: [f64; 4]) -> Option<[f64; 4]> {
-    let r = [region[0].max(limit[0]), region[1].max(limit[1]), region[2].min(limit[2]), region[3].min(limit[3])];
-    let area = |r: [f64; 4]| (r[2] - r[0]).max(0.0) * (r[3] - r[1]).max(0.0);
-    (r[2] > r[0] && r[3] > r[1] && area(r) <= 0.5 * area(limit)).then_some(r)
-}
-
 /// `shape` without its detail patches (what a detail pass was computed from)
 #[cfg_attr(not(feature = "sam"), allow(dead_code))]
 fn strip_detail(mut shape: MaskShape) -> MaskShape {
@@ -788,30 +581,6 @@ fn strip_detail(mut shape: MaskShape) -> MaskShape {
         _ => {}
     }
     shape
-}
-
-/// The worker request for a Describe of `text` in `region` (cleaned: `None` for the whole photo), and the region the
-/// photo is rendered for: a region is a zoomed-in pass over that part, as a detail pass is.
-#[cfg(feature = "sam")]
-fn text_kind(text: &str, region: Option<[f64; 4]>) -> (worker::Kind, Option<[f64; 4]>) {
-    match region.and_then(lightcraft_develop::prompt_region) {
-        Some(region) => (worker::Kind::Detail { prompt: Prompt::Text(text.to_string()), region }, Some(region)),
-        None => (worker::Kind::Text(text.to_string()), None),
-    }
-}
-
-/// Whether `clicks` and `boxes` can make an Object selection: something to include, and not too many of either.
-pub(crate) fn check_object_prompt(clicks: &[Click], boxes: &[ObjectBox]) -> Result<(), String> {
-    if !clicks.iter().any(|c| c.include) && !boxes.iter().any(|b| !b.exclude) {
-        return Err("click the object, or draw a box around it, to include it first".into());
-    }
-    if clicks.len() > MAX_CLICKS {
-        return Err(format!("an Object selection takes at most {MAX_CLICKS} clicks"));
-    }
-    if boxes.len() > MAX_BOXES {
-        return Err(format!("an Object selection takes at most {MAX_BOXES} boxes"));
-    }
-    Ok(())
 }
 
 fn clicks_of(include: &[Point], exclude: &[Point]) -> Vec<Click> {
@@ -849,56 +618,6 @@ impl Session {
     #[cfg(feature = "sam")]
     fn model_clicks(clicks: &[Click]) -> Vec<lightcraft_segment::Click> {
         clicks.iter().map(|c| lightcraft_segment::Click { x: c.at.x as f32, y: c.at.y as f32, positive: c.include }).collect()
-    }
-
-    /// Object boxes (in normalized photo coordinates, like the clicks) for the model; a box with nothing inside the
-    /// photo is left out.
-    #[cfg(feature = "sam")]
-    fn model_boxes(boxes: &[ObjectBox]) -> Vec<lightcraft_segment::BoxPrompt> {
-        boxes
-            .iter()
-            .filter_map(ObjectBox::clipped)
-            .map(|b| lightcraft_segment::BoxPrompt { x0: b.x0 as f32, y0: b.y0 as f32, x1: b.x1 as f32, y1: b.y1 as f32, positive: !b.exclude })
-            .collect()
-    }
-
-    /// Cancel any in-flight AI requests whose target photo, mask, component, or spot no longer
-    /// exists (for example after `mask.delete`, `spot.delete`, or `edit.undo`).
-    pub fn reconcile_segmenter(&mut self) {
-        let active = self.active();
-        let active_dev = active.and_then(|id| self.develop_of(id));
-        self.segmenter.pending.retain(|p| {
-            active == Some(p.photo)
-                && active_dev.as_ref().is_some_and(|d| d.masks.iter().find(|m| m.id == p.mask).is_some_and(|m| p.comp < m.components.len()))
-        });
-        let mut i = 0;
-        while i < self.segmenter.in_flight.len() {
-            let valid = match &self.segmenter.in_flight[i].tag {
-                Tag::Wait | Tag::Prepare => true,
-                tag @ (Tag::Clicks { .. } | Tag::Detail { .. } | Tag::Subject { .. }) => {
-                    self.segmenter.component_of(tag).is_some_and(|(photo, mask, comp)| {
-                        active == Some(photo)
-                            && self
-                                .develop_of(photo)
-                                .is_some_and(|d| d.masks.iter().find(|m| m.id == mask).is_some_and(|m| comp < m.components.len()))
-                    })
-                }
-                Tag::NewPrompt { photo, mask: Some(mask), .. } => {
-                    active == Some(*photo) && self.develop_of(*photo).is_some_and(|d| d.masks.iter().any(|m| m.id == *mask))
-                }
-                Tag::NewPrompt { photo, mask: None, .. } => active == Some(*photo),
-                Tag::NewConcept { photo, mask: Some(mask), .. } => {
-                    active == Some(*photo) && self.develop_of(*photo).is_some_and(|d| d.masks.iter().any(|m| m.id == *mask))
-                }
-                Tag::NewConcept { photo, mask: None, .. } => active == Some(*photo),
-            };
-            if valid {
-                i += 1;
-            } else {
-                let job = self.segmenter.in_flight.remove(i);
-                job.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        }
     }
 
     /// A worker request about photo `id` (the render job for its model input goes along; the
@@ -1104,21 +823,6 @@ impl Session {
         }
     }
 
-    /// Segment a Subject, Sky or Background selection on photo `id` (the looser score, the main subject only where
-    /// the concept says so), waiting for the model; `Ok(None)` when nothing matches.
-    pub(crate) fn segment_concept(&mut self, id: PhotoId, concept: &crate::cmd::concepts::Concept) -> Result<Option<SegMask>, String> {
-        #[cfg(feature = "sam")]
-        {
-            let (kind, _) = self.concept_kind(concept)?;
-            self.segment_wait(id, kind, None)
-        }
-        #[cfg(not(feature = "sam"))]
-        {
-            let _ = (id, concept);
-            Err("AI masks are not available in this build".into())
-        }
-    }
-
     /// Background mode: queue Object clicks for component `comp` of mask `mask`; the result
     /// (clicks and segmentation, one undo step) is applied by [`Session::segment_poll`].
     pub(crate) fn segment_clicks_later(
@@ -1167,24 +871,6 @@ impl Session {
         #[cfg(not(feature = "sam"))]
         {
             let _ = (id, part, region);
-            Err("AI masks are not available in this build".into())
-        }
-    }
-
-    /// Background mode: queue a Subject, Sky or Background selection; the mask (or component, as `part` says)
-    /// is created by [`Session::segment_poll`] when SAM 3 has found it. `text` is what the model is asked
-    /// for (`concept`; Background turns the result around).
-    pub(crate) fn segment_concept_later(&mut self, id: PhotoId, part: NewPart, concept: &crate::cmd::concepts::Concept) -> Result<(), String> {
-        #[cfg(feature = "sam")]
-        {
-            let (kind, model) = self.concept_kind(concept)?;
-            let NewPart { mask, op, name, invert: component_invert } = part;
-            let tag = Tag::NewConcept { photo: id, mask, op, name, kind: concept.kind.to_string(), invert: concept.invert, component_invert, model };
-            self.segment_queue(id, kind, tag, None)
-        }
-        #[cfg(not(feature = "sam"))]
-        {
-            let _ = (id, part, concept);
             Err("AI masks are not available in this build".into())
         }
     }
@@ -1507,52 +1193,9 @@ impl Session {
                     Err(e) => polled.messages.push(e.to_string()),
                 }
             }
-            Tag::NewConcept { photo, mask, op, name, kind, invert, component_invert, .. } => {
-                self.segmenter.refined = match (&o.result, o.detail.is_empty()) {
-                    (Ok(Some(seg)), false) => Some((seg.clone(), std::mem::take(&mut o.detail))),
-                    _ => None,
-                };
-                let seg = match o.result {
-                    Ok(Some(mut seg)) => {
-                        if invert {
-                            let Some(inv) = seg.invert() else {
-                                return polled.messages.push(format!("The {kind} selection could not be turned around; try again."));
-                            };
-                            seg = inv;
-                        }
-                        seg
-                    }
-                    Ok(None) => return polled.messages.push(crate::cmd::concepts::not_found(&kind)),
-                    Err(e) => return polled.messages.push(e),
-                };
-                if self.active() != Some(photo) {
-                    return polled.messages.push(format!("The photo changed before {kind} was found; try again."));
-                }
-                let Ok(seg_val) = serde_json::to_value(seg) else {
-                    return polled.messages.push(format!("The {kind} selection could not be stored; try again."));
-                };
-                let mut p = serde_json::json!({"kind": kind, "seg": seg_val, "invert": component_invert});
-                if let Some(n) = name {
-                    p["name"] = serde_json::json!(n);
-                }
-                let r = match mask {
-                    None => self.execute("mask.add", &p),
-                    Some(m) => {
-                        if !self.develop_of(photo).is_some_and(|d| d.masks.iter().any(|x| x.id == m)) {
-                            return polled.messages.push("The mask was removed before the selection was found.".into());
-                        }
-                        self.active_mask = Some(m);
-                        p["op"] = serde_json::json!(op);
-                        self.execute("mask.addComponent", &p)
-                    }
-                };
-                match r {
-                    Ok(_) => {
-                        polled.changed = true;
-                        polled.refine = self.active_mask;
-                    }
-                    Err(e) => polled.messages.push(e.to_string()),
-                }
+            tag @ Tag::NewConcept { .. } => {
+                (o.tag, o.notice) = (tag, None);
+                self.apply_concept(o, polled);
             }
             Tag::Subject { photo, point, request, .. } => {
                 // only the latest request for its component: not one for a mask removed or
@@ -1683,6 +1326,10 @@ impl Session {
 mod tests {
     use super::*;
 
+    mod fork;
+    #[cfg(feature = "sam")]
+    use fork::session_with_a_model;
+
     #[cfg(feature = "sam")]
     #[test]
     fn completed_sky_requests_keep_the_component_operation_and_do_not_make_empty_masks() {
@@ -1755,183 +1402,6 @@ mod tests {
         let polled = s.segment_poll();
         assert_eq!(polled.messages, vec![worker::GPU_FAILED.to_string()]);
         assert!(s.segment_poll().messages.is_empty(), "once");
-    }
-
-    /// A session whose model folder looks installed (the worker is never asked in these tests: results are sent by hand).
-    #[cfg(feature = "sam")]
-    fn session_with_a_model(name: &str) -> (Session, std::path::PathBuf) {
-        let mut s = Session::with_demo();
-        s.segmenter.background = true;
-        let dir = std::env::temp_dir().join(format!("lc-test-sam-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("model.safetensors"), b"\x10\x00\x00\x00\x00\x00\x00\x00{}").unwrap();
-        std::fs::write(dir.join("vocab.json"), b"{}").unwrap();
-        std::fs::write(dir.join("merges.txt"), b"#version: 0.2\n").unwrap();
-        s.segmenter.dir = Some(dir.clone());
-        assert!(s.segmenter.installed());
-        (s, dir)
-    }
-
-    #[cfg(feature = "sam")]
-    fn concept_outcome(photo: PhotoId, mask: Option<u32>, kind: &str, invert: bool, seg: SegMask) -> worker::Outcome {
-        let tag = Tag::NewConcept {
-            photo,
-            mask,
-            op: "add".into(),
-            name: None,
-            kind: kind.into(),
-            invert,
-            component_invert: false,
-            model: birefnet::SelectionModel::Sam3,
-        };
-        worker::Outcome { id: 0, tag, result: Ok(Some(seg)), superseded: false, notice: None, detail: Vec::new() }
-    }
-
-    /// Issue #281: a Describe limited to the zoomed-in area is asked as a zoomed-in pass over that area, shown as work
-    /// the user waits for (not as a detail pass), and the mask it adds keeps the area.
-    #[cfg(feature = "sam")]
-    #[test]
-    fn a_describe_in_an_area_asks_there_and_keeps_the_area() {
-        let (mut s, dir) = session_with_a_model("describe-area");
-        let photo = s.active().unwrap();
-        let area = [0.1, 0.2, 0.3, 0.4];
-        let r = s.execute("mask.add", &serde_json::json!({"kind": "prompt", "text": "eye", "region": area})).unwrap();
-        assert_eq!(r["pending"], true);
-        let job = s.segmenter.in_flight.last().unwrap();
-        assert!(matches!(&job.tag, Tag::NewPrompt { region: Some(r), .. } if *r == area), "{:?}", job.tag);
-        assert!(!job.detail, "the user waits for it");
-        let tag = job.tag.clone();
-        let outcome = |result| worker::Outcome { id: 0, tag: tag.clone(), result, superseded: false, notice: None, detail: Vec::new() };
-        s.segmenter.results.0.send(outcome(Ok(Some(SegMask::from_logits_in(4, &[5.0; 16], area))))).unwrap();
-        assert!(s.segment_poll().changed);
-        assert_eq!(s.develop_of(photo).unwrap().masks[0].components[0].shape.region(), Some(area));
-        s.segmenter.results.0.send(outcome(Ok(None))).unwrap();
-        let said = s.segment_poll().messages;
-        assert!(said.iter().any(|m| m.contains("found in the zoomed area")), "{said:?}");
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Subject, Sky and Background wait for SAM 3 like Describe: no rough mask shows meanwhile, the work has a row in
-    /// the activity stack, and the mask appears with its stored segmentation (Background turned around).
-    #[cfg(feature = "sam")]
-    #[test]
-    fn concept_masks_are_added_when_sam_has_found_them() {
-        let (mut s, dir) = session_with_a_model("concept");
-        let photo = s.active().unwrap();
-        for kind in ["subject", "sky", "background"] {
-            let r = s.execute("mask.add", &serde_json::json!({"kind": kind})).unwrap();
-            assert_eq!(r["pending"], true, "{kind} is queued in background mode");
-        }
-        assert_eq!(s.segmenter.in_flight.len(), 3, "three jobs queued");
-        assert!(s.develop_of(photo).unwrap().masks.is_empty(), "no mask (and no rough one) before SAM 3 has found it");
-        let rows: Vec<_> = s.activity.list().into_iter().filter(|t| t.kind == "segment").collect();
-        assert_eq!(rows.len(), 3, "each job has a row in the activity stack: {rows:?}");
-
-        let seg = SegMask::from_logits(4, &[5.0; 16]);
-        s.segmenter.results.0.send(concept_outcome(photo, None, "subject", false, seg.clone())).unwrap();
-        let polled = s.segment_poll();
-        assert!(polled.changed);
-        let d = s.develop_of(photo).unwrap();
-        let MaskShape::Subject { seg: Some(stored), .. } = &d.masks[0].components[0].shape else {
-            panic!("expected a Subject with its segmentation")
-        };
-        assert_eq!(stored.side, 4);
-        assert!(s.segmenter.in_flight.iter().all(|j| j.id != 0), "the finished job is gone");
-
-        // Background: the subject turned around
-        s.segmenter.results.0.send(concept_outcome(photo, None, "background", true, seg.clone())).unwrap();
-        s.segment_poll();
-        let d = s.develop_of(photo).unwrap();
-        let MaskShape::Background { seg: Some(stored), .. } = &d.masks[1].components[0].shape else {
-            panic!("expected a Background with its segmentation")
-        };
-        assert_eq!(stored.logits().unwrap().iter().map(|l| l.signum()).collect::<Vec<_>>(), vec![-1.0; 16], "everything but the subject");
-
-        // deleting every mask cancels what is still running
-        s.execute("mask.deleteAll", &serde_json::json!({})).unwrap();
-        assert!(!s.segmenter.busy() && !s.segmenter.analyzing());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Nothing found: a message, never a rough mask. A job whose mask was deleted meanwhile is cancelled.
-    #[cfg(feature = "sam")]
-    #[test]
-    fn concept_masks_report_nothing_found_and_follow_their_mask() {
-        let (mut s, dir) = session_with_a_model("concept-none");
-        let photo = s.active().unwrap();
-        s.execute("mask.add", &serde_json::json!({"kind": "radial"})).unwrap();
-        let mid = s.active_mask.unwrap();
-        s.execute("mask.addComponent", &serde_json::json!({"id": mid, "op": "add", "kind": "sky"})).unwrap();
-        assert_eq!(s.segmenter.in_flight.len(), 1);
-        let none = worker::Outcome {
-            id: s.segmenter.in_flight[0].id,
-            tag: Tag::NewConcept {
-                photo,
-                mask: Some(mid),
-                op: "add".into(),
-                name: None,
-                kind: "sky".into(),
-                invert: false,
-                component_invert: false,
-                model: birefnet::SelectionModel::Sam3,
-            },
-            result: Ok(None),
-            superseded: false,
-            notice: None,
-            detail: Vec::new(),
-        };
-        s.segmenter.results.0.send(none).unwrap();
-        let polled = s.segment_poll();
-        assert!(!polled.changed && polled.messages.iter().any(|m| m.contains("No sky was found")), "{:?}", polled.messages);
-        assert_eq!(s.develop_of(photo).unwrap().masks[0].components.len(), 1, "no rough part was added");
-
-        // the mask is deleted while SAM 3 works: the job is cancelled, its row goes
-        s.execute("mask.addComponent", &serde_json::json!({"id": mid, "op": "add", "kind": "subject"})).unwrap();
-        assert_eq!(s.segmenter.in_flight.len(), 1);
-        s.execute("mask.delete", &serde_json::json!({"id": mid})).unwrap();
-        assert!(s.segmenter.in_flight.is_empty(), "cancelled with its mask");
-        assert!(s.activity.list().iter().all(|t| t.kind != "segment"), "no row is left");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// ⌘Z of a slider change while Sky runs does not cancel the run: only commands that take masks away (or a photo
-    /// change) cancel what is still running.
-    #[cfg(feature = "sam")]
-    #[test]
-    fn undoing_a_slider_change_keeps_a_selection_running() {
-        let (mut s, dir) = session_with_a_model("undo-slider");
-        s.execute("develop.set", &serde_json::json!({"control": "light.exposure", "value": 0.5})).unwrap();
-        s.execute("mask.add", &serde_json::json!({"kind": "sky"})).unwrap();
-        assert_eq!(s.segmenter.in_flight.len(), 1, "Sky is running");
-        s.execute("edit.undo", &serde_json::json!({})).unwrap();
-        assert_eq!(s.segmenter.in_flight.len(), 1, "the slider's undo leaves it running");
-        // taking the masks away does cancel it: deleting the only mask, or resetting the photo
-        s.execute("mask.add", &serde_json::json!({"kind": "radial"})).unwrap();
-        s.execute("mask.deleteAll", &serde_json::json!({})).unwrap();
-        assert!(s.segmenter.in_flight.is_empty(), "cancelled");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// `mask.update` with a Subject, Sky or Background shape asks SAM 3 for it like `mask.add` does (MCP, CLI), so the
-    /// part is not left as the rough mask; without the model it still works as before.
-    #[cfg(feature = "sam")]
-    #[test]
-    fn updating_a_part_to_sky_uses_the_model_when_there_is_one() {
-        let update = serde_json::json!({"shape": {"kind": "sky"}});
-        let (mut s, dir) = session_with_a_model("update-sky");
-        s.segmenter.background = false;
-        s.execute("mask.add", &serde_json::json!({"kind": "radial"})).unwrap();
-        // (the fake model folder can't load: the model is asked, and its error comes back)
-        let e = s.execute("mask.update", &update).unwrap_err().to_string();
-        assert!(e.to_lowercase().contains("sam") || e.contains("model"), "the model was asked: {e}");
-        let _ = std::fs::remove_dir_all(&dir);
-
-        let mut none = Session::with_demo();
-        none.segmenter.background = false;
-        none.execute("mask.add", &serde_json::json!({"kind": "radial"})).unwrap();
-        none.execute("mask.update", &update).unwrap();
-        let d = none.develop_of(none.active().unwrap()).unwrap();
-        assert!(matches!(d.masks[0].components[0].shape, MaskShape::Sky { seg: None, .. }), "no model: the rough mask, as before");
     }
 
     /// No person or animal found: the object at the point is asked for, and the clicks that asks for stay pending (an

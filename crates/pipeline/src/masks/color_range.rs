@@ -19,10 +19,10 @@ use lightcraft_color::perceptual::{lab_to_lch, oklab_from_2020, oklab_to_2020};
 use lightcraft_develop::ColorRangeTuning;
 use lightcraft_raster::{Plane, Rgb32f};
 
-use super::smooth;
 use crate::color_match::{ColorMatch, MATCH_WORDS, MatchParams};
 use crate::for_rows;
 use crate::geometry::Frame;
+use crate::masks::smooth;
 
 /// OkLab lightness a colour's chroma is measured against at least (`hypot(L, L_FLOOR)`), so the noise of the deepest
 /// shadows does not swing it about.
@@ -156,7 +156,7 @@ pub fn match_keys(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) ->
 /// shared-matcher `tuning` (`None`: legacy matcher for masks saved before issue #491), over `img`
 /// (before exposure: `gain` is the exposure's linear factor), smoothed along the edges of `log_l` (skipped when it
 /// is not the size of `out`).
-pub(super) fn fill(
+pub(in crate::masks) fn fill(
     out: &mut Plane,
     img: &Rgb32f,
     log_l: &Plane,
@@ -198,7 +198,7 @@ pub(super) fn fill(
         });
     }
     if (log_l.width, log_l.height) == (w, h) && w > 0 && h > 0 {
-        *out = super::guided_cross(log_l, out, smooth_sigma(frame, w, h), SMOOTH_EPS);
+        *out = crate::masks::guided_cross(log_l, out, smooth_sigma(frame, w, h), SMOOTH_EPS);
     }
 }
 

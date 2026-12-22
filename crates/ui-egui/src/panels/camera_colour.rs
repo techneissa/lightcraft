@@ -11,6 +11,7 @@ use serde_json::json;
 
 use crate::LightcraftApp;
 
+#[path = "camera_colour/listing.rs"]
 mod listing;
 
 /// The two built-in choices, in picker order: the value, its label and a plain-words tooltip.

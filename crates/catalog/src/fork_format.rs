@@ -41,7 +41,7 @@ pub const FORK_FORMAT: &str = "lightcraft-catalog-fork";
 /// The official format name: read, never written.
 pub const OFFICIAL_FORMAT: &str = "lightcraft-catalog";
 /// The fork format this build writes (and the newest it reads). Bump it whenever an `Op` variant or a serialized
-/// field is added, and add a row to `journal.rs` → *Format versions*.
+/// field is added, and add a row to the table in `journal/fork.rs`.
 pub const VERSION: u32 = 30;
 /// The newest official format this build reads (official update of 2026-12-22: DNG origins).
 pub const OFFICIAL_VERSION: u32 = 27;

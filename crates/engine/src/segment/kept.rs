@@ -42,7 +42,7 @@ impl MaskModels {
     }
 }
 
-impl super::Segmenter {
+impl crate::segment::Segmenter {
     /// Whether the request under way waits for a model to load, or to be planned on the GPU at its first run after a
     /// load (Core ML), rather than for the selection itself.
     pub fn loading_models(&self) -> bool {
@@ -249,9 +249,9 @@ mod tests {
         let mut flags = Vec::new();
         for mask in [first, second] {
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let tag = super::super::Tag::Clicks { photo: id, mask, comp: 0, hint: Vec::new(), exclude: Vec::new(), boxes: Vec::new() };
+            let tag = crate::segment::Tag::Clicks { photo: id, mask, comp: 0, hint: Vec::new(), exclude: Vec::new(), boxes: Vec::new() };
             let task = s.activity.start_background("segment", "test", crate::activity::Cancel::Flag(cancel.clone()));
-            s.segmenter.in_flight.push(super::super::InFlight { id: u64::from(mask), tag, cancel: cancel.clone(), detail: false, _task: task });
+            s.segmenter.in_flight.push(crate::segment::InFlight { id: u64::from(mask), tag, cancel: cancel.clone(), detail: false, _task: task });
             flags.push(cancel);
         }
         let uses = MaskModels { matting: true, ..MaskModels::NONE };

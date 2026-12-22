@@ -23,7 +23,7 @@ use crate::theme::Tokens;
 /// starting with it ("li" finds Lighten and Linear Burn before Soft Light), then those that merely
 /// contain it; each group in list order. Case is ignored. `enabled[i] == false` keeps option `i` out
 /// (an option without an entry is enabled). A blank query matches every enabled option.
-pub(super) fn matches(query: &str, labels: &[impl AsRef<str>], enabled: &[bool]) -> Vec<usize> {
+pub(in crate::widgets) fn matches(query: &str, labels: &[impl AsRef<str>], enabled: &[bool]) -> Vec<usize> {
     let query = query.trim().to_lowercase();
     let mut tiers: [Vec<usize>; 3] = Default::default();
     for (i, label) in labels.iter().enumerate() {
@@ -59,7 +59,7 @@ fn tier(label: &str, query: &str) -> Option<usize> {
 
 /// One thing the user did in an open list.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Input<'a> {
+pub(in crate::widgets) enum Input<'a> {
     Text(&'a str),
     Backspace,
     /// ⌥ or ⌘ with Backspace: all the text.
@@ -77,7 +77,7 @@ const PAGE: usize = 5;
 
 /// What the open list of a dropdown has been typed so far, and the match it highlights.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Search {
+pub(in crate::widgets) struct Search {
     pub query: String,
     /// The highlighted match, as a position in [`matches`].
     pub active: usize,
@@ -87,7 +87,7 @@ pub(super) struct Search {
 
 /// What [`Search::apply`] did with an input.
 #[derive(Debug, Default, PartialEq)]
-pub(super) struct Applied {
+pub(in crate::widgets) struct Applied {
     /// The input belongs to the search: the list and the keyboard shortcuts don't get it.
     pub consumed: bool,
     /// ↩ picked this option (an index into the options).
@@ -95,13 +95,13 @@ pub(super) struct Applied {
 }
 
 impl Search {
-    pub(super) fn is_active(&self) -> bool {
+    pub(in crate::widgets) fn is_active(&self) -> bool {
         !self.query.is_empty()
     }
 
     /// Handles `input` for a list of `labels`. Keys that mean something with no text typed (↩, Esc,
     /// the arrows) are left to the list while there is none.
-    pub(super) fn apply(&mut self, input: Input<'_>, labels: &[&str], enabled: &[bool]) -> Applied {
+    pub(in crate::widgets) fn apply(&mut self, input: Input<'_>, labels: &[&str], enabled: &[bool]) -> Applied {
         let mut applied = Applied::default();
         let count = |query: &str| matches(query, labels, enabled).len();
         match input {
@@ -593,7 +593,9 @@ fn input_of(event: &Event) -> Option<Input<'_>> {
     }
 }
 
+#[path = "dropdown_search/presets.rs"]
 pub mod presets;
 
 #[cfg(test)]
+#[path = "dropdown_search/tests.rs"]
 mod tests;

@@ -224,7 +224,9 @@ fn round_image(p: &egui::Painter, tex: egui::TextureId, c: Pos2, r: f32) {
     p.circle_stroke(c, r, Stroke::new(1.0, Color32::from_black_alpha(90)));
 }
 
+#[path = "people_picker/parts_menu.rs"]
 mod parts_menu;
 
 #[cfg(test)]
+#[path = "people_picker/tests.rs"]
 mod tests;

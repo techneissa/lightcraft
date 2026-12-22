@@ -210,7 +210,7 @@ pub(crate) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
     if let Some(mut asked) = app.ui.delete_asked.take() {
         if !asked.paths.is_empty() {
             let paths = asked.paths.clone();
-            super::kept_path_buttons(app, ui, &paths, &mut asked.copy_result);
+            super::super::kept_path_buttons(app, ui, &paths, &mut asked.copy_result);
         }
         app.ui.delete_asked = Some(asked);
     }
@@ -218,8 +218,8 @@ pub(crate) fn body(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, dlg: 
 
 /// The second button of a set with library photos in it, which have files to keep: Keep Files, between Cancel and the
 /// confirm.
-pub(super) fn extra_button(dlg: &Dialog) -> Option<super::FooterSpec> {
-    matches!(dlg, Dialog::DeletePermanently { count, local, .. } if local < count).then(|| super::FooterSpec {
+pub(in crate::dialogs) fn extra_button(dlg: &Dialog) -> Option<super::super::FooterSpec> {
+    matches!(dlg, Dialog::DeletePermanently { count, local, .. } if local < count).then(|| super::super::FooterSpec {
         label: crate::i18n::tr("Keep Files").to_string(),
         name: "button:dialogKeepFiles".into(),
         enabled: true,
@@ -228,7 +228,7 @@ pub(super) fn extra_button(dlg: &Dialog) -> Option<super::FooterSpec> {
 }
 
 /// Keep Files was chosen: the confirm leaves the files on disk.
-pub(super) fn keep_files(dlg: &mut Dialog) {
+pub(in crate::dialogs) fn keep_files(dlg: &mut Dialog) {
     if let Dialog::DeletePermanently { files, .. } = dlg {
         *files = "keep".into();
     }

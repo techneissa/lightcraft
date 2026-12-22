@@ -1,7 +1,7 @@
 //! A mask's edge as masked edits see it. Refine Edges moves the alpha only where it straddles the mask's
 //! edge over an edge of the photo, and a grid drawn from the photo is sampled as the coverage it stores.
 
-use super::*;
+use crate::masks::*;
 use lightcraft_develop::{DevelopSettings, MaskComponent};
 
 fn frame(w: usize, h: usize) -> Frame {

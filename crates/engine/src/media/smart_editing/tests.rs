@@ -7,8 +7,8 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_develop::{CameraColour, DevelopSettings, WbMode};
 use serde_json::json;
 
-use super::super::{LoadOptions, SourceLevel, SourceRef};
 use crate::Session;
+use crate::media::{LoadOptions, SourceLevel, SourceRef};
 
 fn temp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("lc-smartedit-{tag}-{}", std::process::id()));

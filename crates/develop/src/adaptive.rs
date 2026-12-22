@@ -9,6 +9,7 @@
 
 use crate::{DevelopSettings, Mask, MaskShape, SegMask};
 
+#[path = "adaptive/place.rs"]
 pub mod place;
 
 /// The [`SegMask::model`] of a selection still to be found on its photo.
@@ -273,4 +274,5 @@ pub fn same_parts(a: &[crate::MaskComponent], b: &[crate::MaskComponent]) -> boo
 }
 
 #[cfg(test)]
+#[path = "adaptive/tests.rs"]
 mod tests;
