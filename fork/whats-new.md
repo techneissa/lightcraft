@@ -1,5 +1,12 @@
 # What's new in this fork
 
+## 2026-12-22
+
+### A Finished Crop Stays in Place
+- When you finish a crop, the picture stays where it is, cropped and turned the right way at once; it only gets sharper
+  when the full picture is ready. Dragging a crop no longer draws the photo again at every step.
+- Auto, Straighten, Suggested Crops and Crop to Frame keep the ratio you chose or locked.
+
 ## 2026-12-13
 
 ### Whites Stay This Fork's in Process 18
