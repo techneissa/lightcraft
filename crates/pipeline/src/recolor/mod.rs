@@ -11,8 +11,8 @@
 //! - **Membership**: only pixels of the main colour change. A pixel's weight falls smoothly with its hue distance
 //!   from the main hue and with its saturation (chroma over lightness) relative to the main colour's, so grey dust,
 //!   a white lining, black rubber or a blue star inside the mask keep their colour. The Range setting widens or
-//!   narrows that window: narrower in hue and saturation, wider mostly in saturation, the hue at most to the main
-//!   colour's own family ([`crate::color_match::family_reach`], issue #574; a neutral pixel is held to the matcher's
+//!   narrows that window: narrower in hue and saturation; wider first to every pale version of the main colour, then to
+//!   the neighbouring colours ([`crate::color_match::family_reach`], issue #574; a neutral pixel is held to the matcher's
 //!   chroma limits). A grey area (a black shirt) has no main hue: all of it changes.
 //! - **Lightness** keeps its proportion to the main colour's below it (a fold half as light stays half as light),
 //!   and above it the room left up to white is shared out so nothing passes white. A target as light as the main
@@ -53,6 +53,8 @@ pub const HUE_WINDOW: [f32; 4] = [1.5, 0.22, 0.28, 0.9];
 /// A pixel whose saturation is below 0.6 × this share of the main colour's is not of it (at Range 0); from 2.5 × it
 /// is, with a wide, smooth step between (JPEG noise must not show as blocks).
 pub const SAT_FLOOR: f32 = 0.15;
+/// What Range divides [`SAT_FLOOR`] by once it takes in all of the main colour.
+pub const SAT_REACH: f32 = 5.0;
 /// Below this chroma a pixel's hue is too weak to count (black rubber, dust with a tint): it is not of the main
 /// colour; above the second value its chroma no longer holds it back.
 pub const MIN_CHROMA: [f32; 2] = [0.01, 0.025];
@@ -91,19 +93,21 @@ pub struct Window {
 }
 
 impl Window {
-    /// The window of reference `r` at Range `range` (−100..100; 0 = the default). Each 50 doubles or halves the
-    /// saturation's; the hue's halves, and widens up to its family's edge.
+    /// The window of reference `r` at Range `range` (−100..100; 0 = the default). Below 0 each 50 halves it. Above 0 it goes
+    /// through the matcher's two parts ([`crate::color_match::range_parts`]; 0 is Range 50 there): by 40 every pale version
+    /// of the main colour and its own hues, then on to the neighbouring colours.
     pub fn new(r: &Reference, range: f64) -> Window {
         let old = Self::old(r, range);
         let base = Self::old(r, 0.0).hue[0];
-        let past = if range.is_finite() { (range / 100.0).clamp(0.0, 1.0) as f32 } else { 0.0 };
+        let [own, on] = crate::color_match::range_parts(if range.is_finite() { (0.5 + range / 200.0) as f32 } else { 0.5 });
         // (the weight ends at twice the half-width and 0.1)
-        let hue = crate::color_match::family_reach(hue(r.h[0], r.h[1])).map(|family| {
+        let hue = crate::color_match::family_reach(hue(r.h[0], r.h[1]), on).map(|family| {
             let widest = ((family - 0.1) / 2.0).max(base);
-            if past > 0.0 { base + (widest - base) * past } else { old.hue[0] }
+            if own > 0.0 { base + (widest - base) * own } else { old.hue[0] }
         });
         let (chroma, dark) = crate::color_match::pixel_gate(r.l, r.c);
-        Window { hue, sat: old.sat, loose: old.hue[0].min(base), chroma, dark }
+        let sat = if own > 0.0 { SAT_FLOOR / SAT_REACH.powf(own) } else { old.sat };
+        Window { hue, sat, loose: old.hue[0].min(base), chroma, dark }
     }
 
     /// The window of `r` for a Recolor saved with matching `rule` ([`lightcraft_develop::color_swap::MATCH_RULE`]).

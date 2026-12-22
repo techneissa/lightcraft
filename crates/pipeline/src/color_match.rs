@@ -12,9 +12,10 @@
 //! distance 1 with a smoothstep. [`ColorMatch::membership`] returns `[full, hue]` so weakly coloured edge pixels between
 //! two colours can take a new hue alone without leaving a fringe of the old colour.
 //!
-//! **What Range reaches** (issue #574): from 50 up it widens saturation and lightness a lot (light, dark, pale and strong
-//! versions of the colour) and the hue only up to the reference's neighbours in the colour family ([`FAMILY_REACH`]; each
-//! side of the hue has its own width). Hue Range goes on to [`HUE_REACH`] on both sides, never to every hue.
+//! **What Range reaches** (issue #574): from 50 to [`OWN_RANGE`] it takes in every version of the reference's own colour,
+//! light, dark, pale and strong: saturation and lightness widen a lot, the hue only short of the next colour. From there to
+//! 100 the hue goes on to the neighbouring colours, the nearest first, and ends before the ones behind them ([`FAMILIES`];
+//! each side of the hue has its own width). Hue Range widens the hue on top of that, never to every hue.
 //!
 //! **Neutrals**: a pixel's chroma opens a gate, whatever the ranges say. A coloured reference takes only pixels above
 //! [`PIXEL_COLOURED`] (more in the darkest tones, where noise is colour: [`DARK_CHROMA`]; less for a pale or dark reference,
@@ -46,7 +47,7 @@ pub const FADE: [f32; 2] = [0.2, 0.7];
 pub const FROM_COLOURED: [f32; 2] = [0.015, 0.03];
 /// A pixel with less chroma than the first value is not of a coloured reference whatever its hue says; from the second it
 /// may be. A white 10 % out of balance has a chroma of 0.019, lavender (`#e6e6fa`) 0.027.
-pub const PIXEL_COLOURED: [f32; 2] = [0.018, 0.032];
+pub const PIXEL_COLOURED: [f32; 2] = [0.018, 0.028];
 /// A pixel with more chroma than the second value is not of a neutral reference; up to the first it may be.
 pub const PIXEL_NEUTRAL: [f32; 2] = [0.02, 0.04];
 /// What the chroma limits gain in the darkest tones, and the lightness from where they gain all of it and none.
@@ -57,12 +58,41 @@ pub const DARK_L: [f32; 2] = [0.12, 0.26];
 pub const OLD_FROM_COLOURED: [f32; 2] = [0.015, 0.05];
 pub const OLD_PIXEL_COLOURED: [f32; 2] = [0.004, 0.03];
 pub const OLD_PIXEL_NEUTRAL: [f32; 2] = [1e3, 2e3];
-/// The colour families' hues (OkLab degrees: red, orange, yellow, green, aqua, blue, purple, magenta) and how far
-/// (radians) Range 100 reaches from each towards the next: about up to that neighbour, at most 0.76 (44°).
-pub const FAMILY_REACH: [(f32, f32); 8] =
-    [(30.0, 0.50), (56.0, 0.72), (96.0, 0.76), (143.0, 0.76), (195.0, 0.76), (266.0, 0.70), (305.0, 0.66), (341.0, 0.76)];
-/// The hue half-width (radians) at Hue Range 100.
+/// The Range (0..1) up to which a coloured reference takes its own colour alone; from there on it goes to its neighbours.
+pub const OWN_RANGE: f32 = 0.7;
+/// What Range [`OWN_RANGE`] multiplies the saturation and lightness half-widths of a coloured reference by: every version
+/// of the colour, from pale to strong and from light to dark, is then in.
+pub const OWN_SPREAD: f32 = 6.0;
+
+/// A colour family: how far Range reaches from its hue, in OkLab degrees.
+pub struct Family {
+    pub hue: f32,
+    /// At [`OWN_RANGE`], towards the next family (its own `own` is what that one reaches back): short of that family, and
+    /// under 45.
+    pub own: f32,
+    /// At Range 100, towards the next and the previous family: that one mostly in, the one behind it out.
+    pub next: f32,
+    pub previous: f32,
+}
+
+const fn family(hue: f32, own: f32, next: f32, previous: f32) -> Family {
+    Family { hue, own, next, previous }
+}
+
+/// Red, orange, yellow, green, aqua, blue, purple, magenta.
+pub const FAMILIES: [Family; 8] = [
+    family(30.0, 27.0, 47.0, 82.0),
+    family(56.0, 41.0, 73.0, 47.0),
+    family(96.0, 43.5, 85.0, 64.0),
+    family(143.0, 43.5, 94.0, 84.0),
+    family(195.0, 43.5, 107.0, 94.0),
+    family(266.0, 40.0, 71.0, 119.0),
+    family(305.0, 38.0, 65.0, 71.0),
+    family(341.0, 43.5, 73.0, 65.0),
+];
+/// The hue half-width (radians) at Hue Range 100, and what that multiplies a hue Range has already taken further by.
 pub const HUE_REACH: f32 = 1.4;
+pub const HUE_FURTHER: f32 = 1.25;
 /// The weakly coloured pixels that take the new hue alone ([`ColorMatch::membership`]): from none at the first chroma
 /// to all at the second, and fading out again between the last two.
 pub const WEAK_CHROMA: [f32; 4] = [0.008, 0.016, 0.03, 0.05];
@@ -80,20 +110,29 @@ pub fn smooth(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// How far Range 100 reaches from hue `h` (radians): `[towards a smaller hue, towards a larger one]`, blended between the
-/// families of [`FAMILY_REACH`].
-pub fn family_reach(h: f32) -> [f32; 2] {
+/// How far (radians) Range reaches from hue `h` (radians), `[towards a smaller hue, towards a larger one]`: its own colour
+/// at `on` 0, its neighbours too at 1. Blended between the families of [`FAMILIES`].
+pub fn family_reach(h: f32, on: f32) -> [f32; 2] {
     let deg = h.to_degrees().rem_euclid(360.0);
-    let n = FAMILY_REACH.len();
-    for (i, &(at, up)) in FAMILY_REACH.iter().enumerate() {
-        let ((next, next_up), (_, down)) = (FAMILY_REACH[(i + 1) % n], FAMILY_REACH[(i + n - 1) % n]);
-        let (span, d) = ((next - at).rem_euclid(360.0), (deg - at).rem_euclid(360.0));
+    let n = FAMILIES.len();
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    for (i, f) in FAMILIES.iter().enumerate() {
+        let (next, before) = (&FAMILIES[(i + 1) % n], &FAMILIES[(i + n - 1) % n]);
+        let (span, d) = ((next.hue - f.hue).rem_euclid(360.0), (deg - f.hue).rem_euclid(360.0));
         if d < span {
             let t = d / span;
-            return [down + (up - down) * t, up + (next_up - up) * t];
+            let down = mix(mix(before.own, f.own, t), mix(f.previous, next.previous, t), on);
+            let up = mix(mix(f.own, next.own, t), mix(f.next, next.next, t), on);
+            return [down.to_radians(), up.to_radians()];
         }
     }
     [HUE_WIDTH; 2]
+}
+
+/// How far Range `r` (0..1) is through its two parts: `[the own colour (0.5 to OWN_RANGE), the neighbours (from there to 1)]`,
+/// 0..1 each.
+pub(crate) fn range_parts(r: f32) -> [f32; 2] {
+    [((r - 0.5) / (OWN_RANGE - 0.5)).clamp(0.0, 1.0), ((r - OWN_RANGE) / (1.0 - OWN_RANGE)).clamp(0.0, 1.0)]
 }
 
 /// What the chroma limits gain at lightness `l`, as a share of [`DARK_CHROMA`].
@@ -230,20 +269,21 @@ pub struct ColorMatch {
     pub dark: f32,
     /// Half-widths of the `hue` weight: hue and lightness.
     pub weak: [f32; 2],
-    /// 1: the pixel's chroma for the limits is its scene colour's, where that is measured apart ([`Self::membership_sat`]).
+    /// 1: the pixel's hue, and its chroma for the limits, are its scene colour's, where that is measured apart
+    /// ([`Self::membership_scene`]).
     pub scene: f32,
 }
 
 impl ColorMatch {
     /// Builds a matcher around OkLab colour `lab` with `params`.
     pub fn from_oklab(lab: [f32; 3], params: MatchParams) -> ColorMatch {
-        let [l, c, _] = lab_to_lch(lab);
-        Self::with_scene(lab, c / l.max(0.05), c, params)
+        let [l, c, h] = lab_to_lch(lab);
+        Self::with_scene(lab, [c / l.max(0.05), c, h], params)
     }
 
-    /// [`Self::from_oklab`] with the reference's saturation `sat`, and its chroma `scene_c` for the chroma limits, measured
-    /// elsewhere (as [`Self::membership_sat`] takes a pixel's).
-    pub fn with_scene(lab: [f32; 3], sat: f32, scene_c: f32, params: MatchParams) -> ColorMatch {
+    /// [`Self::from_oklab`] with the reference's saturation, chroma for the limits and hue measured elsewhere (as
+    /// [`Self::membership_scene`] takes a pixel's).
+    pub fn with_scene(lab: [f32; 3], [sat, scene_c, scene_h]: [f32; 3], params: MatchParams) -> ColorMatch {
         let [l, c, h] = lab_to_lch(lab);
         let f = |v: f64| ((if v.is_finite() { v.clamp(0.0, 100.0) } else { 50.0 }) / 100.0) as f32;
         let reach = (f(params.range) * 2.0).max(0.05);
@@ -269,18 +309,18 @@ impl ColorMatch {
                 scene: 0.0,
             };
         }
-        let gain = DARK_CHROMA * darkness(l);
+        let (h, gain) = (scene_h, DARK_CHROMA * darkness(l));
         let coloured = smooth(FROM_COLOURED[0] + gain, FROM_COLOURED[1] + gain, scene_c);
         let (pixel, dark) = pixel_gate(l, scene_c);
-        // up to 50 Range narrows all three alike; above, the hue goes to its family's edge and, for a colour, the other
-        // two widen by the square
-        let (near, past) = (reach.min(1.0), (reach - 1.0).max(0.0));
+        // up to 50 Range narrows all three alike; above, a colour goes through its two parts and a neutral widens evenly
+        let ([own, on], near) = (range_parts(f(params.range)), reach.min(1.0));
         let hue = f(params.hue_range);
-        let wh = family_reach(h).map(|family| {
-            let w = HUE_WIDTH * near + (family - HUE_WIDTH) * past;
-            if hue > 0.5 { w + (HUE_REACH * near - w) * (2.0 * hue - 1.0) } else { w * WIDTH_SPREAD.powf(2.0 * hue - 1.0) }
+        let wh = family_reach(h, on).map(|family| {
+            let w = HUE_WIDTH * near + (family - HUE_WIDTH) * own;
+            let widest = (HUE_REACH * near).max(w * HUE_FURTHER);
+            if hue > 0.5 { w + (widest - w) * (2.0 * hue - 1.0) } else { w * WIDTH_SPREAD.powf(2.0 * hue - 1.0) }
         });
-        let wide = reach * (1.0 + past * coloured);
+        let wide = near * reach.max(1.0).powf(1.0 - coloured) * OWN_SPREAD.powf(own * coloured);
         let wl = width(LUM_WIDTH, params.lum_range, wide);
         ColorMatch {
             l,
@@ -317,17 +357,17 @@ impl ColorMatch {
     /// `full` is the full-effect weight; `hue` (`>= full`) includes weakly coloured edge pixels near the hue.
     #[inline]
     pub fn membership(&self, lch: [f32; 3]) -> [f32; 2] {
-        self.membership_sat(lch, lch[1] / lch[0].max(0.05), lch[1])
+        self.membership_scene(lch, [lch[1] / lch[0].max(0.05), lch[1], lch[2]])
     }
 
-    /// [`ColorMatch::membership`] with the pixel's saturation `sat`, and its chroma `scene_c` for the chroma limits,
-    /// measured elsewhere (Color Range takes them from the scene colour, before the selection tone map:
+    /// [`ColorMatch::membership`] with the pixel's saturation, chroma for the limits and hue measured
+    /// elsewhere (Color Range takes them from the scene colour, before the selection tone map:
     /// `crate::masks::color_range`).
     #[inline]
-    pub fn membership_sat(&self, lch: [f32; 3], sat: f32, scene_c: f32) -> [f32; 2] {
+    pub fn membership_scene(&self, lch: [f32; 3], [sat, scene_c, scene_h]: [f32; 3]) -> [f32; 2] {
         let [l, c, h] = lch;
         let coloured = self.coloured;
-        let turn = wrap(h - self.h);
+        let turn = wrap(if self.scene > 0.5 { scene_h } else { h } - self.h);
         let dh_angle = turn.abs();
         let dh = dh_angle / self.wh[usize::from(turn >= 0.0)] * coloured;
         let ds = (sat - self.sat) / self.ws;

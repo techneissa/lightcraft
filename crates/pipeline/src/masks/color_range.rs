@@ -133,21 +133,20 @@ pub fn matchers(samples: &[[f64; 3]], range: f64, tuning: ColorRangeTuning) -> V
         .filter(|s| s.iter().all(|v| v.is_finite()))
         .map(|s| {
             let s = s.map(|v| v as f32);
-            let [sat, c] = scene_colour(untonemap(s));
-            ColorMatch::with_scene(s, sat, c, params)
+            ColorMatch::with_scene(s, scene_colour(untonemap(s)), params)
         })
         .collect()
 }
 
 /// The saturation (chroma over lightness, [`ColorMatch`]'s measure) of an exposed linear Rec.2020 colour `c`, and its
-/// chroma at a lightness of at most 1 (the matcher's chroma limits are those of a finished picture), taken
+/// chroma at a lightness of at most 1 (the matcher's chroma limits are those of a finished picture) and hue, taken
 /// before the selection tone map: shading scales a surface's linear RGB, which leaves this put, while the tone map
 /// drains a lit side above 1.0 of it (as the chroma ratio of [`pixel`], issue #279).
 #[inline]
-pub fn scene_colour(c: [f32; 3]) -> [f32; 2] {
-    let lab = oklab_from_2020(c);
-    let sat = lab[1].hypot(lab[2]) / lab[0].max(0.05);
-    [sat, sat * lab[0].clamp(0.0, 1.0)]
+pub fn scene_colour(c: [f32; 3]) -> [f32; 3] {
+    let [l, c, h] = lab_to_lch(oklab_from_2020(c));
+    let sat = c / l.max(0.05);
+    [sat, sat * l.clamp(0.0, 1.0), h]
 }
 
 /// GPU words ([`MATCH_WORDS`] floats per sample) for the shared matcher ([`matchers`]).
@@ -181,8 +180,8 @@ pub(in crate::masks) fn fill(
             for (x, v) in row.iter_mut().enumerate() {
                 let Some(c) = img.data.get(y * w + x) else { continue };
                 let c = c.map(|v| v * gain);
-                let (lch, [sat, scene_c]) = (lab_to_lch(oklab_from_2020(tonemap_for_select(c))), scene_colour(c));
-                *v = ms.iter().map(|m| m.membership_sat(lch, sat, scene_c)[0]).fold(0.0f32, f32::max);
+                let (lch, scene) = (lab_to_lch(oklab_from_2020(tonemap_for_select(c))), scene_colour(c));
+                *v = ms.iter().map(|m| m.membership_scene(lch, scene)[0]).fold(0.0f32, f32::max);
             }
         });
     } else {

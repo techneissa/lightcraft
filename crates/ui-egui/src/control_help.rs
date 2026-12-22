@@ -13,7 +13,7 @@ pub fn control_help(spec: &ControlSpec) -> Option<&'static str> {
     // Two mask sliders share the id `refine`: Refine Edges (the mask's) and a colour range's Range (once Refine).
     if spec.id == "refine" {
         return Some(if matches!(spec.label, "Refine" | "Range") {
-            "reaches more light, dark, pale and strong versions of the picked colors; other colors, white, gray and black stay out."
+            "first reaches every light, dark, pale and strong version of the picked colors, then from about 70 their neighboring colors. White, gray and black stay out."
         } else {
             "snaps the mask edges to the edges in the photo."
         });
@@ -162,7 +162,7 @@ fn develop(id: &str) -> Option<&'static str> {
         "pointColor.satRange" => "widens or narrows the range of saturations picked.",
         "pointColor.lumRange" => "widens or narrows the range of brightness picked.",
         "colorSwap.range" => {
-            "reaches more light, dark, pale and strong versions of the color to replace; other colors, white, gray and black stay out."
+            "first reaches every light, dark, pale and strong version of the color to replace, then from about 70 its neighboring colors. White, gray and black stay out."
         }
         "colorSwap.intensity" => "sets how much of the swap is applied: 0 changes nothing, 100 replaces the color fully.",
         "colorSwap.hueRange" => "widens or narrows the hues that get swapped; high values reach into the neighboring colors.",
@@ -170,7 +170,9 @@ fn develop(id: &str) -> Option<&'static str> {
         "colorSwap.lumRange" => "widens or narrows the lightness that gets swapped, so shadows and highlights of the color follow.",
         "colorSwap.softness" => "makes the edge of the range fade out more gradually or end more crisply.",
         "colorSwap.keepLightness" => "each pixel keeps its own lightness, so folds and shading stay; off, the new color's lightness is used.",
-        "keepColor.range" => "keeps more light, dark, pale and strong versions of the picked colors; other colors, white, gray and black stay out.",
+        "keepColor.range" => {
+            "first keeps every light, dark, pale and strong version of the picked colors, then from about 70 their neighboring colors. White, gray and black stay out."
+        }
         "keepColor.amount" => "sets how black and white the rest of the photo turns: 100 is full grey, lower keeps some color.",
         "keepColor.boost" => "adds saturation to the kept colors only.",
         "keepColor.hueRange" => "widens or narrows the hues that stay in color; high values reach into the neighboring colors.",

@@ -23,21 +23,22 @@ fn cm_darkness(l: f32) -> f32 {
 // `ColorMatch::membership` for OkLab pixel `lab`. Returns vec2(full, hue).
 fn match_member(lab: vec3<f32>, k: MatchKey) -> vec2<f32> {
     let c = length(lab.yz);
-    return match_member_sat(lab, c / max(lab.x, 0.05), c, k);
+    return match_member_scene(lab, vec3<f32>(c / max(lab.x, 0.05), c, ok_hue(lab.y, lab.z)), k);
 }
 
-// `ColorMatch::membership_sat`: `match_member` with the pixel's saturation `sat` and chroma `scene_c` measured elsewhere.
-fn match_member_sat(lab: vec3<f32>, sat: f32, scene_c: f32, k: MatchKey) -> vec2<f32> {
+// `ColorMatch::membership_scene`: `match_member` with the pixel's saturation, chroma for the limits and hue measured
+// elsewhere.
+fn match_member_scene(lab: vec3<f32>, scene: vec3<f32>, k: MatchKey) -> vec2<f32> {
     let c = length(lab.yz);
-    let h = ok_hue(lab.y, lab.z);
+    let h = select(ok_hue(lab.y, lab.z), scene.z, k[18] > 0.5);
     let coloured = k[10];
     let turn = wrap_angle(h - ok_hue(k[2], k[3]));
     let dh_angle = abs(turn);
     let dh = dh_angle / select(k[5], k[6], turn >= 0.0) * coloured;
-    let ds = (sat - k[4]) / k[7];
+    let ds = (scene.x - k[4]) / k[7];
     let dl = (lab.x - k[0]) / k[8];
     let d = sqrt(dh * dh + ds * ds + dl * dl);
-    let gc = c + (scene_c - c) * k[18];
+    let gc = c + (scene.y - c) * k[18];
     let gain = k[15] * cm_darkness(lab.x);
     let neutral = 1.0 - sstep(k[13] + gain, k[14] + gain, gc);
     let gate = neutral - coloured * (neutral - sstep(k[11] + gain, k[12] + gain, gc));

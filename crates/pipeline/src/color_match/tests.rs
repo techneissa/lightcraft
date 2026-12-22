@@ -18,46 +18,66 @@ fn mask_weight(pick: [f32; 3], p: [f32; 3], range: f64, tuning: ColorRangeTuning
     let select = |c: [f32; 3]| oklab_from_2020(color_range::tonemap_for_select(c));
     let ms = color_range::matchers(&[select(oklab_to_2020(lch_to_lab(pick))).map(f64::from)], range, tuning);
     let c = oklab_to_2020(lch_to_lab(p));
-    let [sat, scene_c] = color_range::scene_colour(c);
-    ms[0].membership_sat(lab_to_lch(select(c)), sat, scene_c)[0]
+    ms[0].membership_scene(lab_to_lch(select(c)), color_range::scene_colour(c))[0]
 }
 
-/// Issue #574: at Range 100 a picked colour keeps its light, dark, pale and strong versions, and none of the whites, greys
-/// and blacks (also with a cast towards the pick, as a white balance 10 % out or shadow noise gives), nor hues 45° and more
-/// away. Recolor and Keep Color share the matcher as it is; a Color Range mask and a mask's Recolor have their own way in.
+/// The weights of `p` for the pick `pick` (both OkLCh) at Range `range`: the matcher as Recolor and Keep Color use it, a
+/// Color Range mask, and a mask's Recolor (whose Range is 0 where the others' is 50).
+fn weights(pick: [f32; 3], p: [f32; 3], range: f64) -> [f32; 3] {
+    let [l, c, h] = pick;
+    let key = ColorMatch::from_oklab(lch_to_lab(pick), MatchParams { range, ..Default::default() });
+    let r = Reference { l, c, h: [h.cos(), h.sin()], spread: 0.0 };
+    let window = Window::new(&r, (range - 50.0) * 2.0);
+    [key.weight(p), mask_weight(pick, p, range, ColorRangeTuning::default()), membership(p[0], p[1], p[2], &r, &window)[0]]
+}
+
+/// White, greys and black, plain and with a cast as a white balance 10 % out or shadow noise gives, in hue `h`.
+fn neutrals(h: f32) -> Vec<[f32; 3]> {
+    [(0.98, 0.0185), (0.85, 0.016), (0.57, 0.012), (0.31, 0.01), (0.15, 0.02)].iter().flat_map(|&(l, c)| [[l, 0.0, h], [l, c, h]]).collect()
+}
+
+/// Issue #574: at Range 70 a picked colour keeps all its own versions, and no other colour and no neutral.
 #[test]
-fn range_100_stays_in_the_picked_colour_and_out_of_neutrals() {
-    for hex in PICKS {
+fn range_70_is_all_of_the_picked_colour_and_no_other() {
+    for (i, hex) in PICKS.iter().enumerate() {
         let pick = lch(hex);
         let [l, c, h] = pick;
-        let (key, r) = (
-            ColorMatch::from_oklab(lch_to_lab(pick), MatchParams { range: 100.0, ..Default::default() }),
-            Reference { l, c, h: [h.cos(), h.sin()], spread: 0.0 },
-        );
-        let window = Window::new(&r, 100.0);
-        let weights =
-            |p: [f32; 3]| [key.weight(p), mask_weight(pick, p, 100.0, ColorRangeTuning::default()), membership(p[0], p[1], p[2], &r, &window)[0]];
         let (light, dark) = (l + 0.6 * (0.95 - l), 0.25);
-        for (name, p) in [
-            ("light", [light, 0.6 * c * light / l, h]),
-            ("dark", [dark, 0.85 * c * dark / l, h]),
-            ("pale", [0.88, 0.04, h]),
-            ("strong", [l, 1.35 * c, h]),
-        ] {
-            let w = weights(p);
-            assert!(w.iter().all(|w| *w > 0.8), "{hex}: its {name} version is kept: {w:?}");
+        let mut own = vec![[light, 0.6 * c * light / l, h], [dark, 0.85 * c * dark / l, h], [0.88, 0.04, h], [l, 1.35 * c, h]];
+        if *hex == "#7a3fb0" {
+            own.extend(["#e6e6fa", "#301934"].map(lch));
         }
-        for (name, l, cast) in
-            [("white", 0.98, 0.0185), ("light grey", 0.85, 0.016), ("grey", 0.57, 0.012), ("dark grey", 0.31, 0.01), ("black", 0.15, 0.02)]
-        {
-            for c in [0.0, cast] {
-                let w = weights([l, c, h]);
-                assert!(w.iter().all(|w| *w < 0.05), "{hex}: {name} of chroma {c} stays out: {w:?}");
+        for p in own {
+            let w = weights(pick, p, 70.0);
+            assert!(w.iter().all(|w| *w > 0.85), "{hex}: its version {p:?} is kept: {w:?}");
+        }
+        let turned = [45.0f32, 60.0, 90.0, 135.0, 180.0, -135.0, -90.0, -60.0, -45.0].map(|turn| [l, c, h + turn.to_radians()]);
+        let others = PICKS.iter().enumerate().filter(|(k, _)| *k != i).map(|(_, hex)| lch(hex));
+        for p in turned.into_iter().chain(others).chain(neutrals(h)) {
+            let w = weights(pick, p, 70.0);
+            // (a mask's Recolor takes some orange with red from its default on: Range must not add to it)
+            let default = weights(pick, p, 50.0)[2];
+            assert!(w[0].max(w[1]) < 0.1 && w[2] < default.max(0.1) + 1e-4, "{hex}: {p:?} stays out: {w:?}");
+        }
+    }
+}
+
+/// Issue #574: at Range 100 the two neighbouring colours are in too, mostly; the ones behind them and the neutrals never.
+#[test]
+fn range_100_adds_the_neighbours_and_no_far_colour_or_neutral() {
+    for (i, hex) in PICKS.iter().enumerate() {
+        let pick = lch(hex);
+        for (k, other) in PICKS.iter().enumerate().filter(|(k, _)| *k != i) {
+            let w = weights(pick, lch(other), 100.0);
+            if matches!((i + 8 - k) % 8, 1 | 7) {
+                assert!(w.iter().all(|w| *w > 0.5), "{hex}: its neighbour {other} is kept: {w:?}");
+            } else {
+                assert!(w.iter().all(|w| *w < 0.1), "{hex}: the far {other} stays out: {w:?}");
             }
         }
-        for turn in [45.0f32, 60.0, 90.0, 135.0, 180.0, -135.0, -90.0, -60.0, -45.0] {
-            let w = weights([l, c, h + turn.to_radians()]);
-            assert!(w.iter().all(|w| *w < 0.1), "{hex}: the hue {turn}° away stays out: {w:?}");
+        for p in neutrals(pick[2]) {
+            let w = weights(pick, p, 100.0);
+            assert!(w.iter().all(|w| *w < 0.05), "{hex}: the neutral {p:?} stays out: {w:?}");
         }
     }
     // a picked white takes whites, also a little off, and no colour

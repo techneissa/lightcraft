@@ -89,13 +89,11 @@ fn only_the_main_colour_changes_inside_a_mixed_mask() {
     }
     let red = apply(red_gradient()[10], purple, &r, &w, 1.0);
     assert!(hue_dist(lab_to_lch(red)[2], lab_to_lch(purple)[2]) < 0.1, "the red turns purple: {red:?}");
-    // Range: a pale red changes when widened and stays when narrowed; an orange next to the red stays also at 100
-    // (issue #574)
-    let pale = lch_to_lab([0.85, 0.08, red_hue()]);
-    let moved = |p: [f32; 3], range: f64| delta_e(apply(p, purple, &r, &Window::new(&r, range), 1.0), p);
-    assert!(moved(pale, 100.0) > 0.05 && moved(pale, -100.0) < 0.01, "{} {}", moved(pale, 100.0), moved(pale, -100.0));
+    // Range: an orange next to the red stays at 0 and changes when widened; narrowed, it stays too
     let orange = lch_to_lab([0.6, 0.14, red_hue() + 0.7]);
-    assert!(moved(orange, 0.0) < 0.01 && moved(orange, 100.0) < 0.01, "{}", moved(orange, 100.0));
+    assert!(delta_e(apply(orange, purple, &r, &w, 1.0), orange) < 0.01);
+    assert!(delta_e(apply(orange, purple, &r, &Window::new(&r, 100.0), 1.0), orange) > 0.05);
+    assert!(delta_e(apply(orange, purple, &r, &Window::new(&r, -100.0), 1.0), orange) < 0.01);
 }
 
 /// A dark red edge (the shadow at a sole) does not gain chroma above its own relative level; it fades towards grey.

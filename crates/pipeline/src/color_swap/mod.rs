@@ -11,8 +11,8 @@
 //! or less strongly (OkLab scales with the cube root of light), so a shirt's shadows and highlights are as much "the
 //! shirt" as its middle, which is what lets a swap work in light and shadow. The three terms join as one distance, and
 //! the weight is 1 up to [`SwapK::edge`] (a share of the distance) and falls to 0 at the distance 1 with a smoothstep:
-//! no step anywhere in the colour space, so no banding in a gradient and no halo at an edge. Range widens saturation and
-//! lightness most and the hue up to its family's edge, neutrals stay out ([`crate::color_match`]), the per-term ranges
+//! no step anywhere in the colour space, so no banding in a gradient and no halo at an edge. Range takes in all of the
+//! From colour first and then its neighbours, neutrals stay out ([`crate::color_match`]), the per-term ranges
 //! change one width each, and Edge Softness moves where the fade starts (even at 0 the fade is a fifth of the distance, so
 //! an edge never turns hard).
 //!
