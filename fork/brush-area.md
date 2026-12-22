@@ -32,7 +32,7 @@ Issue #70 (Ellipse and Egg shapes are not done: a spot in a mask's shape and a l
 - `crates/develop/src/spot_area.rs` (the `lasso` kind and its label; `SpotArea::stroke` and `brush`), `crates/pipeline/src/lib.rs` (`pub mod spot_lasso`).
 - `crates/engine/src/cmd/masks.rs` (`spot.add` asks `spot_area::lasso`), `crates/engine/src/cmd/spot_area.rs` (`lasso`, `spot.makeStroke`), `crates/engine/src/spot_area.rs` (`centre_of` is `pub(crate)`), the `mod` line of `crates/engine/src/tests.rs`.
 - `crates/ui-egui/src/panels/detail.rs` (`mod brush_outline`), `crates/ui-egui/src/panels/detail/retouch.rs` (a brushed spot and its source draw `brush_outline::outline`; painting draws `brush_outline::painting`; `spot.add` gets `lasso`; a refused lasso is a toast), `crates/ui-egui/src/panels/detail/object_remove.rs` (the halo), `crates/ui-egui/src/panels/right/remove_object.rs` (Fill Closed Loops), `crates/ui-egui/src/panels/right/spot_rows.rs` (Make Stroke), `crates/ui-egui/src/state.rs` (`remove_lasso`), `crates/ui-egui/src/settings_sync/rules.rs` (`removeLasso` syncs), the `mod` line of `crates/ui-egui/src/tests.rs`.
-- `docs/parity-checklist.md`: LR-REM-SPOT-EDIT and LR-REM-DETECT changed in place.
+- `fork/parity-checklist.md`: LR-REM-SPOT-EDIT and LR-REM-DETECT changed in place.
 
 ## Tests
 
@@ -46,4 +46,4 @@ Issue #70 (Ellipse and Egg shapes are not done: a spot in a mask's shape and a l
 
 ## Parity rows
 
-LR-REM-SPOT-EDIT and LR-REM-DETECT say so in `docs/parity-checklist.md`.
+LR-REM-SPOT-EDIT and LR-REM-DETECT say so in `fork/parity-checklist.md`.

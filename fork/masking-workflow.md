@@ -44,7 +44,7 @@ UI
   - `tile_layout`: left as it was, now unused (`#[allow(dead_code)]`); delete it when official drops it.
 - `crates/ui-egui/src/theme.rs`: the tokens `mask_add`, `mask_subtract`, `mask_intersect`.
 - `crates/ui-egui/src/panels.rs`, `crates/ui-egui/src/tests.rs`: `mod` lines. `crates/ui-egui/src/tests/masking.rs`: `effect_dropdown_applies_saves_and_shows_the_matching_effect` runs in a taller window (the whole mask's heading is above the Effect row). `crates/ui-egui/src/tests/masking.rs`: `subtract_brush_removes_sky_coverage_and_add_restores_it` uses the new controls and `luminance_range_controls_and_map` runs in a taller window (the panel is taller now). Official `mask_adjustments_hide_overlay_without_disabling_the_mask` fails on its "needs scrolling" precondition (the panel is shorter now): a known failure, covered by the fork test `a_mask_slider_hides_the_overlay_and_keeps_the_mask_enabled`.
-- `docs/whats-new.md`, `docs/control-protocol.md`, `docs/parity-checklist.md`.
+- `fork/whats-new.md`, `docs/control-protocol.md`, `fork/parity-checklist.md`.
 
 ## Tests
 

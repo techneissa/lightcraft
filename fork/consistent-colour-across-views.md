@@ -14,7 +14,7 @@ Rejected photos: Compare and Survey never dim a photo flagged as rejected (they 
 
 ## Hooks in official files
 
-`panels/compare.rs` (`photo_tile`: the veil's 3 lines become a comment), `panels/grid.rs` (`cell`: the veil asks the setting), `state/settings.rs` (`dim_rejected`), `dialogs/settings/display.rs` (`interface_tab`: the check box and hint), `headless/tests.rs` (module), `docs/parity-checklist.md` (LR-LIB-FLAG), `docs/whats-new.md`
+`panels/compare.rs` (`photo_tile`: the veil's 3 lines become a comment), `panels/grid.rs` (`cell`: the veil asks the setting), `state/settings.rs` (`dim_rejected`), `dialogs/settings/display.rs` (`interface_tab`: the check box and hint), `headless/tests.rs` (module), `fork/parity-checklist.md` (LR-LIB-FLAG), `fork/whats-new.md`
 
 ## Tests
 

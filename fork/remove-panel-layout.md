@@ -24,7 +24,7 @@ Issue #53.
 
 ## Hooks in official files
 
-`panels/right.rs` (`mod remove_compact`), `panels/right/crop.rs` (`remove` draws the tool tiles and calls the Find section; the count and help line are gone), `panels/right/remove_finds.rs` (the Find row is the tile row; Find Dust moves here), `panels/right/remove_fill.rs` (the picker shows only for Remove and Content-Aware), `icons.rs` (`HealCross`, `CloneStamp`, `SparkleFill`), `assets/ATTRIBUTION.md` (a note on `icons.rs`), the key "Delete all spots" renamed in `crates/ui-egui/locales/*.json`, and the `mod` line of `crates/ui-egui/src/tests.rs`.
+`panels/right.rs` (`mod remove_compact`), `panels/right/crop.rs` (`remove` draws the tool tiles and calls the Find section; the count and help line are gone), `panels/right/remove_finds.rs` (the Find row is the tile row; Find Dust moves here), `panels/right/remove_fill.rs` (the picker shows only for Remove and Content-Aware), `icons.rs` (`HealCross`, `CloneStamp`, `SparkleFill`), `assets/ATTRIBUTION.md` (a note on `icons.rs`), the key "Delete all spots" renamed in `crates/ui-egui/locales/fork/*.json`, and the `mod` line of `crates/ui-egui/src/tests.rs`.
 
 ## Tests
 

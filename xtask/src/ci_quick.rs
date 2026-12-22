@@ -28,7 +28,7 @@ const WORKSPACE_WIDE: &[&str] =
 const WORKSPACE_WIDE_DIRS: &[&str] = &[".cargo/"];
 /// Packages whose ids or paths the parity tracker cites (commands, develop controls, UI menus).
 const PARITY_PACKAGES: &[&str] = &["lightcraft-engine", "lightcraft-develop", "lightcraft-ui-egui", "lightcraft-cli"];
-const PARITY_DOCS: &[&str] = &["docs/parity-checklist.md", "docs/gaps.md"];
+const PARITY_DOCS: &[&str] = &["docs/parity-checklist.md", "docs/gaps.md", "fork/parity-checklist.md"];
 // fork: lightcraft-heif-depth reads an iPhone depth map (fork/retouch-background.md)
 const HEIF_PACKAGES: &[&str] = &["lightcraft-codecs", "lightcraft-heif-depth"];
 /// Files outside a package's directory that it compiles in (`include_str!` / `include_bytes!`,
@@ -41,6 +41,7 @@ const EMBEDDED: &[(&str, &[&str])] = &[
     ("assets/fonts/", &["lightcraft-engine", "lightcraft-ui-egui", "xtask"]),
     ("contributors/", &["lightcraft-ui-egui"]),
     ("docs/whats-new.md", &["lightcraft-ui-egui"]),
+    ("fork/whats-new.md", &["lightcraft-ui-egui"]),
     ("packaging/linux/flatpak/", &["lightcraft-ui-egui"]),
     ("docs/raw/coverage-sweep.tsv", &["lightcraft-raw"]),
     ("docs/raf-corpus.sha256", &["lightcraft-raw"]),

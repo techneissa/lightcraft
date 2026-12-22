@@ -60,9 +60,11 @@ EMBEDDED = [
     ("assets/fonts/", ["lightcraft-engine", "lightcraft-ui-egui", "xtask"]),
     ("contributors/", ["lightcraft-ui-egui"]),
     ("docs/whats-new.md", ["lightcraft-ui-egui"]),
+    ("fork/whats-new.md", ["lightcraft-ui-egui"]),
     ("packaging/linux/flatpak/", ["lightcraft-ui-egui"]),
     ("docs/raw/coverage-sweep.tsv", ["lightcraft-raw"]),
     ("docs/raf-corpus.sha256", ["lightcraft-raw"]),
+    ("docs/xmp-interop.md", ["lightcraft-engine"]),
     ("xtask/src/raw_samples.rs", ["lightcraft-raw"]),
     ("crates/ui-egui/src/menus.rs", ["xtask"]),
     ("crates/ui-egui/src/menus/", ["xtask"]),
@@ -73,7 +75,7 @@ EMBEDDED = [
 # `cargo xtask parity` reads these crates' command and control ids and the tracker docs; a deleted or renamed file
 # can break a path the tracker cites. Same rule as `ci --quick` (xtask/src/ci_quick.rs).
 PARITY_PACKAGES = {"lightcraft-engine", "lightcraft-develop", "lightcraft-ui-egui", "lightcraft-cli"}
-PARITY_DOCS = {"docs/parity-checklist.md", "docs/gaps.md"}
+PARITY_DOCS = {"docs/parity-checklist.md", "docs/gaps.md", "fork/parity-checklist.md"}
 HEIF_PACKAGES = {"lightcraft-codecs", "lightcraft-heif-depth"}
 
 # Weights are seconds on a GitHub runner. A crate's test time is guessed from its size (a test counts 1, 200 lines

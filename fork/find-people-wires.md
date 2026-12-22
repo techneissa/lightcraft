@@ -23,7 +23,7 @@ Never crashes: detection runs on its own thread (row "Finding people" / "Finding
 
 ## Hooks in official files
 
-`crates/pipeline/src/lib.rs` (`pub mod find;`), `crates/engine/src/lib.rs` (`pub mod find_removals;`, the `finds` field of `Session`), `crates/engine/src/cmd.rs` (`mod find_removals;` and its specs), `crates/engine/src/segment.rs` (`pub(crate) mod request;`), `crates/ui-egui/src/panels/right.rs` (`mod remove_finds;`), `panels/right/crop.rs` (one call in `remove`), `panels/detail.rs` (`mod find_overlay;`), `panels/detail/retouch.rs` (one call in `remove_overlay`), `docs/parity-checklist.md` (LR-REM-DETECT), `docs/whats-new.md`, `crates/engine/src/tests.rs` and `crates/ui-egui/src/tests.rs` (a `mod` line each).
+`crates/pipeline/src/lib.rs` (`pub mod find;`), `crates/engine/src/lib.rs` (`pub mod find_removals;`, the `finds` field of `Session`), `crates/engine/src/cmd.rs` (`mod find_removals;` and its specs), `crates/engine/src/segment.rs` (`pub(crate) mod request;`), `crates/ui-egui/src/panels/right.rs` (`mod remove_finds;`), `panels/right/crop.rs` (one call in `remove`), `panels/detail.rs` (`mod find_overlay;`), `panels/detail/retouch.rs` (one call in `remove_overlay`), `fork/parity-checklist.md` (LR-REM-DETECT), `fork/whats-new.md`, `crates/engine/src/tests.rs` and `crates/ui-egui/src/tests.rs` (a `mod` line each).
 
 ## Tests
 

@@ -14,7 +14,7 @@ Type to search in dropdown lists: typing in an open list narrows it (label start
 
 ## Hooks in official files
 
-`widgets.rs` (module line; `dropdown_within` marks an open menu), `shortcuts.rs` (`handle` stands down while a list is open), `panels/detail.rs` (held Backslash), `tests.rs` (module line), `panels/edit.rs` (WB, Profile, `mod profile_search`), `panels/edit/sliders.rs` (`profile_menu` takes the search), `panels/edit/curve.rs`, `panels/filterbar.rs`, `panels/masking.rs`, `panels/right/crop.rs`, and the combo-box call sites (`dialogs.rs`, `dialogs/export.rs`, `credits.rs`, `print_view.rs`, `rules_editor.rs`, `import/body.rs`, `settings/{general,import,display}.rs`, `panels/denoise.rs`, `right/{info,keywords}.rs`, `edit/histogram.rs`: `.show_ui(` → `dropdown_search::pick(` / `.search(`, `Popup::menu(` → `dropdown_search::menu(` / `menu_pick(`), `docs/whats-new.md`, `docs/parity-checklist.md`
+`widgets.rs` (module line; `dropdown_within` marks an open menu), `shortcuts.rs` (`handle` stands down while a list is open), `panels/detail.rs` (held Backslash), `tests.rs` (module line), `panels/edit.rs` (WB, Profile, `mod profile_search`), `panels/edit/sliders.rs` (`profile_menu` takes the search), `panels/edit/curve.rs`, `panels/filterbar.rs`, `panels/masking.rs`, `panels/right/crop.rs`, and the combo-box call sites (`dialogs.rs`, `dialogs/export.rs`, `credits.rs`, `print_view.rs`, `rules_editor.rs`, `import/body.rs`, `settings/{general,import,display}.rs`, `panels/denoise.rs`, `right/{info,keywords}.rs`, `edit/histogram.rs`: `.show_ui(` → `dropdown_search::pick(` / `.search(`, `Popup::menu(` → `dropdown_search::menu(` / `menu_pick(`), `fork/whats-new.md`, `fork/parity-checklist.md`
 
 ## Tests
 

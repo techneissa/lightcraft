@@ -140,7 +140,7 @@ What it shows:
 
 - `apps/lightcraft-cli/src/main.rs` (`render`): the session has the people-parts models, so `lightcraft-cli render`
   renders a portrait retouch as the app does.
-- `docs/parity-checklist.md`: the `LR-EDIT-PORTRAIT` row says Stray Hair works; the `LR-EDIT-PORTRAIT-STRAY-HAIR` row.
+- `fork/parity-checklist.md`: the `LR-EDIT-PORTRAIT` row says Stray Hair works; the `LR-EDIT-PORTRAIT-STRAY-HAIR` row.
 
 In fork files:
 - `crates/retouch/src/input.rs`: `Face::strands`, `Strands`, in the fingerprint.

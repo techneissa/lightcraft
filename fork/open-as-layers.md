@@ -14,7 +14,7 @@ Open as Layers in PhotoCraft: Photo ▸ Edit In ▸ Open as Layers in PhotoCraft
 
 ## Hooks in official files
 
-`crates/engine/src/cmd/convert.rs` (`edit_options`, shared with Edit In), `lib.rs` (module), `open_path.rs` (`openable_stack`), ui-egui `lib.rs` + `app.rs` + `app/frame.rs` + `headless.rs` (`layers`), `services.rs` (`layers_support`), `menus.rs` + `menus/run.rs` + `menus/ui_commands.rs` (the command), `panels/grid.rs` + `panels/photo_menu/items.rs` (the submenu item), `panels/photo_menu.rs` (`NEEDS_SEVERAL`), `apps/lightcraft/src/editors.rs` (`supports_layers`) + `session.rs`, `apps/lightcraft-web/src/web.rs`, `docs/control-protocol.md`, `docs/parity-checklist.md`, `docs/whats-new.md`
+`crates/engine/src/cmd/convert.rs` (`edit_options`, shared with Edit In), `lib.rs` (module), `open_path.rs` (`openable_stack`), ui-egui `lib.rs` + `app.rs` + `app/frame.rs` + `headless.rs` (`layers`), `services.rs` (`layers_support`), `menus.rs` + `menus/run.rs` + `menus/ui_commands.rs` (the command), `panels/grid.rs` + `panels/photo_menu/items.rs` (the submenu item), `panels/photo_menu.rs` (`NEEDS_SEVERAL`), `apps/lightcraft/src/editors.rs` (`supports_layers`) + `session.rs`, `apps/lightcraft-web/src/web.rs`, `docs/control-protocol.md`, `fork/parity-checklist.md`, `fork/whats-new.md`
 
 ## Tests
 

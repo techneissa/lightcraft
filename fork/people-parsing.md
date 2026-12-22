@@ -72,7 +72,7 @@ How it does on photos (private test photos and CC0 photos, 2026-11-08):
 - `crates/engine/Cargo.toml` (the dependency), `crates/engine/src/lib.rs` (`pub mod people_parsing`, field `Session::parsing`), `crates/engine/src/cmd.rs` (`mod parsing`, `parsing::specs()`), the `mod` line of `crates/engine/src/tests.rs`.
 - `apps/lightcraft/src/main.rs` and `crates/mcp/src/headless.rs` (`with_default_parsing_models()`).
 - `crates/ui-egui/src/dialogs.rs` (`pub mod people_parts`), `crates/ui-egui/src/dialogs/faces.rs` (the section at the end of the Faces tab), the `mod` line of `crates/ui-egui/src/tests.rs`.
-- `docs/parity-checklist.md`: the LR-MASK-PEOPLE row, changed in place.
+- `fork/parity-checklist.md`: the LR-MASK-PEOPLE row, changed in place.
 
 ## Tests
 

@@ -28,7 +28,7 @@ List: Keep Color, an Edit panel section that keeps one or more picked colours an
 - catalog: `fork_format.rs`, `journal.rs`, `tests_format_version.rs` (format 28), `fork/catalog-format.md`.
 - engine: `cmd.rs`.
 - ui-egui: `panels/edit.rs`, `panels/edit_sections.rs` and its tests (`EditSection::KeepColor`), `panels/detail.rs`, `panels/detail/eyedropper.rs`, `space_hand.rs`, `state.rs` (`keep_color_peek`), `menus/ui_commands.rs` (`section.keepColor`), `control_help.rs`.
-- `docs/parity-checklist.md`.
+- `fork/parity-checklist.md`.
 
 ## Tests
 

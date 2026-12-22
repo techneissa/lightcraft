@@ -28,7 +28,7 @@ Rules (techneissa, 2026-11-01):
 
 ## Hooks in official files
 
-`crates/engine/src/config.rs`: `mod shared_sam3;`, `default_sam3_dir` calls `shared_sam3::sam3_dir` (the old private `sam3_dir` is gone), and the official test `sam3_dir_prefers_the_override` passes `None` for the shared folder through a local closure of the same name. `docs/whats-new.md` (one line).
+`crates/engine/src/config.rs`: `mod shared_sam3;`, `default_sam3_dir` calls `shared_sam3::sam3_dir` (the old private `sam3_dir` is gone), and the official test `sam3_dir_prefers_the_override` passes `None` for the shared folder through a local closure of the same name. `fork/whats-new.md` (one line).
 
 ## Tests
 

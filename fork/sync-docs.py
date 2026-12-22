@@ -1,115 +1,105 @@
 #!/usr/bin/env python3
-"""Copies the fork's notes for the official docs into them, after a feature branch is merged.
+"""Copies each feature's text from its own note into the fork's What's New and tracker files, after a merge.
 
-A feature branch never edits docs/whats-new.md or docs/parity-checklist.md (official files that every
-branch and every upstream update touches: two branches adding to them clash). It keeps its text in its
-own fork/<slug>.md instead, under two optional headings:
+A feature branch never edits fork/whats-new.md or fork/parity-checklist.md (every branch would, and two branches adding
+to them clash). It keeps its text in its own fork/<slug>.md instead, under two optional headings:
 
-  ## What's New entry     the `### Title` block for docs/whats-new.md
-  ## Parity rows          table rows for docs/parity-checklist.md (`| LR-REM-DETECT | … |`)
+  ## What's New entry     the `### Title` block for fork/whats-new.md
+  ## Parity rows          table rows for fork/parity-checklist.md (`| LR-REM-DETECT | … |`)
 
-Run after merging a branch into custom (once, whoever merges):  python3 fork/sync-docs.py
+Run after merging a branch into custom (once, whoever merges):  python3 -I fork/sync-docs.py
 It adds what is missing and leaves what is there alone, so running it twice changes nothing:
-- an entry whose `### Title` line is not in docs/whats-new.md goes first under today's `## YYYY-MM-DD` heading
-  (made when the newest heading is another day);
-- a row whose id is not in docs/parity-checklist.md goes after the last row of its section (`LR-REM-` → the
-  rows starting `| LR-REM-`), then `cargo xtask parity --write` refreshes the summary table.
+- an entry whose `### Title` line is not in fork/whats-new.md goes first under today's `## YYYY-MM-DD` heading;
+- a row whose id is not in fork/parity-checklist.md goes to the end of its section, then `cargo xtask parity --write`
+  refreshes the summary table there. A row with an id official also has replaces official's row.
 Commit the result on custom as "docs: sync fork notes". `--no-summary` skips the cargo step.
 """
+
 import datetime
-import pathlib
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-WHATS_NEW = ROOT / "docs" / "whats-new.md"
-PARITY = ROOT / "docs" / "parity-checklist.md"
+ROOT = Path(__file__).resolve().parent.parent
+WHATS_NEW = ROOT / "fork/whats-new.md"
+ROWS = ROOT / "fork/parity-checklist.md"
+OFFICIAL_ROWS = ROOT / "docs/parity-checklist.md"
 ENTRY_HEADING = "## What's New entry"
 ROWS_HEADING = "## Parity rows"
+ROW = re.compile(r"\| ((?:LRC?|MENU|KEYC?)-[A-Z0-9]+)(-[A-Z0-9-]+)? \|")
+TABLE = "| Id | Feature | Tier | Status | Evidence | Missing / notes |\n|---|---|---|---|---|---|\n"
 
 
 def section(text, heading):
-    """The lines under `heading` up to the next `## ` heading, without trailing blank lines."""
-    lines = text.split("\n")
-    if heading not in lines:
-        return []
-    out = []
-    for line in lines[lines.index(heading) + 1 :]:
-        if line.startswith("## "):
-            break
-        out.append(line)
-    while out and not out[-1].strip():
-        out.pop()
-    while out and not out[0].strip():
-        out.pop(0)
-    return out
-
-
-def row_id(row):
-    cells = row.split("|")
-    return cells[1].strip() if len(cells) > 2 else ""
+    """The text under `heading` up to the next `## ` heading."""
+    found = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+    return found[1].strip("\n") if found else ""
 
 
 def add_entries(entries):
-    """Insert the entries missing from docs/whats-new.md; returns the titles added."""
-    text = WHATS_NEW.read_text()
-    lines = text.split("\n")
-    present = {line.strip() for line in lines}
-    new = [e for e in entries if e[0].strip() not in present]
-    if not new:
-        return []
-    today = datetime.date.today().isoformat()
-    block = "\n\n".join("\n".join(e) for e in new) + "\n"
-    first = next((i for i, line in enumerate(lines) if re.match(r"## \d{4}-\d\d-\d\d\s*$", line)), None)
-    if first is None:
-        sys.exit("docs/whats-new.md has no `## YYYY-MM-DD` heading")
-    if lines[first].strip() == "## " + today:
-        # after the heading and its blank line; the block's last blank line keeps it apart from the next entry
-        lines[first + 2 : first + 2] = block.split("\n")
-    else:
-        lines[first:first] = ["## " + today, ""] + block.split("\n")
-    WHATS_NEW.write_text("\n".join(lines))
-    return [e[0] for e in new]
+    """Insert the entries missing from fork/whats-new.md; returns the titles added."""
+    text = WHATS_NEW.read_text(encoding="utf-8")
+    present = set(text.splitlines())
+    new = [e for e in entries if e.splitlines()[0] not in present]
+    if new:
+        today = f"## {datetime.date.today()}\n\n"
+        if today not in text:
+            at = text.index("\n## ") + 1
+            text = text[:at] + today + text[at:]
+        text = text.replace(today, today + "".join(f"{e}\n\n" for e in new), 1)
+        WHATS_NEW.write_text(text, encoding="utf-8")
+    return [e.splitlines()[0] for e in new]
+
+
+def headings(text):
+    """The section each kind of id is in: `LR-REM` -> `## I. Remove / healing (REM)`"""
+    found, heading = {}, ""
+    for line in text.splitlines():
+        if line.startswith("## "):
+            heading = line
+        elif row := ROW.match(line):
+            found.setdefault(row[1], heading)
+    return found
 
 
 def add_rows(rows):
-    """Insert the rows whose id is missing from docs/parity-checklist.md; returns the ids added."""
-    lines = PARITY.read_text().split("\n")
+    """Insert the rows whose id is missing from fork/parity-checklist.md; returns the ids added."""
+    text = ROWS.read_text(encoding="utf-8")
+    homes = headings(OFFICIAL_ROWS.read_text(encoding="utf-8")) | headings(text)
     added = []
     for row in rows:
-        rid = row_id(row)
-        if not rid or any(row_id(line) == rid for line in lines if line.startswith("|")):
+        name = row.split("|")[1].strip()
+        if f"\n| {name} |" in text:
             continue
-        m = re.match(r"(LR-[A-Z0-9]+-)", rid)
-        if not m:
-            sys.exit(f"parity row id `{rid}` does not look like LR-<SECTION>-<NAME>")
-        last = max((i for i, line in enumerate(lines) if line.startswith("| " + m.group(1))), default=None)
-        if last is None:
-            sys.exit(f"parity row `{rid}`: no existing section has rows starting `| {m.group(1)}`")
-        lines.insert(last + 1, row)
-        added.append(rid)
+        kind = ROW.match(row)
+        if not kind or kind[1] not in homes:
+            sys.exit(f"parity row `{name}`: no section has rows like it")
+        heading = homes[kind[1]]
+        if f"\n{heading}\n" not in text:
+            text = text.replace("\n## Revision history\n", f"\n{heading}\n\n{TABLE}\n## Revision history\n", 1)
+        body = section(text, heading)
+        text = text.replace(f"{heading}\n\n{body}\n", f"{heading}\n\n{body}\n{row}\n", 1)
+        added.append(name)
     if added:
-        PARITY.write_text("\n".join(lines))
+        ROWS.write_text(text, encoding="utf-8")
     return added
 
 
 def main():
     entries, rows = [], []
-    for f in sorted((ROOT / "fork").glob("*.md")):
-        text = f.read_text()
-        entry = section(text, ENTRY_HEADING)
-        if entry:
-            if not entry[0].startswith("### "):
-                sys.exit(f"{f.name}: `{ENTRY_HEADING}` must start with a `### Title` line")
+    for file in sorted((ROOT / "fork").glob("*.md")):
+        text = file.read_text(encoding="utf-8")
+        if entry := section(text, ENTRY_HEADING):
+            if not entry.startswith("### "):
+                sys.exit(f"{file.name}: `{ENTRY_HEADING}` must start with a `### Title` line")
             entries.append(entry)
-        rows += [line for line in section(text, ROWS_HEADING) if line.startswith("| LR-")]
-    titles = add_entries(entries)
-    ids = add_rows(rows)
-    for t in titles:
-        print("whats-new: added", t)
-    for i in ids:
-        print("parity: added", i)
+        rows += [line for line in section(text, ROWS_HEADING).splitlines() if ROW.match(line)]
+    titles, ids = add_entries(entries), add_rows(rows)
+    for title in titles:
+        print("whats-new: added", title)
+    for name in ids:
+        print("parity: added", name)
     if not titles and not ids:
         print("docs already in sync")
     elif ids and "--no-summary" not in sys.argv:

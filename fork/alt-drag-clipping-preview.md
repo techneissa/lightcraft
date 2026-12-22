@@ -14,7 +14,7 @@ Official shipped Lightroom's Alt-drag slider previews (PR #999: `Overlay::for_co
 
 ## Hooks in official files
 
-`panels/detail.rs` (`view_overlay` and `photo_overlays` ask `clipping::alt_overlay`), `panels/detail/masks.rs` (outlines and pins hidden under a preview), `docs/parity-checklist.md` (LR-EDIT-ALTDRAG), `docs/whats-new.md`
+`panels/detail.rs` (`view_overlay` and `photo_overlays` ask `clipping::alt_overlay`), `panels/detail/masks.rs` (outlines and pins hidden under a preview), `fork/parity-checklist.md` (LR-EDIT-ALTDRAG), `fork/whats-new.md`
 
 ## Tests
 

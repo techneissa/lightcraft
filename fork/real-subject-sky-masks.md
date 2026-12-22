@@ -41,8 +41,8 @@ Where an official update should look:
 - `crates/segment/src/vit.rs`, `detector.rs`, `lib.rs`, `remote.rs` (from #3109): cancellation between layers (`forward_cancellable`, `predict_cancellable`, `Error::Cancelled`), the detector's early exit below the threshold, `text_logits` with `|` alternatives and the 0.55 early return. Changed here: `text_logits` takes the score threshold and `main_only` (Describe 0.5 / all instances, concepts 0.40), `Operation::Concept(text, main_only)`, `detector::merge(…, main_only)` and `main_instances`, `Sam3::segment_text_with`.
 - `crates/engine/src/segment/worker.rs` (from #3109): `Kind::Concept(text, main_only)`; the model's idle unload is `crate::idle::MODEL_IDLE`, 60 s (was 10 minutes here, 60 in #3109; issue #304); the warm-up job kinds are not taken.
 - `crates/ui-egui/src/panels/masking.rs` (`range_controls`): an arm for the three kinds without a selection calls `rough_mask::line`. `panels/masking.rs` (the Masks list row) and `panels/mask_parts.rs` (the part row) set the name with `mask_name::fit` instead of `one_line`; the latter's test helper uses `MaskShape::subject()`. `crates/ui-egui/src/panels.rs`, `tests.rs`: `mod` lines.
-- `crates/ui-egui/locales/*.json`: three strings.
-- `docs/ai-masks.md`, `docs/parity-checklist.md` (LR-MASK-SUBJECT, -SKY, -BACKGROUND, edited in place).
+- `crates/ui-egui/locales/fork/*.json`: three strings.
+- `docs/ai-masks.md`, `fork/parity-checklist.md` (LR-MASK-SUBJECT, -SKY, -BACKGROUND, edited in place).
 
 ## Tests
 

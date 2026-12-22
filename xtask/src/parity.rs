@@ -12,6 +12,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
+mod fork;
+
 pub const DOC: &str = "docs/parity-checklist.md";
 pub const GAPS: &str = "docs/gaps.md";
 const BEGIN: &str = "<!-- parity:summary -->";
@@ -462,34 +464,40 @@ fn registry(what: &str) -> Result<BTreeSet<String>, String> {
 
 pub fn run(root: &Path, write: bool) -> Result<(), String> {
     let path = root.join(DOC);
-    let md = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let doc = parse(&md);
+    let mut doc = parse(&std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?);
+    // the fork's rows over official's; the summary of both is in the fork's file
+    let (md, own) = fork::read(root)?;
+    let path = root.join(fork::DOC);
+    fork::drop_replaced(&mut doc, &own);
     let menus = menu_sources(&root.join("crates/ui-egui/src"))?;
     let engine = registry("commands")?;
     let ui: BTreeSet<String> = ui_command_ids(&menus).into_iter().collect();
     let mut commands = engine.clone();
     commands.extend(ui.iter().cloned());
     let controls = registry("controls")?;
-    let mut problems = check(&doc, &commands, &controls, |p| {
+    let file_lines = |p: &str| {
         let full = root.join(p);
         if full.is_dir() { Some(0) } else { std::fs::read_to_string(full).ok().map(|s| s.lines().count()) }
-    });
+    };
+    let mut problems = check(&doc, &commands, &controls, file_lines);
+    problems.extend(fork::problems(&own, &commands, &controls, &engine, &ui, file_lines));
     let gaps = std::fs::read_to_string(root.join(GAPS)).map_err(|e| format!("{GAPS}: {e}"))?;
     problems.extend(check_gaps(&gaps));
     problems.extend(check_headers(root)?);
     problems.extend(check_headless(&doc, &engine, &ui));
+    let doc = fork::joined(doc, own);
 
     let table = format!("{}\n{}\n", summary_table(&doc), headless_line(&doc, &engine, &ui));
     println!("Lightroom parity ({DOC}): {} rows, {} references\n", doc.rows.len(), doc.refs.len());
     print!("{table}");
     if write {
-        let new = with_summary(&md, &table).ok_or_else(|| format!("{DOC}: summary markers `{BEGIN}` … `{END}` not found"))?;
+        let new = with_summary(&md, &table).ok_or_else(|| format!("{}: summary markers `{BEGIN}` … `{END}` not found", fork::DOC))?;
         if new != md {
             std::fs::write(&path, new).map_err(|e| format!("{}: {e}", path.display()))?;
-            println!("\nupdated the summary in {DOC}");
+            println!("\nupdated the summary in {}", fork::DOC);
         }
     } else if with_summary(&md, &table).is_some_and(|new| new != md) {
-        println!("\nnote: the summary in {DOC} is stale — run `cargo xtask parity --write`");
+        println!("\nnote: the summary in {} is stale — run `cargo xtask parity --write`", fork::DOC);
     }
     // Ids from the local Lightroom reference that have no row yet (plan/ is local-only, so only a warning).
     let catalog = root.join("plan/lightroom/03-feature-catalog.md");

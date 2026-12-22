@@ -7,7 +7,8 @@
 # A pull request tests only the crates it can affect (fork/affected.py: the changed crates and every crate that
 # depends on them); a push to `custom` tests the whole workspace. The slowest crate's tests are split over the last
 # groups, one shard each (SHARDS in fork/affected.py, run by fork/skip-known-failures.sh), and the other crates over
-# the first groups by about equal test time; group 1 also runs fmt, clippy, layers, assets, parity and the wasm check. The tests run with
+# the first groups by about equal test time; group 1 also runs fmt, clippy, layers, assets, parity, the wasm check and
+# fork/official-files.py (the fork's text and list entries stay out of official's files). The tests run with
 # `cargo test`, not nextest: the demo library's scenes are cached per process, and nextest regenerates them for
 # every test (much slower for the ui-egui tests).
 #
@@ -71,6 +72,7 @@ $name: $(( $(date +%s) - t0 )) s"
 # shellcheck disable=SC2086
 if [ "$ONEOFF" = 1 ]; then
   step affected-tests python3 -I fork/test_affected.py
+  step official-files python3 -I fork/official-files.py --check
   step fmt cargo fmt --all -- --check
   if [ "$RUST" = 1 ]; then
     step clippy cargo clippy $CLIPPY_ARGS --all-targets --keep-going -- -D warnings

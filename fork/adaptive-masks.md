@@ -77,11 +77,11 @@ Mac only, like every fork feature.
   calls `adaptive.stop()`.
 - `crates/engine/src/cmd.rs`: `mod adaptive`, its specs.
 - `crates/ui-egui/src/app.rs` (`ai_mask_detail`): repaints while `adaptive_busy`. `crates/ui-egui/src/headless.rs`
-  (`busy`): `ui.settle` waits for it too. `crates/ui-egui/src/export_task.rs` (`start`): refuses while photos wait. `crates/ui-egui/locales/*.json`: two
+  (`busy`): `ui.settle` waits for it too. `crates/ui-egui/src/export_task.rs` (`start`): refuses while photos wait. `crates/ui-egui/locales/fork/*.json`: two
   strings.
 - Fork files of other features: `crates/engine/src/select_people.rs` (`people_find_under`, the row under the batch;
   `rebase.rs` is gone: its drawing is `adaptive::people_found`), `fork/select-people.md`.
-- `docs/parity-checklist.md` (LR-MASK-UPDATE, LR-MASK-ADAPTIVE, LR-PRE-ADAPTIVE), `docs/target-app-parity.md`.
+- `fork/parity-checklist.md` (LR-MASK-UPDATE, LR-MASK-ADAPTIVE, LR-PRE-ADAPTIVE), `docs/target-app-parity.md`.
 
 ## Tests
 

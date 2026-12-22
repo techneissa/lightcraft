@@ -14,7 +14,7 @@ Slider strength audit: a measurement harness and `docs/slider-strength.md` for e
 
 ## Hooks in official files
 
-`pipeline/src/local.rs` (`nr_keep`), `pipeline/src/finish.rs` (`sharpen_mix`, `SHARPEN_GAIN_V3`), `gpu/src/wgsl/map.wgsl` (`nr_lum`), `gpu/src/wgsl/finish.wgsl`, `gpu/src/params.rs` (`SHARPEN_DETAIL`), `gpu/src/render.rs`, `pipeline/src/lib.rs` (`mod`), `docs/parity-checklist.md`, `docs/gaps.md`
+`pipeline/src/local.rs` (`nr_keep`), `pipeline/src/finish.rs` (`sharpen_mix`, `SHARPEN_GAIN_V3`), `gpu/src/wgsl/map.wgsl` (`nr_lum`), `gpu/src/wgsl/finish.wgsl`, `gpu/src/params.rs` (`SHARPEN_DETAIL`), `gpu/src/render.rs`, `pipeline/src/lib.rs` (`mod`), `fork/parity-checklist.md`, `docs/gaps.md`
 
 ## Tests
 
