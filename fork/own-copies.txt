@@ -1,0 +1,2 @@
+# Official files the fork keeps its own copy of, one per line: <official's file> <the fork's file>
+# `fork/upstream.py check` prints what an update changed in the official one, so that the fork's can take it too.
