@@ -1405,12 +1405,12 @@ fn loupe_shows_superseded_drafts_newer_than_its_pixels_during_a_drag() {
     assert!(app.renderer.is_pending(Slot::Main));
     assert_eq!(
         app.renderer.textures[&Slot::Main].look,
-        Some((geometry_look(&lightcraft_develop::DevelopSettings::default()), true)),
+        Some(Look::of(&lightcraft_develop::DevelopSettings::default(), true)),
         "colour-only superseded pixels retain their geometry"
     );
-    let current_look = geometry_look(&last.settings);
+    let current_look = Look::of(&last.settings, true);
     finish(&mut app, &work, &ctx, Slot::Main, last.run());
-    assert_eq!(app.renderer.textures[&Slot::Main].look, Some((current_look, true)));
+    assert_eq!(app.renderer.textures[&Slot::Main].look, Some(current_look));
     assert_eq!(app.renderer.textures.get(&Slot::Main).map(|t| t.key), Some(keys[2]));
     // a draft older than the pixels shown never replaces them
     finish(&mut app, &work, &ctx, Slot::Main, second.run());
@@ -1423,21 +1423,21 @@ fn loupe_shows_superseded_drafts_newer_than_its_pixels_during_a_drag() {
 fn superseded_crop_keeps_its_own_geometry_instead_of_the_latest_requests() {
     let (mut app, work, ctx) = fixture();
     let old = app.session.loupe_job(PhotoId(1), 8, 8, true).unwrap().draft();
-    let old_look = geometry_look(&old.settings);
+    let old_look = Look::of(&old.settings, true);
     app.renderer.request(Slot::Main, old, 100);
     let (_, old) = take_job(&work);
     let mut settings = lightcraft_develop::DevelopSettings::default();
     settings.crop.geometry.rect = lightcraft_geom::Rect::new(0.0, 0.0, 0.5, 1.0);
-    let new_look = geometry_look(&settings);
+    let new_look = Look::of(&settings, true);
     app.session.catalog.apply(Op::SetDevelop { id: PhotoId(1), settings: Arc::new(settings), label: "crop".into(), edited: None }).unwrap();
     let current = app.session.loupe_job(PhotoId(1), 8, 8, true).unwrap().draft();
     app.renderer.request(Slot::Main, current, 100);
     let (_, current) = take_job(&work);
     finish(&mut app, &work, &ctx, Slot::Main, old.run());
-    assert_eq!(app.renderer.textures[&Slot::Main].look, Some((old_look, true)));
+    assert_eq!(app.renderer.textures[&Slot::Main].look, Some(old_look));
     assert_ne!(old_look, new_look);
     finish(&mut app, &work, &ctx, Slot::Main, current.run());
-    assert_eq!(app.renderer.textures[&Slot::Main].look, Some((new_look, true)));
+    assert_eq!(app.renderer.textures[&Slot::Main].look, Some(new_look));
 }
 
 #[test]
@@ -1447,13 +1447,13 @@ fn hidden_grading_keeps_the_completed_textures_geometry_identity() {
     settings.grading.shadows.sat = 40.0;
     settings.crop.geometry.rect = lightcraft_geom::Rect::new(0.1, 0.2, 0.8, 0.7);
     app.session.catalog.apply(Op::SetDevelop { id: PhotoId(1), settings: Arc::new(settings.clone()), label: "grade".into(), edited: None }).unwrap();
-    let expected = geometry_look(&settings);
+    let expected = Look::of(&settings, true);
     let job = app.session.loupe_job(PhotoId(1), 8, 8, true).unwrap().with_hidden_grading([true, false, false]);
     assert_ne!(job.settings.hash64(), settings.hash64(), "the view really hides a nonzero wheel");
     app.renderer.request(Slot::Main, job, 100);
     let (slot, job) = take_job(&work);
     finish(&mut app, &work, &ctx, slot, job.run());
-    assert_eq!(app.renderer.textures[&Slot::Main].look, Some((expected, true)));
+    assert_eq!(app.renderer.textures[&Slot::Main].look, Some(expected));
 }
 
 #[test]

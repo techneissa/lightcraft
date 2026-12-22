@@ -940,22 +940,6 @@ pub(super) fn dim_outside_box(photo: [Pos2; 4], bx: Rect, color: Color32) -> egu
     mesh
 }
 
-/// The photo's texture turned by `angle` about its centre (the Lightroom-style crop: the image
-/// turns, the frame around it stays put). The corners may reach past `r`; the caller clips.
-pub(super) fn draw_rotated_image(p: &egui::Painter, tex: egui::TextureId, r: Rect, angle: f64) {
-    let c = r.center();
-    let xf = Affine::rotate_about(angle.to_radians(), Point::new(c.x as f64, c.y as f64));
-    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
-    let uvs = [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)];
-    let mut mesh = egui::Mesh::with_texture(tex);
-    for (q, uv) in corners.into_iter().zip(uvs) {
-        let m = xf.apply(Point::new(f64::from(q.x), f64::from(q.y)));
-        mesh.vertices.push(egui::epaint::Vertex { pos: pos2(m.x as f32, m.y as f32), uv, color: Color32::WHITE });
-    }
-    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
-    p.add(egui::Shape::mesh(mesh));
-}
-
 /// How far `q` is from the segment `a`–`b` (screen pixels): the click that selects a guide.
 fn point_segment_dist(q: Pos2, a: Pos2, b: Pos2) -> f32 {
     let ab = b - a;

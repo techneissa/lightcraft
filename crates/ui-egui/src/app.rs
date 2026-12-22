@@ -563,8 +563,13 @@ impl LightcraftApp {
         }
         // the photos a rating, flag or label command acts on, read before it moves the selection on
         let cull_targets = cull_toast::targets(self, id, &params);
+        let first_crop = self.active_crop_untouched();
+        let params = self.with_tool_ratio(id, params);
         let r = self.session.execute(id, &params).map_err(CommandError::from);
         self.after_command(id, &params, &r);
+        if r.is_ok() && first_crop && params.get("initialAspect").is_some() && !self.active_crop_untouched() {
+            self.picked_aspect_follows_to_active();
+        }
         if r.is_ok()
             && let Some(targets) = cull_targets
             && let Some((text, color)) = cull_toast::feedback(self, id, &params, &targets)
@@ -773,6 +778,56 @@ impl LightcraftApp {
             }
             _ => None,
         }
+    }
+
+    fn active_crop_untouched(&self) -> bool {
+        self.session.active().and_then(|id| self.session.develop_of(id)).is_some_and(|d| d.crop == lightcraft_develop::Crop::default())
+    }
+
+    /// `params` of a command that turns or picks a crop by itself, with the ratio the crop tool shows for a photo that has
+    /// no crop yet: that ratio belongs to the tool until a crop is stored, and a crop stored without it read as Free with
+    /// its lock open (issue #568). From a button, a shortcut or a control request alike.
+    fn with_tool_ratio(&self, id: &str, mut params: Value) -> Value {
+        let ratio = match &self.ui.crop_default_aspect {
+            // (a film frame has a shape of its own: only a ratio someone chose is cut from it)
+            None if id == "crop.toFilmFrame" => return params,
+            None => Value::String("original".into()),
+            Some(free) if free == "free" => return params,
+            // (a value no crop takes, from a settings file edited by hand, is no ratio)
+            Some(ratio @ Value::Array(a)) => match a.as_slice() {
+                [w, h] if lightcraft_engine::cmd::crop_aspects::valid_ratio(w.as_f64().unwrap_or(0.0), h.as_f64().unwrap_or(0.0)) => ratio.clone(),
+                _ => return params,
+            },
+            Some(ratio) => ratio.clone(),
+        };
+        // (a drag on the photo has already given its crop the ratio: `begin_crop`)
+        if self.gesture.is_some() {
+            return params;
+        }
+        let given = |k: &str| params.get(k).is_some_and(|v| !v.is_null());
+        match id {
+            "crop.straighten" | "crop.autoStraighten" | "crop.applySuggestion" | "crop.toFilmFrame" if !given("initialAspect") => {
+                if params.is_null() {
+                    params = Value::Object(Default::default());
+                }
+                if let Some(p) = params.as_object_mut() {
+                    p.insert("initialAspect".into(), ratio);
+                }
+            }
+            "crop.suggest" if !given("aspect") => {
+                if let (Some(preview), Some(p)) = (self.crop_tool_preview(), params.as_object_mut())
+                    && let Some((w, h)) = self.session.active().and_then(|id| self.session.catalog.photo(id)).map(|p| {
+                        let (w, h) = (f64::from(p.width.max(1)), f64::from(p.height.max(1)));
+                        if p.develop.orientation.swaps_axes() { (h, w) } else { (w, h) }
+                    })
+                {
+                    let r = preview.rect_px(w, h);
+                    p.insert("aspect".into(), serde_json::json!([r.width(), r.height()]));
+                }
+            }
+            _ => {}
+        }
+        params
     }
 
     /// The box the crop tool shows on an untouched photo with a remembered ratio (issue #3029): fitted

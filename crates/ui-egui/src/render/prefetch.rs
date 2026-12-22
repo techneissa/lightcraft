@@ -9,7 +9,7 @@ use lightcraft_catalog::PhotoId;
 use lightcraft_engine::media::{QuickSource, RenderJob, RenderResult};
 use lightcraft_preview::Hash128;
 
-use super::{Finished, Renderer, Requested, Slot, geometry_look, render_subject};
+use super::{Finished, Look, Renderer, Requested, Slot, render_subject};
 
 /// The longest the loupe waits for a prefetch of its photo that is running (s): one still running after that is held
 /// up (at the memory gate, on a slow drive) or far slower than a render of the loupe's own, which then starts.
@@ -104,10 +104,7 @@ impl Renderer {
         self.pending.insert(slot, (job.key, priority));
         job.request_id = lightcraft_preview::next_tick();
         let job = job.with_stop(stop.clone());
-        self.requests.insert(
-            slot,
-            Requested { look: Some((geometry_look(&job.settings), job.request.apply_crop)), id: job.request_id, source: Some(job.origin.clone()) },
-        );
+        self.requests.insert(slot, Requested { look: Some(Look::of_job(&job)), id: job.request_id, source: Some(job.origin.clone()) });
         let key = job.key;
         #[cfg(test)]
         {

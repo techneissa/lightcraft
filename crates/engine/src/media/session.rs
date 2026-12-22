@@ -219,8 +219,15 @@ impl crate::Session {
         let source_key = super::quick::source_identity(&p);
         let decoder = render_interpretation(&p);
         // Temporary "before" settings must not replace the photo's cached develop hash.
-        let settings_hash =
-            if before { settings.hash64() ^ crate::files::render_key(&settings) } else { self.media.settings_hashes.get(id, &settings) };
+        // the whole photo, uncropped (the Crop tool): the crop changes none of its pixels, so it is no part of the render
+        let (shown, settings_hash) = if before {
+            let shown = if apply_crop { None } else { super::settings_hash::uncropped(&settings) }.map_or_else(|| settings.clone(), Arc::new);
+            let hash = shown.hash64() ^ crate::files::render_key(&shown);
+            (shown, hash)
+        } else {
+            let uncropped = if apply_crop { None } else { self.media.uncropped.of(id, &settings) };
+            uncropped.unwrap_or_else(|| (settings.clone(), self.media.settings_hashes.get(id, &settings)))
+        };
         // AI Defringe's correction, when it is on and made: its key is part of the render's
         let ai_defringe = if before { None } else { self.aidefringe_for_render(&p, &settings, false).ok().flatten() };
         let salt = denoise_salt ^ self.lama.cache_salt(&settings) ^ ai_defringe.as_ref().map_or(0, |a| a.key().rotate_left(11));
@@ -300,7 +307,7 @@ impl crate::Session {
             source,
             origin: p.source.clone(),
             info: SourceInfo { retouch: faces, relight: relight_in, ..self.media.with_profiles_for(&p, source_info(&p)) },
-            settings,
+            settings: shown,
             request,
             key,
             cache,
@@ -790,6 +797,15 @@ impl crate::Session {
     pub fn settings_hash(&mut self, id: PhotoId) -> Option<u64> {
         let p = self.catalog.photo(id)?;
         Some(self.media.settings_hashes.get(id, &p.develop))
+    }
+
+    /// [`Self::settings_hash`] of what a view of photo `id` shows: without the crop, its crop is no part of it.
+    pub fn view_settings_hash(&mut self, id: PhotoId, with_crop: bool) -> Option<u64> {
+        if with_crop {
+            return self.settings_hash(id);
+        }
+        let uncropped = self.media.uncropped.of(id, &self.catalog.photo(id)?.develop);
+        uncropped.map(|(_, hash)| hash).or_else(|| self.settings_hash(id))
     }
 
     /// `profile_salt`: [`MediaCache::camera_profile_salt`] of the photo's profile (0 keeps every other photo's key).

@@ -45,7 +45,7 @@ fn size_of(h: &Headless) -> (f32, f32) {
 /// Geometry must follow the edit immediately, independently of renderer throughput.
 #[test]
 fn a_pending_crop_or_rotation_does_not_reuse_the_old_textures_aspect() {
-    use crate::render::{RenderOffload, Slot, Tex, geometry_look};
+    use crate::render::{Look, RenderOffload, Slot, Tex};
     use crate::state::{RightPanel, Zoom};
 
     struct Held;
@@ -66,12 +66,12 @@ fn a_pending_crop_or_rotation_does_not_reuse_the_old_textures_aspect() {
     h.step();
     h.app.ui.zoom = Zoom::Percent(100.0);
     let id = h.app.session.active().expect("fixture photo");
-    let old_look = geometry_look(&h.app.session.develop_of(id).expect("settings"));
+    let old_look = Look::of(&h.app.session.develop_of(id).expect("settings"), true);
     let tex = h.view.ctx.load_texture("old loupe", egui::ColorImage::filled([4, 3], egui::Color32::BLACK), Default::default());
     h.app.renderer.textures.insert(
         Slot::Main,
         Tex {
-            look: Some((old_look, true)),
+            look: Some(old_look),
             key: 0,
             photo: id,
             tex,
@@ -99,7 +99,7 @@ fn a_pending_crop_or_rotation_does_not_reuse_the_old_textures_aspect() {
         h.step();
         let shown = h.app.image_rect.expect("loupe geometry");
         assert!((shown.size() - expected).abs().max_elem() < 0.01, "pending edit: {shown:?}, expected {expected:?}");
-        assert_eq!(h.app.renderer.textures[&Slot::Main].look, Some((old_look, true)), "old pixels remain visible");
+        assert_eq!(h.app.renderer.textures[&Slot::Main].look, Some(old_look), "old pixels remain visible");
         assert!(h.app.renderer.is_pending(Slot::Main), "the edited render is still pending");
     }
     // Crop mode shows the full oriented image; leaving it must immediately restore the crop.
@@ -113,9 +113,9 @@ fn a_pending_crop_or_rotation_does_not_reuse_the_old_textures_aspect() {
     assert!((h.app.image_rect.expect("restored crop geometry").size() - egui::vec2(16.0, 32.0)).abs().max_elem() < 0.01);
     // An actual current-settings render can still correct metadata that differs from the
     // decoded image (unsupported RAWs may provide only a differently cropped embedded JPEG).
-    let current = geometry_look(&h.app.session.develop_of(id).expect("settings"));
+    let current = Look::of(&h.app.session.develop_of(id).expect("settings"), true);
     let tex = h.app.renderer.textures.get_mut(&Slot::Main).expect("old texture");
-    tex.look = Some((current, true));
+    tex.look = Some(current);
     tex.size = [16, 48];
     h.step();
     let shown = h.app.image_rect.expect("current render geometry");
