@@ -11,7 +11,8 @@ takes another worktree's finished crate for this one's. This script:
 3. turns on the features the whole app uses for the crates named with -p, as Fork CI does. `--no-default-features`
    and `--all-features` switch that off;
 4. on a Mac, leaves out the tests known to fail there (fork/known_failures_mac.py) and says how many;
-5. runs at low priority, with 4 compile jobs (CARGO_BUILD_JOBS overrides).
+5. runs at low priority, with 4 compile jobs (CARGO_BUILD_JOBS overrides). The full check, `xtask ci`, has the Mac's
+   number of jobs, and is stopped after FULL_CHECK_MINUTES.
 
 A program it built lies in the slot, and the next agent may replace it: start it with `fork/cargo.sh run`.
 Tests: `python3 -I fork/test_build_slot.py`.
@@ -29,6 +30,9 @@ from pathlib import Path
 
 SLOTS = 3
 JOBS = "4"
+# The longest of the 25 full checks that ended by themselves took 55 minutes, on a busy Mac; most took 10 to 25. A third
+# on top is room for a worse day. A check that needs more hangs, or shares the Mac with too much.
+FULL_CHECK_MINUTES = 75
 RESTED = 1800  # seconds: a slot unused for so long goes to another worktree before an empty slot is filled
 NOTE = ".last-worktree"
 HELD = "FORK_BUILD_SLOT"  # set for cargo and what it starts, so a nested call uses the slot it is in
@@ -157,12 +161,20 @@ def folder_of(args):
     return Path(".")
 
 
-def run(cmd, env, *keep):
-    """Runs cargo, passes on a stop signal, and returns its exit code."""
-    child = subprocess.Popen(cmd, env=env, preexec_fn=lambda: os.nice(10), pass_fds=[f.fileno() for f in keep])
+def run(cmd, env, *keep, minutes=None):
+    """Runs cargo and returns its exit code. A stop signal, or the end of `minutes`, stops cargo and all it started."""
+    child = subprocess.Popen(
+        cmd, env=env, preexec_fn=lambda: os.nice(10), pass_fds=[f.fileno() for f in keep], start_new_session=True
+    )
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
-        signal.signal(s, lambda n, _frame: child.send_signal(n))
-    code = child.wait()
+        signal.signal(s, lambda n, _frame: os.killpg(child.pid, n))
+    try:
+        code = child.wait(minutes and minutes * 60)
+    except subprocess.TimeoutExpired:
+        os.killpg(child.pid, signal.SIGKILL)
+        child.wait()
+        say(f"stopped after {minutes:g} minutes, the limit of the full check; it has no result")
+        return 124
     return 128 - code if code < 0 else code
 
 
@@ -180,8 +192,10 @@ def main(args):
     with lock:
         refresh(root, slot, me)
         env[HELD] = env["CARGO_TARGET_DIR"] = str(slot)
-        env.setdefault("CARGO_BUILD_JOBS", JOBS)
-        code = run(["cargo", *with_features(root, args)], env, lock)
+        full = args[:2] == ["xtask", "ci"]
+        if not full:
+            env.setdefault("CARGO_BUILD_JOBS", JOBS)
+        code = run(["cargo", *with_features(root, args)], env, lock, minutes=FULL_CHECK_MINUTES if full else None)
         fcntl.flock(lock, fcntl.LOCK_UN)  # also for a program cargo left running
         return code
 

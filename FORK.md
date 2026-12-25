@@ -39,8 +39,8 @@ parallel branches made each other conflict about six times in one evening).
    No help line under a setting, toggle or button whose label already says what it does; a needed one is one short
    sentence (techneissa, 2026-10-29: Settings had grown long with lines that repeated their labels).
 3. Add tests, and their command in a new file `fork/tests.d/<slug>.txt` (one command per line). Check them as
-   [fork/checks.md](fork/checks.md) says: on this Mac only the touched tests, clippy and fmt, never
-   `cargo xtask ci` or `ci --quick`; the full suite runs on GitHub (Fork CI).
+   `AGENTS.md` (Working on the fork) says: only the touched tests, clippy and fmt; whoever merges the batch runs the
+   full check once ([fork/checks.md](fork/checks.md)).
 4. Write `fork/<slug>.md` with the headings What it does / Branch / Own files / Hooks in official files / Tests
    / When upstream merges (the last only for a feature that took an upstream PR early). Under the title, a line
    `List: <one-line summary>.` (end it with the branch name) is the feature's line in the list. For What's New and the tracker, two

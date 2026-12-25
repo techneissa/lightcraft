@@ -92,9 +92,9 @@ Lessons: docs/agent/lessons.md (orchestrators and solo sessions read it at start
 `custom` is the working branch; `mine/custom` is its copy on GitHub. A change is checked in three steps:
 1. `fork/cargo.sh clippy -p <crate> --all-targets -- -D warnings`
 2. `fork/cargo.sh test -p <crate> --lib <module or test name>` for the area you touched
-3. `fork/cargo.sh xtask ci --quick` once per round, before committing. It measures against `mine/custom`, so it covers only your unpushed and uncommitted changes (`--base REF` overrides).
+3. The full check, `fork/cargo.sh xtask ci --quick`, once per batch: on `custom`, after the batch's branches are merged, before the push. It measures against `mine/custom`, so it covers only what is not pushed yet (`--base REF` overrides).
 
-Agents (lanes) on the fork run steps 1 and 2 only. Step 3 runs once per batch, on `custom`, after the batch's branches are merged: any change to `ui-egui` makes it run that crate's ~2,400 tests.
+Agents (lanes) run steps 1 and 2 only; whoever merges the batch runs step 3. It takes 10 to 55 minutes, because any change to `ui-egui` runs that crate's ~2,400 tests. Start it as a background command with a timeout of 80 minutes (`4800000`): `fork/cargo.sh` stops it by itself after 75, and a stopped check has no result. While another project builds on this Mac, run it on GitHub instead: push the batch as a branch, then `gh workflow run "Fork CI" -R techneissa/lightcraft --ref <branch>`.
 
 **Quick changes.** When techneissa calls a change quick or fast, the lane reads only the files the brief names, takes no pictures, runs `fork/cargo.sh check -p <crate>`, `cargo fmt` and only the tests it adds or changes, once, then opens the PR without waiting for CI. A full lane run costs about 40 minutes for a five-minute edit.
 

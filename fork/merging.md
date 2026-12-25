@@ -15,7 +15,7 @@ In the app's repo, on `custom` with nothing uncommitted. Each step prints what i
    `Cargo.toml`: fix it, then `python3 -I fork/upstream.py settle`.
 3. `python3 -I fork/upstream.py check`: markers, lost tests, the lock's craft-libs source, what official changed in the
    files the fork keeps its own copy of ([own-copies.txt](own-copies.txt)) and in tracker rows it has its own version of.
-4. Build and test (`cargo xtask ci --quick`), then `python3 -I fork/upstream.py finish`: one merge commit in place of all the
+4. Build and test (the full check, `fork/cargo.sh xtask ci --quick`, [checks.md](checks.md)), then `python3 -I fork/upstream.py finish`: one merge commit in place of all the
    work in between, with the same files.
 5. `git switch custom && git merge --ff-only merge/upstream-<date>`, then push.
 
