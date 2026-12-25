@@ -524,7 +524,7 @@ impl Field {
         let [x, y, z] = crate::kinds::sun_vector(sun.azimuth, sun.elevation);
         let long = self.width.max(self.height) as f32;
         let (w, h) = (self.width.max(1) as f32, self.height.max(1) as f32);
-        (z >= AHEAD).then(|| (0.5 + x / z / LENS * long / w, 0.5 + y / z / LENS * long / h))
+        (z >= AHEAD).then_some((0.5 + x / z / LENS * long / w, 0.5 + y / z / LENS * long / h))
     }
 
     /// Where the rays of a light shining as `sun` says centre when they aren't placed (normalized photo coordinates): for the

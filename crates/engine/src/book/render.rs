@@ -92,7 +92,7 @@ pub fn prepare(session: &mut Session, book: &Book) -> Result<BookJob, String> {
     let aspect = |photo: u64| {
         let p = session.catalog.photo(PhotoId(photo))?;
         let (w, h) = output_size(p, &ExportOptions::default());
-        (w > 0 && h > 0).then(|| w as f64 / h as f64)
+        (w > 0 && h > 0).then_some(w as f64 / h as f64)
     };
     let (settings, _) = print_settings(book, &aspect)?;
     let ppi = f64::from(settings.job.effective_ppi());

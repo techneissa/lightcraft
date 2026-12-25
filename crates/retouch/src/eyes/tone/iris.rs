@@ -322,5 +322,5 @@ fn from_mask(e: &Eye, mask_at: &dyn Fn(f64, f64) -> f32) -> Option<((f64, f64), 
             hi = hi.max(a);
         }
     }
-    (sw > 0.0 && hi > lo).then(|| ((sx / sw, sy / sw), (hi - lo) / 2.0 * e.half))
+    (sw > 0.0 && hi > lo).then_some(((sx / sw, sy / sw), (hi - lo) / 2.0 * e.half))
 }

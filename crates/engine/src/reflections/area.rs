@@ -128,7 +128,7 @@ pub fn bounds(alpha: &Plane, min: f32) -> Option<[f64; 4]> {
             }
         }
     }
-    (x1 > x0 && y1 > y0).then(|| [x0 as f64 / w as f64, y0 as f64 / h as f64, x1 as f64 / w as f64, y1 as f64 / h as f64])
+    (x1 > x0 && y1 > y0).then_some([x0 as f64 / w as f64, y0 as f64 / h as f64, x1 as f64 / w as f64, y1 as f64 / h as f64])
 }
 
 /// The crop a model sees for `region` on a `w × h` source: the region's box and [`CONTEXT`] around it, in pixels.

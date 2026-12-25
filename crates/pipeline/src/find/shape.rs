@@ -142,7 +142,7 @@ impl Component {
                 sy += y as f64 + 0.5;
             }
         }
-        (n > 0).then(|| Component { mask, pixels: n, bbox: [x0, y0, x1, y1], centroid: (sx / n as f64, sy / n as f64) })
+        (n > 0).then_some(Component { mask, pixels: n, bbox: [x0, y0, x1, y1], centroid: (sx / n as f64, sy / n as f64) })
     }
 }
 

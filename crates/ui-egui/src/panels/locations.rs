@@ -61,7 +61,7 @@ pub fn controls(app: &mut LightcraftApp, ui: &mut egui::Ui, has_gps: bool) {
     if let Some(task) = task {
         ui.label(format!("{} · {} / {}", crate::i18n::tr("Filling places"), task.done, task.total));
         // (named after its task for screen readers; a segment sweeps while the amount of work isn't known)
-        let fraction = (task.total > 0).then(|| (task.done as f64 / task.total as f64) as f32);
+        let fraction = (task.total > 0).then_some((task.done as f64 / task.total as f64) as f32);
         let bar = crate::progress::Progress::new(fraction)
             .width(ui.available_width())
             .dimmed(task.cancelling)

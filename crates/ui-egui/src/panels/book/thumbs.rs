@@ -25,7 +25,7 @@ pub(super) enum Show {
 pub(super) fn aspect(app: &LightcraftApp, id: PhotoId) -> Option<f64> {
     let photo = app.session.catalog.photo(id)?;
     let (w, h) = output_size(photo, &ExportOptions::default());
-    (w > 0 && h > 0).then(|| w as f64 / h as f64)
+    (w > 0 && h > 0).then_some(w as f64 / h as f64)
 }
 
 fn to_screen(r: &Inches, page: Rect, scale: f32) -> Rect {

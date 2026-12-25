@@ -468,5 +468,5 @@ fn sub(a: P, b: P) -> P {
 
 fn unit(v: P) -> Option<P> {
     let l = (v.0 * v.0 + v.1 * v.1).sqrt();
-    (l.is_finite() && l > 1e-9).then(|| (v.0 / l, v.1 / l))
+    (l.is_finite() && l > 1e-9).then_some((v.0 / l, v.1 / l))
 }

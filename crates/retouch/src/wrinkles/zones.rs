@@ -96,7 +96,7 @@ fn axes(ctx: &FaceCtx<'_>) -> Option<(P, P)> {
     let (dx, dy) = (l.0 - r.0, l.1 - r.1);
     let len = (dx * dx + dy * dy).sqrt();
     let (a, b) = (pt(107)?, pt(336)?);
-    (len.is_finite() && len > 1e-9).then(|| ((dx / len, dy / len), ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)))
+    (len.is_finite() && len > 1e-9).then_some(((dx / len, dy / len), ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)))
 }
 
 /// The zone a region of `area` stands for (the regions come in [`areas::regions`]' order and shapes).

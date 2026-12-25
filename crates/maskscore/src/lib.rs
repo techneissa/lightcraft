@@ -222,7 +222,7 @@ fn gaps_kept(pred: &[bool], truth: &[bool], w: usize, h: usize, ignored: &dyn Fn
         all += gap.len();
         kept += gap.iter().filter(|&&i| !pred.get(i).copied().unwrap_or(false)).count();
     }
-    (all > 0).then(|| kept as f64 / all as f64)
+    (all > 0).then_some(kept as f64 / all as f64)
 }
 
 /// The squared Euclidean distance of every pixel to the nearest `target` pixel (infinite when there is none). Exact,
