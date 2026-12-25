@@ -10,7 +10,8 @@ takes another worktree's finished crate for this one's. This script:
    repo's own crates again. The outside libraries (most of the work) stay built;
 3. turns on the features the whole app uses for the crates named with -p, as Fork CI does. `--no-default-features`
    and `--all-features` switch that off;
-4. runs at low priority, with 4 compile jobs (CARGO_BUILD_JOBS overrides).
+4. on a Mac, leaves out the tests known to fail there (fork/known_failures_mac.py) and says how many;
+5. runs at low priority, with 4 compile jobs (CARGO_BUILD_JOBS overrides).
 
 A program it built lies in the slot, and the next agent may replace it: start it with `fork/cargo.sh run`.
 Tests: `python3 -I fork/test_build_slot.py`.
@@ -18,6 +19,7 @@ Tests: `python3 -I fork/test_build_slot.py`.
 
 import fcntl
 import os
+import platform
 import re
 import signal
 import subprocess
@@ -90,7 +92,8 @@ def take_slot(folder, me):
 def refresh(root, slot, me):
     """Makes cargo build this worktree's code when the slot holds another's."""
     note = slot / NOTE
-    if read_note(slot) == me:
+    last = read_note(slot)
+    if last == me:
         os.utime(note)
         return
     note.unlink(missing_ok=True)  # stopped halfway, the next call starts over
@@ -100,7 +103,8 @@ def refresh(root, slot, me):
         if name and os.path.isfile(path) and not os.path.islink(path):
             os.utime(path)
     note.write_text(me, encoding="utf-8")
-    say(f"{slot.name} held another worktree's code: this repo's crates are built again")
+    if last:
+        say(f"{slot.name} held another worktree's code: this repo's crates are built again")
 
 
 def packages(args):
@@ -132,6 +136,17 @@ def with_features(root, args):
     return [*own, "--features", features, *args[len(own):]] if features else args
 
 
+def leave_out_known_failures(root, env):
+    """Makes the list of known failures cargo's test runner, and refuses a list that grew."""
+    script = root / "fork/known_failures_mac.py"
+    if sys.platform != "darwin" or not script.exists():
+        return
+    if (check := subprocess.run([sys.executable, "-I", str(script), "--check"], check=False)).returncode:
+        sys.exit(check.returncode)
+    machine = {"arm64": "AARCH64"}.get(platform.machine(), "X86_64")
+    env[f"CARGO_TARGET_{machine}_APPLE_DARWIN_RUNNER"] = f"python3 -I {script}"
+
+
 def folder_of(args):
     """Where cargo looks for the repo: beside `--manifest-path`, else the current folder."""
     for i, a in enumerate(args):
@@ -156,6 +171,7 @@ def main(args):
         sys.exit("usage: fork/cargo.sh <cargo arguments>, for example: fork/cargo.sh test -p <crate> --lib <filter>")
     root = Path(git(folder_of(args), "rev-parse", "--show-toplevel").decode().strip()).resolve()
     env = dict(os.environ)
+    leave_out_known_failures(root, env)
     if env.get(HELD) and env.get("CARGO_TARGET_DIR") == env[HELD]:
         return run(["cargo", *with_features(root, args)], env)
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").decode().strip()

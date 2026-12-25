@@ -1,0 +1,2 @@
+# Tests that fail on a Mac every time, one per line: <package> <test path>. fork/cargo.sh leaves them out
+# (fork/known-failures.md). This list only shrinks: when a test passes, delete its line. Never add one.

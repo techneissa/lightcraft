@@ -1,15 +1,15 @@
 # Known failures
 
-### Known failures on this Mac (not caused by the fork)
+### Tests that always fail on a Mac
 
-- `accessibility::every_interactive_node_has_a_name_in_every_view_and_tool`: fails the same way on official `main`
-  (59a5d00c), with and without `CRAFT_FONTS_DIR=…/craft-fonts`: `No glyph for "▸" (U+25B8) in Proportional`, from the
-  "▸" in official strings such as the Reference-view message. Neither the bundled Inter nor craft-fonts has that glyph,
-  so the fonts cannot fix it. Official strings are left alone (changing them would conflict on every update); when
-  official fixes them, this note can go. Checked 2026-10-28. In the fork the test would also have failed on the top
-  bar's unnamed click area; that one is fixed (`panels/topbar.rs`).
-- `cargo xtask ci` stops at its `test` step because of it; run the rest by hand (`cargo xtask parity`, `layers`,
-  `assets`).
+`fork/known-failures-mac.txt` lists them: `<package> <test path>` on a line, with why above it. `fork/cargo.sh test` leaves
+them out and says how many, so a red test there is a new failure and nobody has to prove that it is not theirs
+([known_failures_mac.py](known_failures_mac.py)). To see whether one passes now, name it in full:
+`fork/cargo.sh test -p <package> --lib -- --exact <test path>`.
+
+The list only shrinks. `fork/cargo.sh` refuses to test, and Fork CI fails, when a line was added: a test that starts to fail
+is fixed. When a listed test passes, its line goes. A test that fails only now and then is no case for the list: it gets an
+issue.
 
 ### Accepted failures that Fork CI skips
 

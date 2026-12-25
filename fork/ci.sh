@@ -72,6 +72,8 @@ $name: $(( $(date +%s) - t0 )) s"
 # shellcheck disable=SC2086
 if [ "$ONEOFF" = 1 ]; then
   step affected-tests python3 -I fork/test_affected.py
+  step build-slot-tests python3 -I fork/test_build_slot.py
+  step mac-known-failures python3 -I fork/known_failures_mac.py --check
   step official-files python3 -I fork/official-files.py --check
   step fmt cargo fmt --all -- --check
   if [ "$RUST" = 1 ]; then
