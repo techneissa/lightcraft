@@ -79,3 +79,11 @@ The official project's own workflows (CI, CI (Windows), Windows ARM64, FreeBSD, 
 switched off in this fork, which only ships the Mac app;
 the official project runs them. A workflow the official project adds later starts switched on; switch it off
 in Actions unless it is wanted here.
+
+## No Mac was free
+
+GitHub gives a build up when it finds no Mac within 15 minutes; the run then fails without a single step. The workflow
+`.github/workflows/fork-build-again.yml` (Actions ▸ Fork build again) starts such a run again after ten minutes, at most four
+times, and only while it builds the newest commit of `custom` ([no-mac.py](no-mac.py)). It waits on a Linux machine. After
+that the run stays red: start it by hand (Actions ▸ Fork build ▸ Re-run). A build that had a Mac and failed is not started
+again: read its log.

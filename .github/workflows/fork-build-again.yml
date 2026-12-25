@@ -1,0 +1,34 @@
+# techneissa's fork only (see FORK.md): when GitHub had no free Mac for "Fork build", start that build again, up to four
+# times (fork/no-mac.py). It runs on a Linux machine, which is free for a public repo and nearly always there.
+name: Fork build again
+
+on:
+  workflow_run:
+    workflows: [Fork build]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+# One watcher per build: it stays with the build through its later tries.
+concurrency:
+  group: fork-build-again-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  again:
+    # never in the official repo, should this file ever travel upstream
+    if: github.repository == 'techneissa/lightcraft' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: custom
+          sparse-checkout: fork/no-mac.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: python3 -I fork/no-mac.py ${{ github.event.workflow_run.id }}
