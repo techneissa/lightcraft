@@ -5,6 +5,9 @@ set -u
 cd "$(dirname "$0")/.."
 failed=()
 run() { echo "==> $*"; "$@" || failed+=("$*"); }
+# every `cargo` below, in this file and in fork/tests.d/, is fork/cargo.sh
+cargo() { fork/cargo.sh "$@"; }
+export -f cargo
 
 run cargo test -p lightcraft-codecs --lib animated_gif
 run cargo test -p lightcraft-filepanel

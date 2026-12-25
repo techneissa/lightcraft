@@ -2,8 +2,8 @@
 
 Check in batches:
 - after each change, and once more at the end of the round: only the tests of the code it touched
-  (`cargo test -p <crate> <filter>`), `cargo clippy -p <crate> --all-targets -- -D warnings` for the crates it
-  touched, and `cargo fmt --all --check`;
+  (`fork/cargo.sh test -p <crate> <filter>`), `fork/cargo.sh clippy -p <crate> --all-targets -- -D warnings` for the
+  crates it touched, and `cargo fmt --all --check`;
 - a pull request waits for **`fork-gate`** (`fork-ci.yml`): it tests the changed crates and the crates that depend
   on them, on ten machines, and fails for any failing test or clippy warning in them
   ([fork/github-builds.md](github-builds.md)). Merge when `fork-gate` is green;
@@ -28,17 +28,18 @@ on `custom`.
 
 ## Faster builds on this Mac
 
-- **Build folder per lane slot.** The orchestrator gives each lane a slot, 1 to 3 (never two running lanes on one
-  slot). The lane builds with `CARGO_TARGET_DIR=$WORKSPACE/repos/lightcraft/target/lane-<slot>` (the main checkout's
-  `target`, outside the lane's worktree) and leaves the folder in place when it finishes, so the next lane on that slot
-  rebuilds only what changed. Cargo reuses a target folder across worktree paths. Measured on PhotoCraft (2026-11-02,
-  `cargo build -p photocraft`): a new worktree on a used slot recompiled 6 crates in 100 s, against 537 crates and
-  6 min in an empty folder (22 min with other work running); a one-file change, 10 s. Read-only reviews that must build use
-  `target/review`. Never delete a slot folder while a lane uses it.
+- **One way to build: `fork/cargo.sh`.** `fork/cargo.sh test -p <crate> --lib <filter>` in place of `cargo test …`; the
+  same for `clippy`, `check`, `build`, `run` and `xtask`. It takes one of three build folders (`target/slot-1` to
+  `slot-3` of the main checkout), holds it until cargo ends, and waits when all are taken. The outside libraries stay
+  built from task to task. When another worktree used the folder last, it has this repo's own crates built again, so a
+  test never runs another worktree's code. It adds the features the whole app uses (`lightcraft-engine/sam` and others),
+  which a plain `cargo test -p` leaves out. Nobody gives out slots, sets `CARGO_TARGET_DIR` or touches sources by hand.
+  Start a program it built with `fork/cargo.sh run`: the file in the slot may be replaced by the next task's.
+  How: [build_slot.py](build_slot.py); its test: `python3 -I fork/test_build_slot.py`.
 - **No sccache.** Tried and removed on 2026-11-02: a build in another target folder never hits the cache (0 of 49
   hits), and a cold cache made a build slower (46 s against 36 s for `lightcraft-pipeline`).
-- **Load is the biggest cost.** The same clean build takes about 6 min when little else runs and 22 min when much does: at most
-  3 lanes build at once.
+- **Load is the biggest cost.** The same clean build takes about 6 min when little else runs and 22 min when much does.
+  `fork/cargo.sh` builds at low priority with 4 jobs, and three builds at most run at once.
 - **Build only when it buys something** (techneissa, 2026-11-02): logic tests, AI model runs, and the round's pictures (one build at the end of a round, not after each change). Never rebuild just to see that a button or label is there. Small UI-only changes (a button, a label, hover text, a spacing nudge) are pushed without a local build or test run; `fork-gate` checks them.
 - **Batch the Mac's work.** After a single merge nothing builds or tests on the Mac (Fork CI checks `custom`). Once
   per batch of merges: `fork/sync-docs.py`, `fork/tests.sh` (the Mac-only tests), one push.

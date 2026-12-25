@@ -381,6 +381,7 @@ def main(argv=None):
     ap.add_argument("--full", action="store_true", help="test everything (a push to custom, or FORK_CI_FULL=1)")
     ap.add_argument("--part", default=f"1/{GROUPS}", help=f"N/T: the test group to print variables for (default 1/{GROUPS})")
     ap.add_argument("--metadata", help="read `cargo metadata` JSON from this file instead of running cargo")
+    ap.add_argument("--features-of", nargs="+", metavar="CRATE", help="print what `--features` takes for these crates (fork/build_slot.py)")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--sh", action="store_true", help="print shell variables for the group (fork/ci.sh)")
     mode.add_argument("--summary", action="store_true", help="print the whole plan, readable")
@@ -389,6 +390,9 @@ def main(argv=None):
     part, _, total = args.part.partition("/")
     part, total = int(part), int(total or GROUPS)
     pkgs = workspace_packages(load_metadata(args.metadata))
+    if args.features_of:
+        print(features_args([c for c in args.features_of if c in pkgs], pkgs).removeprefix("--features "))
+        return
     changed = parse_changed(sys.stdin.read())
     result = plan(changed, pkgs, wasm_set(pkgs, ROOT / "xtask/src/layers.rs"), total, force_full=args.full)
     if args.sh:

@@ -90,15 +90,15 @@ L0 `geom`, `color`, `raster`, `fetch`, `sysmem`, `wincolor` -> L1 `raw`, `codecs
 Lessons: docs/agent/lessons.md (orchestrators and solo sessions read it at start).
 
 `custom` is the working branch; `mine/custom` is its copy on GitHub. A change is checked in three steps:
-1. `cargo clippy -p <crate> --all-targets -- -D warnings`
-2. `cargo test -p <crate> --lib <module or test name>` for the area you touched
-3. `cargo xtask ci --quick` once per round, before committing. It measures against `mine/custom`, so it covers only your unpushed and uncommitted changes (`--base REF` overrides).
+1. `fork/cargo.sh clippy -p <crate> --all-targets -- -D warnings`
+2. `fork/cargo.sh test -p <crate> --lib <module or test name>` for the area you touched
+3. `fork/cargo.sh xtask ci --quick` once per round, before committing. It measures against `mine/custom`, so it covers only your unpushed and uncommitted changes (`--base REF` overrides).
 
 Agents (lanes) on the fork run steps 1 and 2 only. Step 3 runs once per batch, on `custom`, after the batch's branches are merged: any change to `ui-egui` makes it run that crate's ~2,400 tests.
 
-**Quick changes.** When techneissa calls a change quick or fast, the lane reads only the files the brief names, takes no pictures, runs `cargo check -p <crate>`, `cargo fmt` and only the tests it adds or changes, once, then opens the PR without waiting for CI. A full lane run costs about 40 minutes for a five-minute edit.
+**Quick changes.** When techneissa calls a change quick or fast, the lane reads only the files the brief names, takes no pictures, runs `fork/cargo.sh check -p <crate>`, `cargo fmt` and only the tests it adds or changes, once, then opens the PR without waiting for CI. A full lane run costs about 40 minutes for a five-minute edit.
 
-One agent builds at a time on this Mac. Every agent, in any worktree, uses the main checkout's build folder: `CARGO_TARGET_DIR=$WORKSPACE/repos/lightcraft/target`. The ~760 libraries are then built once and shared, and cargo makes a second build wait for the first instead of both fighting for the CPU.
+On a Mac every cargo command that builds goes through `fork/cargo.sh <cargo arguments>`, in every worktree and in the main checkout. It picks the build folder, makes sure the code tested is your own, and turns on the app's features; set no `CARGO_TARGET_DIR` yourself ([fork/checks.md](fork/checks.md)).
 
 Write long runs to a log file; never pipe them through `tail` or `head`.
 
