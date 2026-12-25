@@ -1,12 +1,11 @@
 # GitHub builds the app
 
-The workflow `.github/workflows/fork-build.yml` (Actions ▸ Fork build) builds on every push to `custom` and
-on Mondays at 08:17, and runs by hand. On Monday, and on a hand run with the box **merge** ticked, it first merges the
-official update into `custom` the same way the script does (a push never merges: the official update comes once a
-week, techneissa, 2026-11-05). Then it builds the Mac app, and
+The workflow `.github/workflows/fork-build.yml` (Actions ▸ Fork build) builds on every push to `custom`, and runs by
+hand. Nothing merges the official update on a schedule: it is merged only when techneissa asks. A hand run with the box
+**merge** ticked first merges it into `custom` the same way the script does; a push never merges. Then it builds the Mac app, and
 publishes it as the release [`custom-build`](https://github.com/techneissa/lightcraft/releases/tag/custom-build)
 (its notes name the commit). The update script downloads it ([update.md](update.md)). A merge that clashes is left out: the run builds
-`custom` as it is and warns; the Monday agent writes the clash into the issue "Upstream merge pending". The run pushes its merge with the secret `FORK_PUSH_TOKEN`, the
+`custom` as it is and warns. The run pushes its merge with the secret `FORK_PUSH_TOKEN`, the
 fine-grained token "BuildCraft forks" (the LightCraft, PdfCraft and SolidCraft forks; Contents and Workflows:
 read and write): GitHub's own token may not push an official update that changes a workflow file. Without the
 secret it uses GitHub's own token.
@@ -27,7 +26,7 @@ craft-fonts commit, Rust install and cache as `ci.yml`; it reads the packages an
   counts for that crate (`EMBEDDED`, copied from `xtask/src/ci_quick.rs`, whose test keeps it complete), and
   `fork/tests.d/` is no build input. A change to notes only (Markdown outside the crates) runs the format check and
   nothing else.
-- **A push to `custom`** (the Monday upstream merge included) tests everything: the steps of `cargo xtask ci`
+- **A push to `custom`** (a merged official update included) tests everything: the steps of `cargo xtask ci`
   (format, clippy, the `heif` feature, tests and doc tests, parity, layers, assets, wasm) except the GPU hardware
   run, which needs an adapter the runners lack.
 - **The ten jobs** each run `cargo test -p …` for a group of crates, balanced by an estimated time per crate
@@ -72,13 +71,9 @@ clashes on it. It would run a second full check on every pull request and push.
 - Fork CI reads two values from `ci.yml` (the Ubuntu packages and the craft-fonts commit), so it keeps working while
   `CI` is disabled; it fails with a message when `ci.yml` no longer has them.
 
-Upstream is merged once a week (techneissa, 2026-11-05). On Monday the Fork build run (08:17) merges it when it merges
-cleanly; the daily agent (the T3 thread "Daily LightCraft Update", Grok 4.5 on Cursor, 09:00) then merges what is
-left, and on a clash writes it into the issue "Upstream merge pending" for a merge by hand (Opus, on request). It also
-merges storytold/craft-common-actions main into techneissa/craft-common-actions. Tuesday to Sunday it merges nothing:
-it adds a dated section to that issue (the official commits waiting, a trial merge, each clash, the fork notes at
-risk). It follows the "Daily run" section of the `craftupdate` skill. To stop it: switch it off under Scheduled
-Tasks in T3, or ask any agent to "turn off the daily LightCraft update".
+The official update is merged only when techneissa asks, by the steps in [merging.md](merging.md).
+`~/scripts/craft/update-craft.sh lightcraft --watch` prints what waits and changes nothing.
+`~/scripts/craft/sync-common-actions.sh` keeps techneissa/craft-common-actions level with the official one.
 
 The official project's own workflows (CI, CI (Windows), Windows ARM64, FreeBSD, Nix, Packaging lint, SonarCloud, Release with its nightly dry run) are
 switched off in this fork, which only ships the Mac app;
