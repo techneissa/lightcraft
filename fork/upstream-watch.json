@@ -1,0 +1,10 @@
+{
+  "fork": "techneissa/lightcraft",
+  "news": "docs/whats-new.md",
+  "watch": [
+    {"what": "craft-libs commit", "path": "Cargo.toml", "pattern": "storytold/craft-libs(?:\\.git)?\", rev = \"([0-9a-f]+)\"", "why": "Our changes in craft-libs go on the new commit first (`fork/craft-libs.md`)."},
+    {"what": "egui commit", "path": "Cargo.toml", "pattern": "storytold/egui(?:\\.git)?\", rev = \"([0-9a-f]+)\"", "why": "Every panel is drawn by it."},
+    {"what": "Library format", "path": "crates/catalog/src/journal.rs", "pattern": "^pub const VERSION: u32 = (\\d+);", "why": "Our own format number goes up, and old libraries must still open (`fork/catalog-format.md`)."},
+    {"what": "Newest rendering process", "path": "crates/develop/src/settings.rs", "pattern": "LATEST: Process = Process::(V\\d+);", "why": "Edited photos must keep their look (`fork/merge-decisions.md`, Sliders and rendering)."}
+  ]
+}
